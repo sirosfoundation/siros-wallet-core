@@ -35,8 +35,11 @@ All notable changes to this workspace. The format follows
   - A served document's `typ` must be `openidvci-issuer-metadata+jwt` (§12.2.3).
   - A document served as `application/openidvci-issuer-metadata+jwt` (Appendix G.6.3) or
     `application/jwt` (§12.2.2) is the signed form, and so is the older
-    `application/openid-credential-issuer+jwt`. `Accept` names all three, and a `Content-Type`
-    matches one by its type and subtype (RFC 9110 §8.3.1).
+    `application/openid-credential-issuer+jwt`. The `Accept` of a policy that asks for the signed
+    form names all three, and a `Content-Type` matches one by its type and subtype (RFC 9110
+    §8.3.1).
+  - `require-signed` refuses a document whose signature is absent with `FormRefused`. A signature
+    that does not verify is refused first, under every policy.
   - A member must carry `iss` and must not nest `signed_metadata` (OpenID4VCI draft 13 §11.2.3).
   - A passed `exp` or a future `nbf` refuses it (RFC 7519 §4.1.4, §4.1.5).
   - A failure answers `SignedVerificationFailed` with the broken rule under every `metadata_type`
@@ -89,6 +92,27 @@ All notable changes to this workspace. The format follows
   `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
   value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
   writes a `ProofAnswer`, a proof or a `ProverRefusal`, as `ProofAnswer::encode` writes it.
+- The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
+  - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
+    engine: `metadataType`, `requireAuthorizationResponseIssuer`,
+    `opportunisticRequestEncryption`, `consentCheck`, `registrationPolicy` and
+    `issuanceSelection`. engine-core's `Ports` carries the three it lacked, and a `require-*`
+    metadata policy refuses the other form (G8).
+  - Its optional `credentialSelection` callback answers the End-User's choice among the offered
+    configurations (G7), and `pdp.resolve` resolves a DID-identified Verifier (G2).
+  - It keeps each WMP session's record in the page's `kv`. After a page reload,
+    `wmp.session.resume` restores the session, and its authorization-code flow resumes. The
+    code exchange deletes the flow's stash (G12).
+  - An `attestation` key proof sends the host's Key Attestation, when the flow start's
+    `proof_types` prefers it (OpenID4VCI 1.0 Appendix F.3). engine-ports adds
+    `Host::request_key_attestation`, and engine-adapter-wasm the `keyAttestation` callback (G3).
+  - Credential Auxiliary Data follows the nym_auth rulebook's current text: `commitment` with
+    `sha-256` and `aes-128`, `value_digest`, `claim_value`, and the entries in each object of
+    `credentials`. engine-ports adds `Host::request_auxiliary_data` for the `to_issuer` values.
+    nym_auth's seed reaches the host's `seed` store (G4).
+  - The Go engine's `org.siros.secret_seed` and `org.siros.holder_commitments` with `psc` carry
+    over, with the `PSC_CONFLICT` relay. engine-ports adds `Host::request_holder_commitment`
+    (G4).
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
@@ -1146,6 +1170,10 @@ All notable changes to this workspace. The format follows
   `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path
   reads. Any other parameter form restarts on `main`'s path. The core path read every object as a
   DC API request, and ended these starts with -31006 "the DC API request names no origin".
+- engine-core reads the issuer's `auxiliary_data_conflict` on the 400 error response (Credential
+  Auxiliary Data §6.5). It read it on a 200 before.
+- A plain Credential Response or Deferred Credential Response that carries auxiliary data or a
+  secret seed is refused. The deferred response missed the check before.
 - The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
   It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
   wasm's check.

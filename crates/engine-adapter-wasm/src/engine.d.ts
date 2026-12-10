@@ -25,6 +25,27 @@ export interface WasmEngineConfig {
   pidSigningJwk?: string;
   /** The wording of the presentation core's screens; the mini host gives its wallet with it. */
   wording?: Wording;
+  /** The deployment policies. An unknown member or value fails the construction. */
+  policy?: EnginePolicy;
+}
+
+/**
+ * The deployment policies, each a setting of the Go engine. An absent member keeps the Go
+ * engine's default.
+ */
+export interface EnginePolicy {
+  /** `http_client.metadata_type`; default `"prefer-signed"`. */
+  metadataType?: "prefer-signed" | "require-signed" | "prefer-unsigned" | "require-unsigned" | "any";
+  /** `security.require_authorization_response_issuer`; default `false`. */
+  requireAuthorizationResponseIssuer?: boolean;
+  /** The negation of `features.disable_opportunistic_request_encryption`; default `true`. */
+  opportunisticRequestEncryption?: boolean;
+  /** `presentation.dcql_consent_check`; default `"warn"`. */
+  consentCheck?: "off" | "warn" | "enforce";
+  /** The backend proxy's registration policy; default `"notify"`. */
+  registrationPolicy?: "off" | "notify" | "enforce";
+  /** `server.engine_issuance_selection_policy`; default `"issue_all"`. */
+  issuanceSelection?: "issue_all" | "user_selects";
 }
 
 /** Why the engine fetches. */
@@ -90,6 +111,14 @@ export interface WalletHost {
   decryptCredentialResponse?(
     ask: DecryptCredentialResponseParams,
   ): Promise<DecryptCredentialResponseResult>;
+  /** The End-User's subset of the offered configurations, under the `user_selects` policy. */
+  credentialSelection?(ask: CredentialSelectionParams): Promise<CredentialSelectionResult>;
+  /** The Key Attestation of `count` fresh WSCD keys, for an `attestation` key proof. */
+  keyAttestation?(ask: KeyAttestationParams): Promise<KeyAttestationResult>;
+  /** The SIROS `psc` commitment of `org.siros.holder_commitments`. */
+  holderCommitment?(ask: HolderCommitmentParams): Promise<HolderCommitmentResult>;
+  /** The values of the `to_issuer` Credential Auxiliary Data entries. */
+  auxiliaryData?(ask: AuxiliaryDataParams): Promise<AuxiliaryDataResult>;
   /** The presentation core's asks. A host without `wallet` runs every presentation on the engine's own flow. */
   wallet?(ask: WalletParams): Promise<WalletResult>;
   coreConsent?(ask: CoreConsentParams): Promise<CoreConsentResult>;
@@ -108,12 +137,28 @@ export interface Declined {
 /** The trust decisions. */
 export interface TrustPdp {
   evaluate(request: EvaluationRequest): Promise<EvaluationResponse>;
+  /**
+   * The DID document of a DID-identified Verifier, as the trust proxy's `/v1/resolve` answers
+   * it. Without it, a DID-identified Verifier's request is refused.
+   */
+  resolve?(request: ResolveRequest): Promise<Resolution>;
 }
 
-/** The flow stash: text by key. */
+export interface ResolveRequest {
+  uri: string;
+  resource_type: string;
+}
+
+/** The resolved document, as `/v1/resolve` states it under `context.trust_metadata`. */
+export interface Resolution {
+  metadata: JsonValue;
+}
+
+/** The flow stash and the WMP sessions' records: text by key. */
 export interface FlowStash {
   get?(key: string): Promise<string | null>;
-  put?(key: string, value: string): Promise<void>;
+  /** `ttlSecs`: the entry's time to live, when it has one. */
+  put?(key: string, value: string, ttlSecs?: number): Promise<void>;
   del?(key: string): Promise<void>;
 }
 
@@ -506,6 +551,76 @@ export interface ProofParams {
 export interface ProofResult {
   /** The answer on siros-zkp-catalogues' wire, base64url. */
   answer: string;
+}
+
+export interface AvailableCredential {
+  id: string;
+  /** The configuration's first `display` entry, as the issuer wrote it. */
+  display?: JsonValue;
+  format?: string;
+  vct?: string;
+}
+
+export interface CredentialSelectionParams {
+  flow_id: string;
+  available: AvailableCredential[];
+}
+
+export interface CredentialSelectionResult {
+  /** A one-element set, for hosts that answer one configuration. */
+  credential_configuration_id?: string;
+  credential_configuration_ids?: string[];
+}
+
+export interface KeyAttestationParams {
+  flow_id: string;
+  credential_configuration_id: string;
+  credential_issuer: string;
+  /** The issuer's `c_nonce`, which the attestation carries. */
+  nonce?: string;
+  count: number;
+  algorithm: string;
+  /** The issuer's `key_attestations_required`, as it wrote it. */
+  key_attestations_required?: JsonValue;
+  /** The `to_issuer` auxiliary data entries the attestation carries. */
+  auxiliary_data?: JsonValue[];
+}
+
+export interface KeyAttestationResult {
+  /** A compact JWT of type `key-attestation+jwt`. */
+  key_attestation: string;
+}
+
+export interface HolderCommitmentParams {
+  flow_id: string;
+  credential_configuration_id: string;
+  holder_commitments: string[];
+  credential_type: string;
+  credential_issuer: string;
+}
+
+export interface HolderCommitmentResult {
+  /** base64url of 32 bytes. */
+  psc: string;
+}
+
+export interface AuxiliaryDataParams {
+  flow_id: string;
+  credential_configuration_id: string;
+  credential_issuer: string;
+  credential_type: string;
+  /** The advertised `to_issuer` entries, as the issuer wrote them. */
+  entries: JsonValue[];
+}
+
+export interface AuxiliaryDataResult {
+  values: AuxiliaryDataValue[];
+}
+
+export interface AuxiliaryDataValue {
+  /** The asked entry, as the ask holds it. */
+  entry: JsonValue;
+  value: JsonValue;
 }
 
 /** A credential as the page stores it, for `registerCredential`. */

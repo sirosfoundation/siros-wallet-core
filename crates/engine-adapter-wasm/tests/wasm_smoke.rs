@@ -52,6 +52,11 @@ fn scripted_fetch() -> js_sys::Function {
 
 /// Builds the engine over the mock page.
 fn engine() -> WasmEngine {
+    WasmEngine::new(config().into()).expect("the engine builds over the mock page")
+}
+
+/// The mock page's config: the fetch, the host, the PDP and the clock.
+fn config() -> js_sys::Object {
     let host = js_sys::Object::new();
     js_sys::Reflect::set(
         &host,
@@ -85,8 +90,15 @@ fn engine() -> WasmEngine {
         &js_sys::Function::new_with_args("", "return 1700000000;"),
     )
     .expect("set the clock");
+    config
+}
 
-    WasmEngine::new(config.into()).expect("the engine builds over the mock page")
+/// The mock page's config with the `policy` member `policy`, JSON text.
+fn config_with_policy(policy: &str) -> JsValue {
+    let config = config();
+    let policy = js_sys::JSON::parse(policy).expect("the test policy is JSON");
+    js_sys::Reflect::set(&config, &JsValue::from_str("policy"), &policy).expect("set the policy");
+    config.into()
 }
 
 async fn call(engine: &WasmEngine, method: &str, params: JsValue) -> Result<JsValue, JsValue> {
@@ -251,6 +263,10 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         attestation: noop,
         progress: None,
         signing_key: None,
+        credential_selection: None,
+        key_attestation: None,
+        holder_commitment: None,
+        auxiliary_data: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
         presentation: PresentationCallbacks::default(),
@@ -328,6 +344,10 @@ async fn a_rejection_marked_declined_is_the_end_users_decline() {
         signing_key: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
+        credential_selection: None,
+        key_attestation: None,
+        holder_commitment: None,
+        auxiliary_data: None,
         presentation: PresentationCallbacks {
             core_consent: Some(js_sys::Function::new_with_args("params", consent)),
             ..PresentationCallbacks::default()
@@ -385,4 +405,698 @@ async fn the_fetch_request_names_its_purpose_and_redirects_as_declared() {
         .expect("recorded");
     let seen: Vec<String> = serde_wasm_bindgen::from_value(seen).expect("strings");
     assert_eq!(seen, ["RequestObject none", "Token max:3"]);
+}
+
+/// The page's policy reaches the engine: under `require-signed` the flow refuses the mock
+/// issuer's unsigned metadata (the Go engine's `http_client.metadata_type`), and the default
+/// policy issues from the same issuer (the test above).
+#[wasm_bindgen_test]
+async fn the_pages_metadata_policy_refuses_unsigned_metadata() {
+    let engine = WasmEngine::new(config_with_policy(r#"{"metadataType": "require-signed"}"#))
+        .expect("the engine builds over the policy");
+    let session = call(
+        &engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    let err = call(
+        &engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-policy-1", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["UniversityDegree"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-policy-1"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+    .expect_err("require-signed refuses unsigned metadata");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    let reason = detail
+        .pointer("/data/reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or_default();
+    assert!(
+        reason.contains("metadata_type policy RequireSigned refuses metadata served unsigned"),
+        "the refusal was {detail}"
+    );
+}
+
+/// The Go engine refuses an unknown policy value at startup; the page's engine refuses it at
+/// construction.
+#[wasm_bindgen_test]
+fn an_unknown_policy_value_fails_the_construction() {
+    let refused = WasmEngine::new(config_with_policy(r#"{"consentCheck": "strict"}"#))
+        .err()
+        .and_then(|err| err.as_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("policy.consentCheck"),
+        "the construction answered {refused:?}"
+    );
+}
+
+/// A page whose issuer offers two configurations, `Degree` and `Diploma`. The fetch records
+/// each credential request's configuration in `globalThis[record]`.
+fn two_configuration_config(record: &str, selection: Option<&str>) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{
+                Degree: {{ scope: "degree" }}, Diploma: {{ scope: "diploma" }}
+            }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-sel", token_type: "Bearer", c_nonce: "n-sel" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            record.push(body.credential_configuration_id);
+            return json({{ credential: "credential-" + body.credential_configuration_id }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let policy = js_sys::JSON::parse(r#"{"issuanceSelection": "user_selects"}"#)
+        .expect("the policy is JSON");
+    js_sys::Reflect::set(&config, &JsValue::from_str("policy"), &policy).expect("set the policy");
+    if let Some(answer) = selection {
+        let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+        let callback = js_sys::Function::new_with_args(
+            "params",
+            &format!(
+                r#"globalThis["{record}-offered"] = params.available.map((entry) => entry.id);
+                return Promise.resolve({answer});"#
+            ),
+        );
+        js_sys::Reflect::set(&host, &JsValue::from_str("credentialSelection"), &callback)
+            .expect("set the selection callback");
+    }
+    config.into()
+}
+
+/// Starts the two-configuration offer's pre-authorized flow on a fresh session.
+async fn start_two_configuration_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-selection", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Degree", "Diploma"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-selection"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The global array `name` as strings.
+fn recorded(name: &str) -> Vec<String> {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| serde_wasm_bindgen::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+/// Under `user_selects`, the page's `credentialSelection` callback sees the offer's
+/// configurations in the offer's order, and the engine requests the subset it answers (the Go
+/// engine's `awaiting_selection` and `select_credential`, go-wallet-backend `oid4vci.go:2039-2184`).
+#[wasm_bindgen_test]
+async fn the_page_chooses_among_the_offered_credentials() {
+    let engine = WasmEngine::new(two_configuration_config(
+        "__selection_chosen",
+        Some(r#"{ credential_configuration_ids: ["Diploma"] }"#),
+    ))
+    .expect("the engine builds");
+    start_two_configuration_flow(&engine)
+        .await
+        .expect("the chosen configuration issues");
+    assert_eq!(
+        recorded("__selection_chosen-offered"),
+        ["Degree", "Diploma"]
+    );
+    assert_eq!(recorded("__selection_chosen"), ["Diploma"]);
+}
+
+/// A page without the callback cannot answer the choice: the flow fails closed before any
+/// credential request.
+#[wasm_bindgen_test]
+async fn a_page_without_the_selection_callback_issues_nothing() {
+    let engine = WasmEngine::new(two_configuration_config("__selection_absent", None))
+        .expect("the engine builds");
+    let err = start_two_configuration_flow(&engine)
+        .await
+        .expect_err("no choice, no issuance");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    assert_eq!(
+        detail.pointer("/data/reason").and_then(|r| r.as_str()),
+        Some("invalid credential configuration"),
+        "the refusal was {detail}"
+    );
+    assert!(recorded("__selection_absent").is_empty());
+}
+
+/// The DID-identified Verifier of the G2 rows: its DID, its key's method, its endpoints.
+const VERIFIER_DID: &str = "did:web:verifier.example";
+const VERIFIER_KID: &str = "did:web:verifier.example#key-1";
+const VERIFIER_REQUEST: &str = "https://verifier.example/request";
+const VERIFIER_RESPONSE: &str = "https://verifier.example/response";
+
+/// A Request Object of the DID-identified Verifier (OpenID4VP 1.0 §5.9.3: signed under the key
+/// its `kid` names), and the key's public JWK.
+fn did_request_object() -> (String, serde_json::Value) {
+    let private = jose_rs::jwk::generate::generate_ec("P-256").expect("a P-256 key");
+    let public: serde_json::Value =
+        serde_json::from_str(&private.to_public_jwk().to_json().expect("the public JWK"))
+            .expect("the public JWK is JSON");
+    let payload = serde_json::json!({
+        "client_id": format!("decentralized_identifier:{VERIFIER_DID}"),
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "response_uri": VERIFIER_RESPONSE,
+        "nonce": "nonce-did-1",
+        "state": "state-did-1",
+        "dcql_query": {"credentials": [{
+            "id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:eudi:pid:1"]}
+        }]}
+    });
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("oauth-authz-req+jwt".to_owned());
+    header.kid = Some(VERIFIER_KID.to_owned());
+    let mut signing = private.clone();
+    signing.alg = Some("ES256".to_owned());
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let body = serde_json::to_vec(&payload).expect("the payload serializes");
+    let jwt = jose_rs::jws::compact::sign_with_jwk_options(&signing, &body, &header, &options)
+        .expect("the Request Object signs");
+    (jwt, public)
+}
+
+/// The page of the G2 rows: the Verifier's endpoints behind its fetch, a host whose `match`
+/// records the ask, and a PDP whose `resolve` answers `resolution` (JS text, or none). Each
+/// callback records into `globalThis[record + "-…"]`.
+fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        if (request.url === "{VERIFIER_REQUEST}") {{
+            return Promise.resolve({{ status: 200,
+                headers: ["content-type", "application/oauth-authz-req+jwt"], body: bytes("{jwt}") }});
+        }}
+        if (request.url === "{VERIFIER_RESPONSE}") {{
+            globalThis["{record}-posted"] = new TextDecoder().decode(new Uint8Array(request.body));
+            return Promise.resolve({{ status: 200, headers: [], body: bytes("{{}}") }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    let r#match = js_sys::Function::new_with_args(
+        "params",
+        &format!(
+            r#"globalThis["{record}-matched"] = params.verifier.client_id;
+            return Promise.resolve({{ selections: [] }});"#
+        ),
+    );
+    js_sys::Reflect::set(&host, &JsValue::from_str("match"), &r#match).expect("set the match");
+    let pdp = js_sys::Reflect::get(&config, &JsValue::from_str("pdp")).expect("the PDP");
+    let evaluate = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"globalThis["{record}-key"] = new TextDecoder().decode(new Uint8Array(request.key_material));
+            return Promise.resolve({{ trusted: true }});"#
+        ),
+    );
+    js_sys::Reflect::set(&pdp, &JsValue::from_str("evaluate"), &evaluate).expect("set evaluate");
+    if let Some(resolution) = resolution {
+        let resolve = js_sys::Function::new_with_args(
+            "request",
+            &format!(
+                r#"globalThis["{record}-resolved"] = request.uri;
+                return Promise.resolve({resolution});"#
+            ),
+        );
+        js_sys::Reflect::set(&pdp, &JsValue::from_str("resolve"), &resolve).expect("set resolve");
+    }
+    config.into()
+}
+
+/// The global `name` as a string, empty when unset.
+fn recorded_text(name: &str) -> String {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+}
+
+/// Starts the DID-identified Verifier's request by reference on a fresh session.
+async fn start_did_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    let start = serde_json::json!({
+        "wmp": {"session_id": session_id, "version": "0.1"},
+        "flow_id": "flow-js-did", "flow_type": "oid4vp",
+        "params": format!(
+            "openid4vp://?client_id=decentralized_identifier:{VERIFIER_DID}&request_uri={VERIFIER_REQUEST}"
+        ),
+    });
+    call(
+        engine,
+        "wmp.flow.start",
+        serde_wasm_bindgen::to_value(&start).expect("the params convert"),
+    )
+    .await
+}
+
+/// A DID-identified Verifier is served in the browser (design §10.4: `Resolve` goes to
+/// `Pdp::resolve`, which the page's `resolve` callback answers). The engine resolves the DID
+/// through the page, verifies the Request Object under the key the `kid` names (OpenID4VP 1.0
+/// §5.9.3), puts that key to the page's evaluation, and reaches the End-User's match.
+#[wasm_bindgen_test]
+async fn the_page_resolves_a_did_identified_verifier() {
+    let (jwt, public) = did_request_object();
+    let document = serde_json::json!({
+        "id": VERIFIER_DID,
+        "verificationMethod": [{"id": VERIFIER_KID, "type": "JsonWebKey", "publicKeyJwk": public}],
+        "authentication": [VERIFIER_KID]
+    });
+    let resolution = serde_json::json!({ "metadata": document }).to_string();
+    let engine = WasmEngine::new(did_config("__did_served", &jwt, Some(&resolution)))
+        .expect("the engine builds");
+    let outcome = start_did_flow(&engine).await;
+    assert_eq!(
+        recorded_text("__did_served-resolved"),
+        VERIFIER_DID,
+        "{outcome:?}"
+    );
+    let key = recorded_text("__did_served-key");
+    let x = public.get("x").and_then(|x| x.as_str()).unwrap_or_default();
+    assert!(
+        !x.is_empty() && key.contains(x),
+        "the evaluated key {key:?}"
+    );
+    assert_eq!(
+        recorded_text("__did_served-matched"),
+        format!("decentralized_identifier:{VERIFIER_DID}")
+    );
+}
+
+/// Without a key of the DID, the request is refused before the End-User is asked (#332): a
+/// page without `resolve`, and a resolution that holds no document.
+#[wasm_bindgen_test]
+async fn a_did_without_a_resolved_key_is_refused() {
+    let (jwt, _) = did_request_object();
+    for (record, resolution, reason) in [
+        (
+            "__did_unresolved",
+            None,
+            "the PDP resolves no DID document for did:web:verifier.example",
+        ),
+        (
+            "__did_no_document",
+            Some(r#"{ "trust_metadata": {} }"#),
+            "missing field `metadata`",
+        ),
+    ] {
+        let engine =
+            WasmEngine::new(did_config(record, &jwt, resolution)).expect("the engine builds");
+        let outcome = start_did_flow(&engine).await;
+        let detail: serde_json::Value = outcome
+            .as_ref()
+            .err()
+            .and_then(|err| serde_wasm_bindgen::from_value(err.clone()).ok())
+            .unwrap_or_default();
+        assert!(
+            detail.to_string().contains(reason),
+            "{record}: the flow answered {outcome:?}"
+        );
+        assert_eq!(
+            recorded_text(&format!("{record}-matched")),
+            "",
+            "{record}: {outcome:?}"
+        );
+        assert_eq!(recorded_text(&format!("{record}-key")), "", "{record}");
+    }
+}
+
+/// The page's `kv` receives each entry's time to live, so it drops the entry once it passes
+/// (the auth-code stash, a session's record): `put(key, value, ttlSecs)`, with `undefined` for
+/// an entry that lives on.
+#[wasm_bindgen_test]
+async fn the_pages_kv_receives_each_entrys_time_to_live() {
+    use engine_adapter_wasm::ports::JsKeyValue;
+    use engine_ports::{KeyValue, KeyValueEntry};
+    let put = js_sys::Function::new_with_args(
+        "key, value, ttl",
+        r#"(globalThis.__kv_ttls = globalThis.__kv_ttls || []).push(key + "=" + String(ttl));
+        return Promise.resolve();"#,
+    );
+    let kv = JsKeyValue::new(None, Some(put), None);
+    kv.put(
+        "lives",
+        KeyValueEntry {
+            value: b"1".to_vec(),
+            ttl_secs: Some(600),
+        },
+    )
+    .await;
+    kv.put(
+        "stays",
+        KeyValueEntry {
+            value: b"2".to_vec(),
+            ttl_secs: None,
+        },
+    )
+    .await;
+    assert_eq!(recorded("__kv_ttls"), ["lives=600", "stays=undefined"]);
+}
+
+/// A page whose issuer lists the `attestation` proof type, and whose `keyAttestation` callback
+/// attests `count` keys with the nonce `nonce` (JS text: `params.nonce` for the issuer's). The
+/// fetch records each credential request's `proofs` in `globalThis[record]`.
+fn attestation_config(record: &str, nonce: &str) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{ Pid: {{
+                format: "dc+sd-jwt", vct: "urn:eudi:pid:1",
+                proof_types_supported: {{ attestation: {{ proof_signing_alg_values_supported: ["ES256"] }} }}
+            }} }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-att", token_type: "Bearer", c_nonce: "n-att" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            record.push(JSON.stringify(body.proofs));
+            return json({{ credential: "attested-pid" }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    let attest = js_sys::Function::new_with_args(
+        "params",
+        &format!(
+            r#"
+        const segment = (value) => btoa(JSON.stringify(value))
+            .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        const key = {{ kty: "EC", crv: "P-256",
+            x: "PrFW9c4Y65Xu5lpKLRCpWs09L-0Ncls6CzjsbLphBeE",
+            y: "pwtQj6DVTT2vH87uqzLmRBhGlVVeK7Pk9iu5liBzttw" }};
+        const attestation = segment({{ alg: "ES256", typ: "key-attestation+jwt" }}) + "." +
+            segment({{ iat: 1700000000, nonce: {nonce},
+                attested_keys: Array.from({{ length: params.count }}, () => key) }}) + ".c2ln";
+        globalThis["{record}-attested"] = attestation;
+        globalThis["{record}-nonce"] = params.nonce;
+        return Promise.resolve({{ key_attestation: attestation }});
+        "#
+        ),
+    );
+    js_sys::Reflect::set(&host, &JsValue::from_str("keyAttestation"), &attest)
+        .expect("set the attestation callback");
+    config.into()
+}
+
+/// Starts the attestation issuer's pre-authorized flow, the wallet preferring `attestation`.
+async fn start_attestation_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-attestation", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Pid"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-attestation"
+                    }}}},
+                    "proof_types": ["attestation", "jwt"]
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The page attests the credential's key, and the engine sends that Key Attestation as the
+/// request's one proof (OpenID4VCI 1.0 Appendix F.3), carrying the issuer's `c_nonce`.
+#[wasm_bindgen_test]
+async fn the_page_attests_the_credentials_key() {
+    let engine = WasmEngine::new(attestation_config("__attested", "params.nonce"))
+        .expect("the engine builds");
+    start_attestation_flow(&engine)
+        .await
+        .expect("the attested credential issues");
+    assert_eq!(recorded_text("__attested-nonce"), "n-att");
+    let attestation = recorded_text("__attested-attested");
+    assert_eq!(
+        recorded("__attested"),
+        [serde_json::json!({ "attestation": [attestation] }).to_string()]
+    );
+}
+
+/// An attestation without the issuer's `c_nonce` is refused before the credential request.
+#[wasm_bindgen_test]
+async fn an_attestation_without_the_nonce_is_never_sent() {
+    let engine = WasmEngine::new(attestation_config("__unbound", r#""another""#))
+        .expect("the engine builds");
+    let err = start_attestation_flow(&engine)
+        .await
+        .expect_err("the stale attestation is refused");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    assert!(
+        detail
+            .to_string()
+            .contains("the key attestation does not carry the issuer's c_nonce"),
+        "the refusal was {detail}"
+    );
+    assert!(recorded("__unbound").is_empty());
+}
+
+/// A page whose issuer offers `configuration` (JSON text) as `Card`, and whose fetch records the
+/// payload of each credential request's `jwt` proof in `globalThis[record]`. `callbacks` names
+/// the host's extra callbacks: `[name, JS body over params]` pairs.
+fn proof_payload_config(record: &str, configuration: &str, callbacks: &[(&str, &str)]) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{ Card: {configuration} }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-card", token_type: "Bearer", c_nonce: "n-card" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            const segment = body.proofs.jwt[0].split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+            record.push(atob(segment));
+            return json({{ credential: "card" }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    for (name, body) in callbacks {
+        let callback = js_sys::Function::new_with_args("params", body);
+        js_sys::Reflect::set(&host, &JsValue::from_str(name), &callback).expect("set a callback");
+    }
+    config.into()
+}
+
+/// Starts the `Card` issuance on a fresh session.
+async fn start_card_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-card", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Card"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-card"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The page's commitments reach the proof: the SIROS `psc` as `org.siros.psc`
+/// (go-wallet-backend `oid4vci.go:3016-3028`), and a `to_issuer` commitment entry with its value
+/// in `auxiliary_data` (Credential Auxiliary Data §6.1).
+#[wasm_bindgen_test]
+async fn the_pages_commitments_ride_the_proof() {
+    let psc = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+    let engine = WasmEngine::new(proof_payload_config(
+        "__psc",
+        r#"{ format: "dc+sd-jwt", vct: "urn:card",
+            proof_types_supported: { jwt: { proof_signing_alg_values_supported: ["ES256"] } },
+            credential_metadata: { "org.siros.holder_commitments": { commitments: ["psc"] } } }"#,
+        &[(
+            "holderCommitment",
+            &format!(r#"return Promise.resolve({{ psc: "{psc}" }});"#),
+        )],
+    ))
+    .expect("the engine builds");
+    start_card_flow(&engine).await.expect("the card issues");
+    let payloads = recorded("__psc");
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.first().map(String::as_str).unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(payload["org.siros.psc"], serde_json::json!(psc));
+
+    let entry = r#"{ type: "commitment", alg: "sha-256", path: ["member_commitment"] }"#;
+    let engine = WasmEngine::new(proof_payload_config(
+        "__aux",
+        &format!(
+            r#"{{ format: "dc+sd-jwt", vct: "urn:card",
+            proof_types_supported: {{ jwt: {{ proof_signing_alg_values_supported: ["ES256"] }} }},
+            auxiliary_data_supported: {{ to_issuer: [{entry}] }} }}"#
+        ),
+        &[(
+            "auxiliaryData",
+            &format!(
+                r#"return Promise.resolve({{ values: params.entries.map((entry) => ({{ entry, value: "{psc}" }})) }});"#
+            ),
+        )],
+    ))
+    .expect("the engine builds");
+    start_card_flow(&engine).await.expect("the card issues");
+    let payloads = recorded("__aux");
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.first().map(String::as_str).unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(
+        payload["auxiliary_data"],
+        serde_json::json!([{"type": "commitment", "alg": "sha-256",
+            "path": ["member_commitment"], "commitment": psc}])
+    );
 }

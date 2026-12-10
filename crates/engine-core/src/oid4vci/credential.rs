@@ -24,6 +24,11 @@ pub struct CredentialEntry {
     /// The entry's notification id (OID4VCI §11.1), when it carries one.
     #[serde(default)]
     pub notification_id: Option<String>,
+    /// The Credential Auxiliary Data entries for this credential (Credential
+    /// Auxiliary Data §7), when the issuer sends them: an `opening` is a
+    /// Secret Value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary_data: Option<Value>,
 }
 
 /// The parsed credential response.
@@ -80,6 +85,11 @@ pub struct CredentialResponse {
     /// delivered — the ssc seed's delivery path.
     #[serde(default)]
     pub credential_metadata: Option<serde_json::Value>,
+    /// The first credential's Credential Auxiliary Data entries (§7): the
+    /// completion relays them to the host, which checks each `opening` and
+    /// stores it beside the credential (§7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary_data: Option<Value>,
     /// Whether this response arrived ENCRYPTED (issue #59): the
     /// completion's per-result `credential_response_encrypted` flag
     /// reads it, so the wallet knows a `to_wallet` secret travelled a
@@ -95,6 +105,9 @@ pub enum CredentialError {
     /// The host could not provide the proofs.
     #[error("oid4vci: key proofs failed: {0}")]
     Proofs(String),
+    /// No proof type was agreed with the issuer (OpenID4VCI 1.0 Appendix F).
+    #[error("oid4vci: the proof type: {0}")]
+    ProofType(String),
     /// No proof algorithm was agreed with the issuer, or the host's key is of another
     /// algorithm than the one agreed (#272).
     #[error("oid4vci: the proof algorithm: {0}")]
@@ -105,6 +118,10 @@ pub enum CredentialError {
     /// The transport failed.
     #[error("oid4vci: credential request failed: {0}")]
     Fetch(String),
+    /// The request body could not be built: it must be encrypted to the issuer's key, and cannot
+    /// be (OpenID4VCI 1.0 §11.3).
+    #[error(transparent)]
+    RequestBody(#[from] super::encryption::RequestBodyError),
     /// The response body is not a credential response.
     #[error("oid4vci: credential response is not JSON")]
     NotJson,
@@ -116,10 +133,20 @@ pub enum CredentialError {
     /// stored, nothing logged.
     #[error("oid4vci: auxiliary_data arrived in a plain response; the issuer must encrypt it")]
     PlainSecret,
-    /// The issuer rejected the auxiliary data (v0.1 §8): an entry
+    /// The issuer rejected the auxiliary data (§6.5): an entry
     /// conflicts with a value it holds for the subject. Never retried.
     #[error("oid4vci: the issuer reported an auxiliary_data_conflict")]
     AuxiliaryDataConflict,
+    /// The issuer holds another `psc` for the subject (the SIROS
+    /// `org.siros.psc_conflict:` error). The message is the issuer's: it tells
+    /// the End-User what to do. Never retried.
+    #[error("oid4vci: PSC_CONFLICT: {0}")]
+    PscConflict(String),
+    /// A response object of `credentials` lacks a `to_wallet` commitment entry
+    /// the configuration lists, or its `opening` (§7.1): the issuance fails,
+    /// and nothing of the response is stored.
+    #[error("oid4vci: the response lacks a to_wallet auxiliary_data entry it lists")]
+    AuxiliaryDataMissing,
     /// The wallet offered a key and the issuer answered plain (§7.3:
     /// the issuer MUST encrypt when a key was offered). The P0.6
     /// verification found the Go engine accepts this; the Rust core
@@ -179,11 +206,26 @@ pub struct CredentialRequestAux<'a> {
     /// The advertised `to_wallet` entries, verbatim, so the client can
     /// check its response against them (§7.2).
     pub auxiliary_data_to_wallet: &'a [serde_json::Value],
+    /// The `to_wallet` `commitment` entries every response object of
+    /// `credentials` must carry with its `opening` (§7.1).
+    pub auxiliary_data_expected: &'a [serde_json::Value],
+    /// The `psc` holder commitment the `jwt` proofs carry as `org.siros.psc`.
+    pub psc: Option<&'a super::privatedata::Psc>,
+    /// The proofs must be `jwt` proofs: a `psc` claim and a `claim_value` entry
+    /// travel in no Key Attestation (Credential Auxiliary Data §4.2).
+    pub jwt_only: bool,
+    /// The response delivers a secret to the wallet, so a request that cannot be
+    /// encrypted fails.
+    pub delivers_secret: bool,
     /// The wallet's key algorithms, most preferred first (#272); the default (ES256, then
     /// ES384) when `None`.
     pub key_preference: Option<&'a super::key_algorithm::KeyPreference>,
+    /// The wallet's proof types, most preferred first; `jwt` alone when `None`.
+    pub proof_types: Option<&'a super::proof_type::ProofTypePreference>,
     /// The Clock port's now (the proof's `iat`).
     pub now_unix: i64,
+    /// The deployment's request-encryption policy.
+    pub request_encryption: super::encryption::RequestEncryptionPolicy,
 }
 
 /// Requests a credential from the issuer's credential endpoint, with the
@@ -232,6 +274,15 @@ pub async fn request_credential(
             );
         }
     }
+    // The SIROS holder commitment: every proof carries `org.siros.psc`.
+    if let Some(psc) = aux.and_then(|aux| aux.psc) {
+        if let Some(object) = proof_payload.as_object_mut() {
+            object.insert(
+                super::privatedata::PSC_CLAIM.to_owned(),
+                Value::String(psc.as_str().to_owned()),
+            );
+        }
+    }
     // The proof header identifies the signing key (OpenID4VCI 1.0
     // §7.5.1: exactly one of `jwk`, `kid`, or `x5c` — the unregistered
     // device key travels as the `jwk`, with the RFC 7638 thumbprint as
@@ -264,99 +315,137 @@ pub async fn request_credential(
         .as_ref()
         .map(|batch| batch.batch_size.max(1) as usize)
         .unwrap_or(1);
-    // The proof's algorithm (#272): the wallet's most preferred one that the
-    // configuration's `proof_signing_alg_values_supported` names (Appendix F.1).
-    // A configuration that accepts none of them is refused, never answered with
-    // another algorithm.
+    // The proof type (OpenID4VCI 1.0 Appendix F): the wallet's most preferred one that the
+    // configuration lists. A `jwt` proof per credential (F.1), or one `attestation` of the whole
+    // batch's keys (F.3).
+    let configuration = metadata
+        .credential_configurations
+        .get(configuration_id)
+        .unwrap_or(&serde_json::Value::Null);
+    let default_proof_types = super::proof_type::ProofTypePreference::default();
+    let preference = match aux.is_some_and(|aux| aux.jwt_only) {
+        true => &default_proof_types,
+        false => aux
+            .and_then(|aux| aux.proof_types)
+            .unwrap_or(&default_proof_types),
+    };
+    let proof_type = preference
+        .negotiate(configuration)
+        .map_err(|err| CredentialError::ProofType(err.to_string()))?;
     let default_preference = super::key_algorithm::KeyPreference::default();
-    let algorithm = aux
+    let key_preference = aux
         .and_then(|aux| aux.key_preference)
-        .unwrap_or(&default_preference)
-        .proof_algorithm(
-            metadata
-                .credential_configurations
-                .get(configuration_id)
-                .unwrap_or(&serde_json::Value::Null),
-        )
-        .map_err(|err| CredentialError::ProofAlgorithm(err.to_string()))?;
-    let mut proofs: Vec<String> = Vec::with_capacity(batch_size);
-    for i in 0..batch_size {
-        let mut proof_header = serde_json::json!({
-            "typ": "openid4vci-proof+jwt",
-            "alg": algorithm.jose_name(),
-        });
-        // The batch rule (batch_size > 1): every proof in a batch binds to
-        // a FRESH key — two proofs over the same key link the credentials
-        // to each other (SDJWT-10.1, the suite's
-        // VCIEnsureProofKeysAreDistinct: "Two proofs in the credential
-        // request prove possession of the same key; each credential in a
-        // batch must be bound to a fresh key so verifiers cannot link
-        // them"). A single proof (batch_size 1 — every ordinary issuance
-        // runs this loop too) keeps the flow's device key; a batch
-        // renewal's first proof keeps its named reissuance kid — THE key
-        // the credential must bind to.
-        let fresh = batch_size > 1 && !(i == 0 && aux.and_then(|aux| aux.reissuance_kid).is_some());
-        // The kid of the key the proof header carries — a fresh key's
-        // answer names it; thread it into the sign ask so the host signs
-        // with the very key it handed over.
-        let mut answer_kid: Option<String> = None;
-        if let Ok(answer) = host
-            .request_signing_key(engine_ports::SigningKeyParams {
-                flow_id: flow_id.to_owned(),
-                // go-wallet-backend#558's twin: the configuration this key
-                // is for, so the client pairs it with the completion entry
-                // carrying the same id.
-                credential_configuration_id: Some(configuration_id.to_owned()),
-                key_id: aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned),
-                fresh,
-                algorithm: algorithm.jose_name().to_owned(),
-            })
-            .await
-        {
-            // The host answers a key of the asked algorithm, or none: a key of
-            // another would sign a proof its header misnames.
-            let named_key = answer.jwk.get("kty").is_some();
-            if named_key
-                && super::key_algorithm::KeyAlgorithm::of_jwk(&answer.jwk) != Some(algorithm)
-            {
-                return Err(CredentialError::ProofAlgorithm(format!(
-                    "the host answered a key that is not {}",
-                    algorithm.jose_name()
-                )));
-            }
-            if let Some(header) = proof_header.as_object_mut() {
-                header.insert("jwk".to_owned(), public_jwk_for_header(&answer.jwk));
-            }
-            answer_kid = answer
-                .jwk
-                .get("kid")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
+        .unwrap_or(&default_preference);
+    let proofs = match proof_type {
+        super::proof_type::ProofType::Attestation => {
+            let attestation = attestation_proof(
+                host,
+                &AttestationAsk {
+                    metadata,
+                    configuration_id,
+                    configuration,
+                    flow_id,
+                    nonce: nonce.filter(|nonce| !nonce.is_empty()),
+                    count: batch_size,
+                    key_preference,
+                    to_issuer,
+                },
+            )
+            .await?;
+            serde_json::json!({ "attestation": [attestation.as_str()] })
         }
-        let proof_tbs = format!(
-            "{}.{}",
-            base64url_json(&proof_header),
-            base64url_json(&proof_payload),
-        );
-        let sign_result = host
-            .request_sign(engine_ports::SignParams {
-                flow_id: flow_id.to_owned(),
-                to_sign: proof_tbs.as_bytes().to_vec(),
-                // go-wallet-backend#558's twin: this proof is one
-                // configuration's credential.
-                credential_configuration_id: Some(configuration_id.to_owned()),
-                key_id: answer_kid
-                    .or_else(|| aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned)),
-                algorithm: algorithm.jose_name().to_owned(),
-            })
-            .await
-            .map_err(|err| CredentialError::Proofs(err.to_string()))?;
-        proofs.push(format!(
-            "{}.{}",
-            proof_tbs,
-            base64url(&sign_result.signature)
-        ));
-    }
+        super::proof_type::ProofType::Jwt => {
+            // The proof's algorithm (#272): the wallet's most preferred one that the
+            // configuration's `proof_signing_alg_values_supported` names (Appendix F.1).
+            // A configuration that accepts none of them is refused, never answered with
+            // another algorithm.
+            let algorithm = key_preference
+                .proof_algorithm(configuration)
+                .map_err(|err| CredentialError::ProofAlgorithm(err.to_string()))?;
+            let mut proofs: Vec<String> = Vec::with_capacity(batch_size);
+            for i in 0..batch_size {
+                let mut proof_header = serde_json::json!({
+                    "typ": "openid4vci-proof+jwt",
+                    "alg": algorithm.jose_name(),
+                });
+                // The batch rule (batch_size > 1): every proof in a batch binds to
+                // a FRESH key — two proofs over the same key link the credentials
+                // to each other (SDJWT-10.1, the suite's
+                // VCIEnsureProofKeysAreDistinct: "Two proofs in the credential
+                // request prove possession of the same key; each credential in a
+                // batch must be bound to a fresh key so verifiers cannot link
+                // them"). A single proof (batch_size 1 — every ordinary issuance
+                // runs this loop too) keeps the flow's device key; a batch
+                // renewal's first proof keeps its named reissuance kid — THE key
+                // the credential must bind to.
+                let fresh =
+                    batch_size > 1 && !(i == 0 && aux.and_then(|aux| aux.reissuance_kid).is_some());
+                // The kid of the key the proof header carries — a fresh key's
+                // answer names it; thread it into the sign ask so the host signs
+                // with the very key it handed over.
+                let mut answer_kid: Option<String> = None;
+                if let Ok(answer) = host
+                    .request_signing_key(engine_ports::SigningKeyParams {
+                        flow_id: flow_id.to_owned(),
+                        // go-wallet-backend#558's twin: the configuration this key
+                        // is for, so the client pairs it with the completion entry
+                        // carrying the same id.
+                        credential_configuration_id: Some(configuration_id.to_owned()),
+                        key_id: aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned),
+                        fresh,
+                        algorithm: algorithm.jose_name().to_owned(),
+                    })
+                    .await
+                {
+                    // The host answers a key of the asked algorithm, or none: a key of
+                    // another would sign a proof its header misnames.
+                    let named_key = answer.jwk.get("kty").is_some();
+                    if named_key
+                        && super::key_algorithm::KeyAlgorithm::of_jwk(&answer.jwk)
+                            != Some(algorithm)
+                    {
+                        return Err(CredentialError::ProofAlgorithm(format!(
+                            "the host answered a key that is not {}",
+                            algorithm.jose_name()
+                        )));
+                    }
+                    if let Some(header) = proof_header.as_object_mut() {
+                        header.insert("jwk".to_owned(), public_jwk_for_header(&answer.jwk));
+                    }
+                    answer_kid = answer
+                        .jwk
+                        .get("kid")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
+                let proof_tbs = format!(
+                    "{}.{}",
+                    base64url_json(&proof_header),
+                    base64url_json(&proof_payload),
+                );
+                let sign_result = host
+                    .request_sign(engine_ports::SignParams {
+                        flow_id: flow_id.to_owned(),
+                        to_sign: proof_tbs.as_bytes().to_vec(),
+                        // go-wallet-backend#558's twin: this proof is one
+                        // configuration's credential.
+                        credential_configuration_id: Some(configuration_id.to_owned()),
+                        key_id: answer_kid
+                            .or_else(|| aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned)),
+                        algorithm: algorithm.jose_name().to_owned(),
+                    })
+                    .await
+                    .map_err(|err| CredentialError::Proofs(err.to_string()))?;
+                proofs.push(format!(
+                    "{}.{}",
+                    proof_tbs,
+                    base64url(&sign_result.signature)
+                ));
+            }
+
+            serde_json::json!({ "jwt": proofs })
+        }
+    };
 
     // Build the credential request body. OID4VCI 1.0 §7.5: `proofs` is
     // an object keyed by the proof type, its value the array of proofs
@@ -369,9 +458,7 @@ pub async fn request_credential(
     // authorization_details rejects the pair.
     let mut request_body = serde_json::json!({
         "credential_configuration_id": configuration_id,
-        "proofs": {
-            "jwt": proofs,
-        },
+        "proofs": proofs,
     });
     // The encryption offer (§7.3): the negotiated alg/enc and the
     // wallet's ephemeral public key. When offered, the issuer MUST
@@ -449,40 +536,18 @@ pub async fn request_credential(
         // FAILS the request — never the plain body the issuer would
         // refuse; when not required, an unusable config softens to the
         // plain body (the issuer takes it or leaves it).
-        let mut content_type = "application/json".to_owned();
-        let request_bytes: Vec<u8> = match metadata
-            .credential_request_encryption
-            .as_ref()
-            .and_then(|raw| {
-                serde_json::from_value::<super::encryption::RequestEncryptionConfig>(raw.clone())
-                    .ok()
-            })
-            .filter(|config| !config.jwks.is_null() && !config.enc_values.is_empty())
-        {
-            Some(config) => match super::encryption::encrypt_request_body(&config, &request_body) {
-                Ok(jwe) => {
-                    content_type = "application/jwt".to_owned();
-                    jwe.into_bytes()
-                }
-                Err(err) if config.required => {
-                    return Err(CredentialError::Decrypt(err.to_string()));
-                }
-                Err(_unbuildable) => {
-                    // Not required and unbuildable: the plain body, the
-                    // issuer's own choice to accept.
-                    eprintln!(
-                        "engine: credential request for {} rides plain: the §11.3 config cannot be satisfied",
-                        configuration_id
-                    );
-                    serde_json::to_vec(&request_body).map_err(|_| CredentialError::NotJson)?
-                }
+        let request = super::encryption::request_body(
+            metadata,
+            &request_body,
+            super::encryption::RequestEncryptionNeed {
+                policy: aux.map(|aux| aux.request_encryption).unwrap_or_default(),
+                response_encrypted: encryption.is_some(),
+                delivers_secret: aux.is_some_and(|aux| aux.delivers_secret),
             },
-            // No §11.3 configuration: the plain body.
-            None => serde_json::to_vec(&request_body).map_err(|_| CredentialError::NotJson)?,
-        };
+        )?;
 
         let mut headers = vec![
-            ("content-type".to_owned(), content_type),
+            ("content-type".to_owned(), request.content_type.to_owned()),
             ("accept".to_owned(), "application/json".to_owned()),
             ("authorization".to_owned(), authorization.clone()),
         ];
@@ -514,7 +579,7 @@ pub async fn request_credential(
                 method: "POST".to_owned(),
                 url: credential_endpoint.clone(),
                 headers,
-                body: request_bytes,
+                body: request.bytes,
                 purpose: FetchPurpose::Credential,
                 max_response_bytes: MAX_CREDENTIAL_BYTES,
                 redirects: RedirectPolicy::None,
@@ -540,7 +605,9 @@ pub async fn request_credential(
                 }
             })?;
 
-        if attempt == 1 || !super::dpop::is_dpop_nonce_error(&sent) {
+        // A conflict is terminal even when the response also demands a DPoP nonce: it is
+        // never retried, never hidden (go-wallet-backend `relayPSCConflict`).
+        if attempt == 1 || !super::dpop::is_dpop_nonce_error(&sent) || conflict(&sent).is_some() {
             response = Some(sent);
             break;
         }
@@ -594,6 +661,9 @@ pub async fn request_credential(
         // or any refreshed `c_nonce` — is retryable; everything else is
         // terminal. The flow error is the caller's to send (the Go engine
         // deliberately does not send one from the request helper).
+        if let Some(conflict) = conflict(&response) {
+            return Err(conflict);
+        }
         let body: serde_json::Value =
             serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
         let c_nonce = body
@@ -670,22 +740,32 @@ pub async fn request_credential(
         if encryption.is_some() {
             return Err(CredentialError::PlainAfterKeyOffered);
         }
-        let value: serde_json::Value =
-            serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?;
-        // The conflict relay (Credential Auxiliary Data v0.1 §8, the
-        // issuer's `auxiliary_data_conflict`): an entry conflicts with a
-        // value the issuer holds for the subject; retrying never helps,
-        // the issuer resolves it out of band. The issuer's code rides
-        // unchanged under `error`; no other issuer text is relayed.
-        if value.get("error").and_then(|v| v.as_str()) == Some("auxiliary_data_conflict") {
-            return Err(CredentialError::AuxiliaryDataConflict);
-        }
-        serde_json::from_value(value).map_err(|_| CredentialError::NotJson)?
+        serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?
     };
     // The encrypted-arrival flag (issue #59): the completion's
     // per-result `credential_response_encrypted` reads it.
     credential_response.encrypted = was_encrypted;
 
+    settled(
+        credential_response,
+        was_encrypted,
+        aux.map(|aux| aux.auxiliary_data_expected).unwrap_or(&[]),
+    )
+}
+
+/// The response as the completion reads it, the Credential Response's and the Deferred
+/// Credential Response's alike (OpenID4VCI 1.0 §8.3, §9.2): the first object of `credentials`
+/// filled in, and the checks of what a secret delivery needs.
+///
+/// # Errors
+///
+/// [`CredentialError::PlainSecret`] for a plain response that carries a secret, and
+/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing.
+pub(super) fn settled(
+    credential_response: CredentialResponse,
+    was_encrypted: bool,
+    expected: &[Value],
+) -> Result<CredentialResponse, CredentialError> {
     // The batch shape's credential: the first entry (this request was for
     // one configuration). See the field's doc comment.
     let credential_response = if credential_response.credential.is_none() {
@@ -709,6 +789,13 @@ pub async fn request_credential(
     } else {
         credential_response
     };
+    let mut credential_response = credential_response;
+    if credential_response.auxiliary_data.is_none() {
+        credential_response.auxiliary_data = credential_response
+            .credentials
+            .first()
+            .and_then(|entry| entry.auxiliary_data.clone());
+    }
 
     // The plain-secret check (v0.1 §7.1): a PLAIN response carrying
     // auxiliary_data travelled a Secret Value unencrypted — the flow
@@ -719,15 +806,141 @@ pub async fn request_credential(
     // them all, found 2026-11-18 as the wall behind the "no credential"
     // report - the decrypt path's early return never reached here, and
     // un-conditioning the gate after re-routing it did).
+    // The current text's entries sit in each object of `credentials` (§7), and
+    // the legacy `org.siros.secret_seed` in the response's `credential_metadata`
+    // (privatedata-spec 5A.4): a plain response refuses either, whether the
+    // configuration advertised it or not.
     if !was_encrypted {
-        if let Some(metadata) = credential_response.credential_metadata.as_ref() {
-            if super::auxiliary::has_auxiliary_data_member(metadata) {
-                return Err(CredentialError::PlainSecret);
-            }
+        let plain_secret = credential_response
+            .credential_metadata
+            .as_ref()
+            .is_some_and(|metadata| {
+                super::auxiliary::has_auxiliary_data_member(metadata)
+                    || super::privatedata::delivers_secret_seed(metadata)
+            })
+            || credential_response
+                .credentials
+                .iter()
+                .any(|entry| entry.auxiliary_data.is_some());
+        if plain_secret {
+            return Err(CredentialError::PlainSecret);
+        }
+    }
+
+    // §7.1: each `to_wallet` commitment entry the configuration lists comes with
+    // each credential, at its location, with its `opening`. A deferred
+    // acceptance carries no credential yet.
+    if !expected.is_empty() && credential_response.transaction_id.is_none() {
+        let complete = !credential_response.credentials.is_empty()
+            && credential_response.credentials.iter().all(|entry| {
+                expected
+                    .iter()
+                    .all(|listed| carries(entry.auxiliary_data.as_ref(), listed))
+            });
+        if !complete {
+            return Err(CredentialError::AuxiliaryDataMissing);
         }
     }
 
     Ok(credential_response)
+}
+
+/// Whether a response object's `auxiliary_data` holds the listed `to_wallet`
+/// entry: one of its type, at its location, with a string `opening` (§4.1, §7).
+fn carries(entries: Option<&Value>, listed: &Value) -> bool {
+    let location = |entry: &Value| {
+        (
+            entry.get("type").cloned(),
+            entry.get("path").cloned(),
+            entry.get("value_digest").cloned(),
+        )
+    };
+    entries.and_then(Value::as_array).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            location(entry) == location(listed)
+                && entry.get("opening").is_some_and(Value::is_string)
+        })
+    })
+}
+
+/// The issuer's conflict, when the error response is one: the SIROS `psc`
+/// conflict, or Credential Auxiliary Data's `auxiliary_data_conflict` (§6.5).
+/// Retrying never helps; the issuer resolves it out of band.
+fn conflict(response: &engine_ports::HttpResponse) -> Option<CredentialError> {
+    if let Some(message) = super::privatedata::psc_conflict(response.status, &response.body) {
+        return Some(CredentialError::PscConflict(message));
+    }
+    let body: Value = serde_json::from_slice(&response.body).ok()?;
+    (response.status == 400
+        && body.get("error").and_then(Value::as_str) == Some("auxiliary_data_conflict"))
+    .then_some(CredentialError::AuxiliaryDataConflict)
+}
+
+/// What an `attestation` key proof asks of the host.
+struct AttestationAsk<'a> {
+    metadata: &'a IssuerMetadata,
+    configuration_id: &'a str,
+    configuration: &'a Value,
+    flow_id: &'a str,
+    nonce: Option<&'a str>,
+    count: usize,
+    key_preference: &'a super::key_algorithm::KeyPreference,
+    to_issuer: &'a [Value],
+}
+
+/// The `attestation` key proof (OpenID4VCI 1.0 Appendix F.3): the host's Key Attestation of
+/// `count` fresh keys of the wallet's most preferred algorithm, checked against the ask.
+async fn attestation_proof(
+    host: &dyn Host,
+    ask: &AttestationAsk<'_>,
+) -> Result<super::key_attestation::KeyAttestation, CredentialError> {
+    let algorithm = ask
+        .key_preference
+        .algorithms()
+        .first()
+        .copied()
+        .ok_or_else(|| {
+            CredentialError::ProofAlgorithm("the wallet names no key algorithm".to_owned())
+        })?;
+    let proof_type = ask
+        .configuration
+        .get("proof_types_supported")
+        .and_then(|types| types.get("attestation"));
+    let signing_algorithms: Option<Vec<String>> = proof_type
+        .and_then(|proof_type| proof_type.get("proof_signing_alg_values_supported"))
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        });
+    let answer = host
+        .request_key_attestation(engine_ports::KeyAttestationParams {
+            flow_id: ask.flow_id.to_owned(),
+            credential_configuration_id: ask.configuration_id.to_owned(),
+            credential_issuer: ask.metadata.credential_issuer.clone(),
+            nonce: ask.nonce.map(str::to_owned),
+            count: ask.count,
+            algorithm: algorithm.jose_name().to_owned(),
+            key_attestations_required: proof_type
+                .and_then(|proof_type| proof_type.get("key_attestations_required"))
+                .cloned(),
+            auxiliary_data: ask.to_issuer.to_vec(),
+        })
+        .await
+        .map_err(|err| CredentialError::Proofs(err.to_string()))?;
+    super::key_attestation::KeyAttestation::parse(
+        &answer.key_attestation,
+        &super::key_attestation::Asked {
+            nonce: ask.nonce,
+            count: ask.count,
+            algorithm,
+            signing_algorithms: signing_algorithms.as_deref(),
+            auxiliary_data: ask.to_issuer,
+        },
+    )
+    .map_err(|err| CredentialError::Proofs(err.to_string()))
 }
 
 /// Requests the credential with the `invalid_nonce` retry-once loop.

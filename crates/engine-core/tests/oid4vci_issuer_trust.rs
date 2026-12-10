@@ -365,7 +365,7 @@ async fn a_signed_metadata_that_breaks_a_rule_is_refused_under_every_policy() {
     let mut failures = Vec::new();
     for (name, http, refusal) in &rows {
         for policy in &policies {
-            match resolve(http, ISSUER, policy.clone()).await {
+            match resolve(http, ISSUER, *policy).await {
                 Err(IssuerMetadataError::SignedVerificationFailed(found)) if &found == refusal => {}
                 Err(other) => failures.push(format!("{name}, {policy:?}: refused as {other}")),
                 Ok(_) => failures.push(format!("{name}, {policy:?}: accepted")),
@@ -494,7 +494,7 @@ async fn each_media_type_of_the_signed_form_is_asked_for_and_read() {
                 .into_bytes(),
                 accepted: Mutex::new(Vec::new()),
             };
-            let metadata = resolve_issuer_metadata(&http, ISSUER, policy.clone(), true, NOW)
+            let metadata = resolve_issuer_metadata(&http, ISSUER, policy, true, NOW)
                 .await
                 .unwrap_or_else(|e| panic!("{content_type}, {policy:?}: {e}"));
             assert!(metadata.signer.is_some(), "{content_type}, {policy:?}");

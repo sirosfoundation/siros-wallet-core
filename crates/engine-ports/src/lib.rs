@@ -268,6 +268,106 @@ pub struct SigningKeyResult {
     pub jwk: serde_json::Value,
 }
 
+/// The key-attestation ask: the Key Attestation an `attestation` key proof is (OpenID4VCI 1.0
+/// Appendix F.3, Appendix D.1). The host draws `count` fresh keys in its WSCD and obtains their
+/// attestation from its wallet provider. The engine sends the attestation as the proof, and
+/// checks it first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyAttestationParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The credential configuration whose credentials bind to the attested keys.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer the attestation goes to.
+    pub credential_issuer: String,
+    /// The issuer's `c_nonce`: the attestation carries it as its `nonce` (Appendix F.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    /// How many keys the attestation attests: one credential binds to each (the batch size,
+    /// Appendix E.1).
+    pub count: usize,
+    /// The JWS algorithm of the attested keys.
+    pub algorithm: String,
+    /// The issuer's `key_attestations_required` for the `attestation` proof type, verbatim:
+    /// the `key_storage` and `user_authentication` levels it accepts (Appendix D.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_attestations_required: Option<serde_json::Value>,
+    /// The `to_issuer` Credential Auxiliary Data entries the attestation carries as its
+    /// `auxiliary_data` claim (Credential Auxiliary Data §6.3). Empty when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auxiliary_data: Vec<serde_json::Value>,
+}
+
+/// The key-attestation answer: the Key Attestation, a compact JWT of type
+/// `key-attestation+jwt` (OpenID4VCI 1.0 Appendix D.1).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyAttestationResult {
+    /// The Key Attestation.
+    pub key_attestation: String,
+}
+
+/// The holder-commitment ask of the SIROS `org.siros.holder_commitments` extension: the
+/// configuration advertises the `psc` commitment, and every `jwt` key proof carries it as the
+/// `org.siros.psc` claim (go-wallet-backend `oid4vci.go:3732-3866`). The host derives the
+/// commitment for the credential type and the issuer from its per-issuer secret, which never
+/// leaves it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose proofs carry the commitment.
+    pub credential_configuration_id: String,
+    /// The commitments asked: `psc`.
+    pub holder_commitments: Vec<String>,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+}
+
+/// The holder commitment: `psc`, base64url without padding of 32 bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentResult {
+    /// The `psc` commitment.
+    pub psc: String,
+}
+
+/// The auxiliary-data ask: the values of the `to_issuer` Credential Auxiliary Data entries the
+/// wallet sends (Credential Auxiliary Data §6): a `commitment` entry's commitment, a
+/// `claim_value` entry's value. The host computes each from what it holds; a secret behind a
+/// commitment never leaves it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose request carries the entries.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// The advertised `to_issuer` entries the wallet recognises, verbatim.
+    pub entries: Vec<serde_json::Value>,
+}
+
+/// The values the host gives, each for one asked entry. An optional entry the host leaves out
+/// is not sent; a `required` one must have its value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataResult {
+    /// The values.
+    pub values: Vec<AuxiliaryDataValue>,
+}
+
+/// One entry's value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataValue {
+    /// The asked entry, verbatim.
+    pub entry: serde_json::Value,
+    /// Its value: a `commitment` entry's base64url commitment, or a `claim_value` entry's
+    /// value.
+    pub value: serde_json::Value,
+}
+
 /// The response-encryption key ask (issue #59): the host generates a
 /// fresh P-256 pair for one credential request's encryption offer —
 /// the Go wallet-frontend's client-held key — and answers with the
@@ -912,6 +1012,37 @@ pub trait Host: Send + Sync {
         Err(HostError::Cannot(
             "client attestation not supported by this host".to_owned(),
         ))
+    }
+
+    /// Asks the host for a Key Attestation of fresh keys, for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): the WSCD draws the keys, and the wallet provider attests
+    /// them. The default answers [`HostError::Unsupported`]: a flow whose `proof_types` names
+    /// `attestation` then fails on such a host.
+    async fn request_key_attestation(
+        &self,
+        _params: KeyAttestationParams,
+    ) -> Result<KeyAttestationResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the holder commitment its `jwt` key proofs carry, when the
+    /// configuration advertises `org.siros.holder_commitments` with `psc`. The default answers
+    /// [`HostError::Unsupported`], and such a configuration fails on that host.
+    async fn request_holder_commitment(
+        &self,
+        _params: HolderCommitmentParams,
+    ) -> Result<HolderCommitmentResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the values of the `to_issuer` auxiliary-data entries the wallet sends
+    /// (Credential Auxiliary Data §6). The default answers [`HostError::Unsupported`]: the wallet
+    /// then sends no optional entry, and a configuration with a `required` one fails.
+    async fn request_auxiliary_data(
+        &self,
+        _params: AuxiliaryDataParams,
+    ) -> Result<AuxiliaryDataResult, HostError> {
+        Err(HostError::Unsupported)
     }
 
     /// Asks the host's user to pick the SUBSET of the offered credential

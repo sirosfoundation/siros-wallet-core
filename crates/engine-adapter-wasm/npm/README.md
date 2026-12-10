@@ -54,14 +54,27 @@ const engine = new WasmEngine({
   host: 'mini', // or a host object — see the repository docs
   // host: { sign, match, consent, txCode, openAuthorization, vp, ... }
 
-  // The trust decisions (the go-trust AuthZEN shape).
-  pdp: { evaluate: async (request) => ({ trusted: true }) },
+  // The trust decisions (the go-trust AuthZEN shape). The optional resolve
+  // answers a DID-identified Verifier's DID document; without it, such a
+  // Verifier is refused.
+  pdp: {
+    evaluate: async (request) => ({ trusted: true }),
+    resolve: async ({ uri }) => ({ metadata: await resolveDid(uri) }),
+  },
 
-  // The flow stash — localStorage keeps the authorization-code resume
-  // across a page reload.
+  // The deployment policies (optional), each a setting of the Go engine:
+  // metadataType, requireAuthorizationResponseIssuer,
+  // opportunisticRequestEncryption, consentCheck, registrationPolicy and
+  // issuanceSelection. An unknown member or value fails the constructor.
+  policy: { metadataType: 'prefer-signed', consentCheck: 'warn' },
+
+  // The flow stash and the WMP sessions' records. After a page reload,
+  // wmp.session.resume with the saved session id and resumption token
+  // restores the session, and wmp.flow.action resumes its
+  // authorization-code flow. The page drops an entry once ttlSecs pass.
   kv: {
     get: async (key) => localStorage.getItem('kv:' + key),
-    put: async (key, value) => localStorage.setItem('kv:' + key, value),
+    put: async (key, value, ttlSecs) => localStorage.setItem('kv:' + key, value),
     del: async (key) => localStorage.removeItem('kv:' + key),
   },
 });

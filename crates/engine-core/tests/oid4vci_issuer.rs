@@ -3,6 +3,7 @@
 use engine_core::oid4vci::issuer::resolve_issuer_metadata;
 use engine_core::oid4vci::types::{IssuerMetadataError, MetadataType};
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};
+use siros_testkit::jose::{compact_jws, key_jwk, P256Scalar};
 
 /// The issuer-metadata response limit of docs/engine-spec.md §OpenID4VCI
 /// issuance.
@@ -195,4 +196,116 @@ async fn refuses_a_non_200_answer() {
         .await,
         Err(IssuerMetadataError::Status(500))
     ));
+}
+
+/// An issuer that serves one form, and records the `Accept` header of each request.
+struct OneFormIssuer {
+    signed: bool,
+    accepts: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl HttpClient for OneFormIssuer {
+    async fn send(&self, request: HttpRequest) -> Result<engine_ports::HttpResponse, HttpError> {
+        let accept = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        self.accepts.lock().expect("lock").push(accept);
+        let document = serde_json::json!({
+            "credential_issuer": "https://issuer.example",
+            "credential_configurations_supported": {}
+        });
+        let (content_type, body) = if self.signed {
+            // The document as OpenID4VCI 1.0 §12.2.3 signs it: ES256 under the `jwk` the header
+            // names, `sub` the Credential Issuer Identifier, and `iat`. p256 signs it.
+            let key = P256Scalar::new([0x11; 32]).expect("a P-256 scalar");
+            let jwk: serde_json::Value =
+                serde_json::from_str(&key_jwk(&key).expect("the public JWK").written_compact())
+                    .expect("the JWK is JSON");
+            let header = serde_json::json!({
+                "alg": "ES256", "typ": "openidvci-issuer-metadata+jwt", "jwk": jwk,
+            });
+            let mut claims = document.clone();
+            claims["sub"] = serde_json::json!("https://issuer.example");
+            claims["iat"] = serde_json::json!(NOW - 3600);
+            (
+                "application/openidvci-issuer-metadata+jwt",
+                compact_jws(&key, &header.to_string(), &claims.to_string())
+                    .expect("p256 signs")
+                    .into_bytes(),
+            )
+        } else {
+            ("application/json", document.to_string().into_bytes())
+        };
+        Ok(engine_ports::HttpResponse {
+            status: 200,
+            headers: vec![("content-type".to_owned(), content_type.to_owned())],
+            body,
+        })
+    }
+}
+
+/// The `metadata_type` policy of the Go engine's `http_client.metadata_type`
+/// (go-wallet-backend `pkg/config/config.go:522-545`): `require-signed` asks for the signed form
+/// alone and refuses unsigned metadata, `require-unsigned` asks for `application/json` alone and
+/// refuses signed metadata, and the other policies admit both forms.
+#[tokio::test]
+async fn the_metadata_type_policy_asks_for_and_admits_its_forms() {
+    // The signed form's media types: OpenID4VCI 1.0 Appendix G.6.3's, §12.2.2's, and the one
+    // `main` asks for.
+    const G63: &str = "application/openidvci-issuer-metadata+jwt";
+    const JWT: &str = "application/jwt";
+    const MAIN: &str = "application/openid-credential-issuer+jwt";
+    const JSON: &str = "application/json";
+    // (policy name, the form served, admitted, the Accept header's media types)
+    let rows: [(&str, bool, bool, &[&str]); 10] = [
+        ("prefer-signed", true, true, &[G63, JWT, MAIN, JSON]),
+        ("prefer-signed", false, true, &[G63, JWT, MAIN, JSON]),
+        ("require-signed", true, true, &[G63, JWT, MAIN]),
+        ("require-signed", false, false, &[G63, JWT, MAIN]),
+        ("prefer-unsigned", true, true, &[JSON, G63, JWT, MAIN]),
+        ("prefer-unsigned", false, true, &[JSON, G63, JWT, MAIN]),
+        ("require-unsigned", true, false, &[JSON]),
+        ("require-unsigned", false, true, &[JSON]),
+        ("any", true, true, &[JSON, G63, JWT, MAIN]),
+        ("any", false, true, &[JSON, G63, JWT, MAIN]),
+    ];
+    for (name, signed, admitted, types) in rows {
+        let policy = MetadataType::parse(name).expect("a policy the Go engine names");
+        let http = OneFormIssuer {
+            signed,
+            accepts: std::sync::Mutex::new(Vec::new()),
+        };
+        let resolved =
+            resolve_issuer_metadata(&http, "https://issuer.example", policy, false, NOW).await;
+        match (admitted, resolved) {
+            (true, Ok(metadata)) => assert_eq!(metadata.signer.is_some(), signed, "{name}"),
+            (false, Err(IssuerMetadataError::FormRefused { signed: served, .. })) => {
+                assert_eq!(served, signed, "{name}");
+            }
+            (admitted, other) => {
+                panic!("{name} over signed={signed}: admitted {admitted}, resolved {other:?}")
+            }
+        }
+        let accepts = http.accepts.lock().expect("lock").clone();
+        let first: Vec<&str> = accepts
+            .first()
+            .map(|accept| {
+                accept
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.starts_with("*/"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(first, types, "{name}: the Accept header {accepts:?}");
+    }
+    assert_eq!(
+        MetadataType::parse("signed"),
+        None,
+        "an unknown policy name"
+    );
 }

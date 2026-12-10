@@ -7730,6 +7730,35 @@ its contract and ends the flow with an error.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
   job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as
   `ProofAnswer::encode` does. An unreadable job gives the refusal the app's prover answers.
+- engine-adapter-wasm's optional `pdp.resolve` callback answers `Pdp::resolve`: the page's trust
+  proxy resolves the DID at `/v1/resolve` and answers the document. A page without it refuses a
+  DID-identified Verifier on both paths.
+- engine-adapter-wasm's optional `keyAttestation` callback answers `request_key_attestation`: the
+  Key Attestation of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0
+  Appendix F.3), when the flow start's `proof_types` prefers it.
+- engine-adapter-wasm's optional `holderCommitment` and `auxiliaryData` callbacks answer
+  `request_holder_commitment` and `request_auxiliary_data`: the SIROS `psc`, and the values of
+  the `to_issuer` Credential Auxiliary Data entries. The completion relays each credential's
+  `auxiliary_data`, and the page checks each opening before it stores the seed (the proving
+  module's `seedCommits`). The page's `seed` callback then answers that stored seed.
+- engine-adapter-wasm's `sign` callback signs a client assertion (RFC 7523) when the ask's key id
+  is the flow start's `client_key_kid`, or `client-auth` without one. The page picks that signer
+  per tenant: its backend's signing endpoint, or its WSCD (the web plan's decision D2). The ask
+  names the running flow, and its input's payload names the `client_id` and the authorization
+  server. The PAR, the token and the refresh requests ask the same way.
+- engine-adapter-wasm's optional `credentialSelection` callback answers
+  `request_credential_selection`: the End-User's subset of the offered configurations under the
+  `user_selects` policy. A page without it fails such an offer closed.
+- engine-adapter-wasm keeps each WMP session's record in the page's `kv`, with the session's
+  lifetime as its time to live. After a page reload, `wmp.session.resume` restores the session
+  from it, and checks the record's owner, expiry and resumption token. The flows its id keys then
+  resume: an authorization-code flow completes with `wmp.flow.action`. The code exchange deletes
+  the flow's stash, since an authorization code is single use (RFC 6749 §4.1.2).
+- engine-adapter-wasm reads the deployment policies from the config's `policy` member. Each member
+  is a setting of the Go engine, with its values and its default: `metadataType`,
+  `requireAuthorizationResponseIssuer`, `opportunisticRequestEncryption`, `consentCheck`,
+  `registrationPolicy` and `issuanceSelection`. The engine refuses an unknown member or value at
+  construction, as the Go engine refuses one at startup.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).

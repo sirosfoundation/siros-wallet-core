@@ -122,6 +122,7 @@ fn the_encrypted_response_roundtrips() {
         nonce: None,
         notification_id: None,
         credential_metadata: None,
+        auxiliary_data: None,
         // The encrypted-arrival flag (#59): not a wire member.
         encrypted: false,
     };

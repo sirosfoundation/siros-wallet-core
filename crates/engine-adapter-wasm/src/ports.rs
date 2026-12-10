@@ -231,6 +231,24 @@ pub struct JsHost {
     /// credential response with its held private key. Absent, the
     /// legacy engine-held decrypt.
     pub decrypt_credential_response: Option<js_sys::Function>,
+    /// The optional `credentialSelection(params) -> Promise<{credential_configuration_ids}>`:
+    /// the End-User's choice among the offered configurations under the `user_selects` policy
+    /// (the Go engine's `awaiting_selection` and `select_credential`). Absent, a
+    /// multi-configuration offer under that policy fails closed.
+    pub credential_selection: Option<js_sys::Function>,
+    /// The optional `keyAttestation(params) -> Promise<{key_attestation}>`: the Key Attestation
+    /// of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0 Appendix F.3).
+    /// The page draws the keys and obtains the attestation from its wallet provider. Absent, a
+    /// flow whose `proof_types` names `attestation` fails at the proof.
+    pub key_attestation: Option<js_sys::Function>,
+    /// The optional `holderCommitment(params) -> Promise<{psc}>`: the `psc` commitment of the
+    /// SIROS `org.siros.holder_commitments` extension, which the page derives for the credential
+    /// type and the issuer. Absent, a configuration that advertises it fails.
+    pub holder_commitment: Option<js_sys::Function>,
+    /// The optional `auxiliaryData(params) -> Promise<{values}>`: the values of the `to_issuer`
+    /// Credential Auxiliary Data entries, such as nym_auth's `psc` commitment. Absent, the
+    /// wallet sends no optional entry, and a required one fails the configuration.
+    pub auxiliary_data: Option<js_sys::Function>,
     /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
     /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
     /// presentation on `main`'s path.
@@ -388,6 +406,34 @@ impl Host for JsHost {
         Self::call(&self.attestation, &params).await
     }
 
+    async fn request_holder_commitment(
+        &self,
+        params: engine_ports::HolderCommitmentParams,
+    ) -> Result<engine_ports::HolderCommitmentResult, HostError> {
+        Self::optional(self.holder_commitment.as_ref(), &params).await
+    }
+
+    async fn request_auxiliary_data(
+        &self,
+        params: engine_ports::AuxiliaryDataParams,
+    ) -> Result<engine_ports::AuxiliaryDataResult, HostError> {
+        Self::optional(self.auxiliary_data.as_ref(), &params).await
+    }
+
+    async fn request_key_attestation(
+        &self,
+        params: engine_ports::KeyAttestationParams,
+    ) -> Result<engine_ports::KeyAttestationResult, HostError> {
+        Self::optional(self.key_attestation.as_ref(), &params).await
+    }
+
+    async fn request_credential_selection(
+        &self,
+        params: engine_ports::CredentialSelectionParams,
+    ) -> Result<engine_ports::CredentialSelectionResult, HostError> {
+        Self::optional(self.credential_selection.as_ref(), &params).await
+    }
+
     async fn request_wallet(
         &self,
         params: engine_ports::WalletParams,
@@ -439,44 +485,74 @@ impl Host for JsHost {
     }
 }
 
-/// The PDP behind a JS callback: `evaluate(request) ->
-/// Promise<{trusted, decision?}>` — the page's trust proxy.
+/// The PDP behind the page's callbacks: `evaluate(request) -> Promise<{trusted, decision?}>`,
+/// and the optional `resolve(request) -> Promise<{metadata}>`. The page's trust proxy answers
+/// both: `/v1/evaluate`, and `/v1/resolve` with the DID document it resolved.
 pub struct JsPdp {
     evaluate: js_sys::Function,
+    resolve: Option<js_sys::Function>,
 }
 
 impl JsPdp {
-    /// The PDP over the page's evaluate callback.
-    pub fn new(evaluate: js_sys::Function) -> Self {
-        Self { evaluate }
+    /// The PDP over the page's `evaluate` callback and its optional `resolve` callback.
+    pub fn new(evaluate: js_sys::Function, resolve: Option<js_sys::Function>) -> Self {
+        Self { evaluate, resolve }
     }
+}
+
+/// The page's resolution: the resolved document, as `/v1/resolve` states it under
+/// `context.trust_metadata`.
+#[derive(serde::Deserialize)]
+struct JsResolution {
+    /// The resolved document, a JSON value.
+    metadata: serde_json::Value,
+}
+
+/// Calls a PDP callback with the serialized request and deserializes its answer.
+async fn ask_pdp<T: serde::de::DeserializeOwned + Send + 'static>(
+    callback: &js_sys::Function,
+    request: &impl serde::Serialize,
+) -> Result<T, PdpError> {
+    let value = to_js_value(request)
+        .map_err(|err| PdpError::Error(format!("serialize the PDP request: {err}")))?;
+    let callback = callback.clone();
+    await_js(spawn_js(async move {
+        let promise = callback
+            .call1(&JsValue::NULL, &value)
+            .map_err(|err| PdpError::Error(format!("the PDP callback refused: {err:?}")))?;
+        let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
+            .await
+            .map_err(|err| PdpError::Error(format!("the PDP callback failed: {err:?}")))?;
+        serde_wasm_bindgen::from_value(answer)
+            .map_err(|err| PdpError::Error(format!("the PDP answer is malformed: {err}")))
+    }))
+    .await
+    .map_err(PdpError::Error)?
 }
 
 #[async_trait::async_trait]
 impl Pdp for JsPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        let value = to_js_value(&request)
-            .map_err(|err| PdpError::Error(format!("serialize the evaluation: {err}")))?;
-        let evaluate = self.evaluate.clone();
-        await_js(spawn_js(async move {
-            let promise = evaluate
-                .call1(&JsValue::NULL, &value)
-                .map_err(|err| PdpError::Error(format!("the evaluate call refused: {err:?}")))?;
-            let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                .await
-                .map_err(|err| PdpError::Error(format!("the evaluate failed: {err:?}")))?;
-            serde_wasm_bindgen::from_value(answer)
-                .map_err(|err| PdpError::Error(format!("the evaluate answer is malformed: {err}")))
-        }))
-        .await
-        .map_err(PdpError::Error)?
+        ask_pdp(&self.evaluate, &request).await
     }
 
+    /// The DID resolution of a DID-identified Verifier (design §10.4, the trust questions:
+    /// `Resolve` goes to `Pdp::resolve`). A page without the callback answers
+    /// [`PdpError::NotImplemented`], and both paths refuse the request (#332).
     async fn resolve(
         &self,
-        _request: engine_ports::ResolveRequest,
+        request: engine_ports::ResolveRequest,
     ) -> Result<engine_ports::ResolveResponse, PdpError> {
-        Err(PdpError::NotImplemented)
+        let Some(resolve) = &self.resolve else {
+            return Err(PdpError::NotImplemented);
+        };
+        let resolution: JsResolution = ask_pdp(resolve, &request).await?;
+        let metadata = serde_json::to_vec(&resolution.metadata)
+            .map_err(|err| PdpError::Error(format!("the resolved document: {err}")))?;
+        Ok(engine_ports::ResolveResponse {
+            metadata,
+            trust_info: None,
+        })
     }
 }
 
@@ -551,10 +627,11 @@ fn web_stub_set_timeout(resolve: &js_sys::Function, duration_ms: u64) {
 }
 
 /// The flow stash behind optional JS callbacks: `get(key) ->
-/// Promise<string?>`, `put(key, value)`, `del(key)` — the
-/// authorization-code resume survives a same-tab redirect when the
-/// page persists (localStorage); without the callbacks the stash is
-/// in-memory.
+/// Promise<string?>`, `put(key, value, ttlSecs)`, `del(key)` — the
+/// authorization-code resume and the session records survive a page
+/// reload when the page persists them. `ttlSecs` is the entry's time to
+/// live in seconds, `undefined` for none: the page drops the entry once
+/// it passes. Without the callbacks the stash is in-memory.
 pub struct JsKeyValue {
     #[allow(missing_docs)]
     pub get: Option<js_sys::Function>,
@@ -618,10 +695,14 @@ impl KeyValue for JsKeyValue {
             let value = String::from_utf8(entry.value)
                 .ok()
                 .and_then(|value| serde_wasm_bindgen::to_value(&value).ok());
+            let ttl = match entry.ttl_secs {
+                Some(seconds) => JsValue::from_f64(seconds as f64),
+                None => JsValue::UNDEFINED,
+            };
             if let (Ok(key), Some(value)) = (key, value) {
                 let put = put.clone();
                 let _ = await_js(spawn_js(async move {
-                    if let Ok(promise) = put.call2(&JsValue::NULL, &key, &value) {
+                    if let Ok(promise) = put.call3(&JsValue::NULL, &key, &value, &ttl) {
                         let _ =
                             wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                                 .await;

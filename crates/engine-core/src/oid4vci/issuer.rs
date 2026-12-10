@@ -30,6 +30,8 @@ const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 ///   exact: no normalization, no trailing-slash stripping.
 /// - A signed document that fails verification is a terminal error, never
 ///   a fallback to unsigned.
+/// - A `require-*` policy refuses the other form: `require-signed` a
+///   document without a verified signature.
 /// - 406 fallback only when the `metadata_type` policy allows it.
 ///
 /// `now_unix` is the Clock port's time. A signed metadata's `exp` and `nbf`
@@ -85,6 +87,17 @@ pub async fn resolve_issuer_metadata(
                     credential_issuer,
                     now_unix,
                 )?;
+
+                // The deployment's `metadata_type` policy: a `require-*` policy refuses the
+                // other form (OpenID4VCI 1.0 §12.2.2). `parse_metadata` refused a signature that
+                // does not verify, under every policy, so a signed document holds its signer.
+                let signed = metadata.signer.is_some();
+                if !metadata_type.admits(signed) {
+                    return Err(IssuerMetadataError::FormRefused {
+                        policy: metadata_type,
+                        signed,
+                    });
+                }
 
                 // Exact identity: `credential_issuer` must equal the
                 // identifier as received.

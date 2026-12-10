@@ -34,6 +34,7 @@
 
 pub mod dispatch;
 pub mod mini;
+pub mod policy;
 pub mod ports;
 pub mod register;
 
@@ -67,6 +68,17 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///     with its `kid`, for the proof headers; `fresh` asks for a new key, the batch rule;
 ///   - `responseEncryptionKey` and `decryptCredentialResponse`: the client-held response
 ///     encryption key of OpenID4VCI;
+///   - `credentialSelection` (`{flow_id, available} -> Promise<{credential_configuration_ids}>`):
+///     the End-User's subset of the offered configurations under the `user_selects` policy;
+///   - `keyAttestation` (`{flow_id, credential_configuration_id, credential_issuer, nonce?,
+///     count, algorithm, key_attestations_required?, auxiliary_data?} ->
+///     Promise<{key_attestation}>`): the Key Attestation of `count` fresh WSCD keys for an
+///     `attestation` key proof, asked when the flow start's `proof_types` prefers it;
+///   - `holderCommitment` (`{flow_id, credential_configuration_id, holder_commitments,
+///     credential_type, credential_issuer} -> Promise<{psc}>`): the SIROS `psc`;
+///   - `auxiliaryData` (`{flow_id, credential_configuration_id, credential_issuer,
+///     credential_type, entries} -> Promise<{values: [{entry, value}]}>`): the values of the
+///     `to_issuer` auxiliary data;
 ///   - the presentation core's asks `wallet`, `coreConsent`, `authentication` and `act`. A page
 ///     without `wallet` runs every presentation on `main`'s path;
 ///   - `seed` (`{flow_id, credential_id} -> Promise<{secret_seed}>`) and `prove` (`{flow_id,
@@ -77,9 +89,15 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   A callback rejects with an object whose `declined` member is `true` for the End-User's
 ///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
 ///   the ask. A page registers each held credential for `wallet` with `registerCredential`.
-/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`.
-/// - `kv` (optional): `{get, put, del}`, the flow stash. Without it the stash is in-memory, and
-///   the authorization-code resume does not survive a page reload.
+/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`, and the optional
+///   `resolve({uri, resource_type}) -> Promise<{metadata}>`: the DID document of a
+///   DID-identified Verifier, as the trust proxy's `/v1/resolve` answers it. Without `resolve`, a
+///   DID-identified Verifier's request is refused.
+/// - `kv` (optional): `{get, put, del}`, the flow stash and the WMP sessions' records.
+///   `put(key, value, ttlSecs)` gives each entry's time to live. After a page reload,
+///   `wmp.session.resume` with the session's id and resumption token restores the session, and an
+///   authorization-code flow of that session resumes with `wmp.flow.action`. Without `kv` both
+///   live in memory and end with the page.
 /// - `onNotification` (optional): `(message) -> void`, each `wmp.flow.progress`,
 ///   `wmp.flow.complete` and `wmp.flow.error` as JSON-RPC text. The flows' progress reaches the
 ///   page here alone.
@@ -87,6 +105,9 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   presentation core's screens. The mini host gives its wallet to the core path only with it.
 /// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. A call that throws or
 ///   answers no finite number fails the request with `-32603`.
+/// - `policy` (optional): the deployment policies, each a setting of the Go engine
+///   ([`policy`]). An absent member keeps its default; an unknown member or value fails the
+///   construction.
 #[wasm_bindgen]
 pub struct WasmEngine {
     dispatcher: Dispatcher,
@@ -160,6 +181,10 @@ impl WasmEngine {
                 attestation: optional(&host, "attestation").unwrap_or_else(no_refuse),
                 progress: optional(&host, "progress"),
                 signing_key: optional(&host, "signingKey"),
+                credential_selection: optional(&host, "credentialSelection"),
+                key_attestation: optional(&host, "keyAttestation"),
+                holder_commitment: optional(&host, "holderCommitment"),
+                auxiliary_data: optional(&host, "auxiliaryData"),
                 // Issue #59's client-held key callbacks, both optional
                 // (absent → the legacy engine-held mode: this engine IS
                 // the client in the browser).
@@ -193,17 +218,34 @@ impl WasmEngine {
 
         let now = optional(&config, "now");
 
+        let policy = member(&config, "policy")?;
+        let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
+            serde_json::Value::Null
+        } else {
+            serde_wasm_bindgen::from_value(policy).map_err(|err| {
+                JsValue::from_str(&format!("the engine config's policy is no object: {err}"))
+            })?
+        };
+        let policy =
+            policy::Policy::parse(&policy).map_err(|err| JsValue::from_str(&err.to_string()))?;
+
         let ports = std::sync::Arc::new(engine_core::Ports {
             http: std::sync::Arc::new(JsFetchHttp::new(fetch)),
             clock: std::sync::Arc::new(JsClock),
             rng: std::sync::Arc::new(JsRng),
             host,
-            pdp: std::sync::Arc::new(JsPdp::new(required(&pdp, "evaluate")?)),
+            pdp: std::sync::Arc::new(JsPdp::new(
+                required(&pdp, "evaluate")?,
+                optional(&pdp, "resolve"),
+            )),
             kv: std::sync::Arc::new(JsKeyValue::new(kv_get, kv_put, kv_del)),
             telemetry: std::sync::Arc::new(NoTelemetry),
-            consent_check: engine_ports::ConsentCheckMode::Warn,
-            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
-            require_authorization_response_issuer: false,
+            consent_check: policy.consent_check,
+            registration_policy: policy.registration_policy,
+            require_authorization_response_issuer: policy.require_authorization_response_issuer,
+            metadata_type: policy.metadata_type,
+            request_encryption: policy.request_encryption,
+            issuance_selection: policy.issuance_selection,
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),

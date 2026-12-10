@@ -200,6 +200,10 @@ mod presentation_flow_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
@@ -428,6 +432,10 @@ mod presentation_flow_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
@@ -531,6 +539,10 @@ mod presentation_flow_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
@@ -703,6 +715,10 @@ mod untrusted_flow_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
@@ -891,6 +907,10 @@ mod sign_refusal_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),

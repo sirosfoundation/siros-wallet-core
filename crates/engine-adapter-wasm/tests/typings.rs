@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 const DECLARATIONS: &str = include_str!("../src/engine.d.ts");
 const ENGINE: &str = include_str!("../src/lib.rs");
+const POLICY: &str = include_str!("../src/policy.rs");
 
 /// Sorted names, each once.
 fn names(items: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -484,6 +485,88 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
         },
     );
     check("ProofResult", &ProofResult { answer: text() });
+    let available = AvailableCredential {
+        id: text(),
+        display: Some(json!({"name": "t"})),
+        format: text(),
+        vct: text(),
+    };
+    check("AvailableCredential", &available);
+    check(
+        "CredentialSelectionParams",
+        &CredentialSelectionParams {
+            flow_id: text(),
+            available: vec![available],
+        },
+    );
+    check(
+        "CredentialSelectionResult",
+        &CredentialSelectionResult {
+            credential_configuration_id: Some(text()),
+            credential_configuration_ids: vec![text()],
+        },
+    );
+    check(
+        "KeyAttestationParams",
+        &KeyAttestationParams {
+            flow_id: text(),
+            credential_configuration_id: text(),
+            credential_issuer: text(),
+            nonce: Some(text()),
+            count: 1,
+            algorithm: "ES256".to_owned(),
+            key_attestations_required: Some(json!({"key_storage": ["t"]})),
+            auxiliary_data: vec![json!({"type": "t"})],
+        },
+    );
+    check(
+        "KeyAttestationResult",
+        &KeyAttestationResult {
+            key_attestation: text(),
+        },
+    );
+    check(
+        "HolderCommitmentParams",
+        &HolderCommitmentParams {
+            flow_id: text(),
+            credential_configuration_id: text(),
+            holder_commitments: vec!["psc".to_owned()],
+            credential_type: text(),
+            credential_issuer: text(),
+        },
+    );
+    check(
+        "HolderCommitmentResult",
+        &HolderCommitmentResult { psc: text() },
+    );
+    let value = AuxiliaryDataValue {
+        entry: json!({"type": "t"}),
+        value: json!("v"),
+    };
+    check("AuxiliaryDataValue", &value);
+    check(
+        "AuxiliaryDataParams",
+        &AuxiliaryDataParams {
+            flow_id: text(),
+            credential_configuration_id: text(),
+            credential_issuer: text(),
+            credential_type: text(),
+            entries: vec![json!({"type": "t"})],
+        },
+    );
+    check(
+        "AuxiliaryDataResult",
+        &AuxiliaryDataResult {
+            values: vec![value],
+        },
+    );
+    check(
+        "ResolveRequest",
+        &ResolveRequest {
+            uri: text(),
+            resource_type: text(),
+        },
+    );
 }
 
 /// Catches a fetch member the page reads under another name than the engine writes, as the
@@ -625,4 +708,51 @@ fn the_config_and_the_host_declare_the_callbacks_the_engine_reads() {
     );
     assert_eq!(declared("TrustPdp"), read_from("pdp"), "TrustPdp");
     assert_eq!(declared("FlowStash"), read_from("kv"), "FlowStash");
+    // The policy's members are the fields of policy.rs's `Configured`, in camelCase, and the
+    // engine reads each declared value.
+    let start = POLICY.find("struct Configured {").expect("Configured");
+    let body = &POLICY[start..start + POLICY[start..].find('}').expect("a closed struct")];
+    let camel = |field: &str| {
+        let mut parts = field.split('_');
+        let first = parts.next().unwrap_or_default().to_owned();
+        parts.fold(first, |mut name, part| {
+            let mut chars = part.chars();
+            if let Some(head) = chars.next() {
+                name.extend(head.to_uppercase());
+                name.push_str(chars.as_str());
+            }
+            name
+        })
+    };
+    let fields = names(
+        body.lines()
+            .filter_map(|line| line.trim().split_once(": Option<"))
+            .map(|(field, _)| camel(field)),
+    );
+    let members = interface("EnginePolicy");
+    assert_eq!(
+        names(members.iter().map(|(member, ..)| member.clone())),
+        fields,
+        "EnginePolicy"
+    );
+    for (member, optional, kind) in members {
+        assert!(
+            optional,
+            "EnginePolicy.{member}: an absent member keeps its default"
+        );
+        let values: Vec<Value> = if kind == "boolean" {
+            vec![json!(true), json!(false)]
+        } else {
+            kind.split('|')
+                .map(|literal| json!(literal.trim().trim_matches('"')))
+                .collect()
+        };
+        for value in values {
+            let policy = json!({ member.clone(): value });
+            assert!(
+                engine_adapter_wasm::policy::Policy::parse(&policy).is_ok(),
+                "EnginePolicy.{member}: the engine refuses {value}"
+            );
+        }
+    }
 }
