@@ -299,6 +299,63 @@ pub struct VerifierInfo {
     /// a nym_auth pseudonym) and the registry's `display_name` ride it
     /// verbatim. Absent when the PDP answered with no context.
     pub trust_context: Option<String>,
+    /// What the engine decided about the Verifier's registration certificate (issue #194).
+    /// Absent when the request stays within its registration, or when the policy is off.
+    #[uniffi(default = None)]
+    pub registration: Option<RegistrationFinding>,
+}
+
+/// The engine's finding on a Verifier's registration certificate. Mirrors
+/// `engine_ports::RegistrationFinding`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct RegistrationFinding {
+    /// The finding's code.
+    pub code: RegistrationFindingCode,
+    /// The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+    /// go-trust's `reason.over_request_warnings`.
+    pub over_request: Option<String>,
+    /// The PDP's intended-use report as JSON text, for
+    /// [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+    /// `reason.intended_use_warnings`.
+    pub intended_use: Option<String>,
+}
+
+/// Why the engine recorded a registration finding. Mirrors
+/// `engine_ports::RegistrationFindingCode`.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationFindingCode {
+    /// The request carried no registration certificate (ETSI TS 119 472-2 RO-13).
+    Unregistered,
+    /// The request goes beyond the registration: the PDP reported over-requested claims.
+    OverRequest,
+    /// The request carried a registration certificate that nobody evaluated.
+    NotEvaluated,
+    /// The intended use the request names is not the one its registration certificate
+    /// describes (ETSI TS 119 475 Table 9 `intended_use_id`).
+    IntendedUseMismatch,
+}
+
+impl From<engine_ports::RegistrationFinding> for RegistrationFinding {
+    fn from(f: engine_ports::RegistrationFinding) -> Self {
+        Self {
+            code: match f.code {
+                engine_ports::RegistrationFindingCode::Unregistered => {
+                    RegistrationFindingCode::Unregistered
+                }
+                engine_ports::RegistrationFindingCode::OverRequest => {
+                    RegistrationFindingCode::OverRequest
+                }
+                engine_ports::RegistrationFindingCode::NotEvaluated => {
+                    RegistrationFindingCode::NotEvaluated
+                }
+                engine_ports::RegistrationFindingCode::IntendedUseMismatch => {
+                    RegistrationFindingCode::IntendedUseMismatch
+                }
+            },
+            over_request: f.over_request.map(|report| report.to_string()),
+            intended_use: f.intended_use.map(|report| report.to_string()),
+        }
+    }
 }
 
 impl From<engine_ports::VerifierInfo> for VerifierInfo {
@@ -312,7 +369,8 @@ impl From<engine_ports::VerifierInfo> for VerifierInfo {
             trusted: v.trusted,
             framework: v.framework,
             reason: v.reason,
-            trust_context: v.trust_context.and_then(|c| serde_json::to_string(&c).ok()),
+            trust_context: v.trust_context.map(|context| context.to_string()),
+            registration: v.registration.map(Into::into),
         }
     }
 }
@@ -440,6 +498,11 @@ pub struct VpParams {
     /// direct_post.jwt's JARM). Absent for a plain response mode.
     /// Mirrors `engine_ports::VpResponseEncryption`.
     pub response_encryption: Option<VpResponseEncryption>,
+    /// The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+    /// and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+    /// modes.
+    #[uniffi(default = "")]
+    pub origin: String,
 }
 
 /// The request as the engine VERIFIED it — the embedded mirror of
@@ -489,10 +552,11 @@ impl From<engine_ports::VpParams> for VpParams {
             verifier_jwk_thumbprint: p.verifier_jwk_thumbprint,
             verifier_session_id: p.verifier_session_id,
             transaction_data: p.transaction_data,
-            dcql_query: p.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: p.dcql_query.map(|query| query.to_string()),
             selection_handle: p.selection_handle,
             verified_request: p.verified_request.map(Into::into),
             response_encryption: p.response_encryption.map(Into::into),
+            origin: p.origin,
         }
     }
 }
