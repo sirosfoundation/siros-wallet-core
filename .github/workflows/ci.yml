@@ -29,14 +29,16 @@ jobs:
         # CI runs the revision the engine was last checked against: a
         # vector the vectors repository adds or revises reaches CI with
         # the change that moves this pin.
-        # 300efe97 is engine-vectors' branch rc2/d5, "fix:
-        # d.vp.jarm-refusal-not-sent sends the plain error (OpenID4VP 1.0
-        # §8.3.1)", on top of a6801b68 (engine-vectors PR #8). This pin
-        # needs that branch's engine-vectors pull request, which opens
-        # beside this one: the fetch below finds the revision once it is
-        # pushed.
+        # f659adbc is engine-vectors' branch d6, "fix: a response key
+        # rides an encrypted Credential Request (OpenID4VCI 1.0 §8.2)".
+        # It sits on rc2/d5 300efe97, "fix: d.vp.jarm-refusal-not-sent
+        # sends the plain error (OpenID4VP 1.0 §8.3.1)", on top of
+        # a6801b68 (engine-vectors PR #8). This pin needs the
+        # engine-vectors pull request of branch d6, which carries both
+        # commits and opens beside this one: the fetch below finds the
+        # revision once it is pushed.
         env:
-          ENGINE_VECTORS_REV: 300efe97d032b4b32ac1874bce87efe3d032aa63
+          ENGINE_VECTORS_REV: f659adbc7f66be1fa7fd59c7c906bd9437466fca
         run: |
           set -euo pipefail
           dir="$(dirname "$GITHUB_WORKSPACE")/engine-vectors"
