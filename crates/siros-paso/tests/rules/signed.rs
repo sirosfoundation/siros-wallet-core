@@ -3,14 +3,13 @@
 //! §7's and §8's text.
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::json::Node;
 use siros_paso::document::{Issuer, PasoDocument};
 use siros_paso::rulebook::PasoType;
 use siros_paso::signed::{CredentialKeys, HeldCredential, Modules, SignedFailure, TYP, verify};
-use siros_paso::{RootCertificate, TestIssuerTrust};
-use siros_testkit::TestHaip;
+use siros_paso::{RootCertificate, TestIssuerTrust, TestMetadataSignatures};
 use siros_testkit::jose::{P256Scalar, compact_jws, key_jwk};
 use siros_testkit::verifier::{secret_key, spaced_json};
 use siros_testkit::x509;
@@ -26,12 +25,33 @@ fn issuer_key() -> P256Scalar {
     secret_key("issuer-secret-1")
 }
 
-/// The issuer's published key set: `issuer-key-1`'s public JWK.
+/// The issuer's published key set: `issuer-key-1`'s public JWK, and `issuer-key-384`, siros-testkit's
+/// P-384 key, which signs ES384.
 fn key_set() -> Node<'static> {
     let jwk = key_jwk(&issuer_key()).expect("a JWK");
-    Node::parse(&format!(r#"{{"issuer-key-1": {}}}"#, jwk.json_compact()))
-        .expect("JSON")
-        .into_owned()
+    let p384 = siros_testkit::holder::coordinates("P-384")
+        .expect("the key reads")
+        .expect("a P-384 key");
+    Node::parse(&format!(
+        r#"{{"issuer-key-1": {}, "issuer-key-384": {{"kty": "EC", "crv": "P-384", "x": "{}", "y": "{}"}}}}"#,
+        jwk.json_compact(),
+        URL_SAFE_NO_PAD.encode(p384.x),
+        URL_SAFE_NO_PAD.encode(p384.y)
+    ))
+    .expect("JSON")
+    .into_owned()
+}
+
+/// The JWT of these claims under this header, signed ES384 by siros-testkit's P-384 key (RFC 7515
+/// §5.1, RFC 7518 §3.4).
+fn jwt_es384(header: &str, claims: &str) -> String {
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(spaced_json(claims).expect("claims"))
+    );
+    let signature = siros_testkit::holder::sign("ES384", input.as_bytes()).expect("signs");
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
 }
 
 /// The scalar of an x5c leaf.
@@ -91,7 +111,7 @@ fn trust() -> TestIssuerTrust {
 
 fn modules(trust: &TestIssuerTrust) -> Modules<'_> {
     Modules {
-        haip: &TestHaip,
+        signatures: &TestMetadataSignatures,
         trust,
         now: Timestamp(NOW),
     }
@@ -114,6 +134,11 @@ fn a_signed_metadata_jwt_that_verifies_gives_the_credentials_paso_document() {
     let trust = trust();
     let keys = key_set();
     let keyed_jwt = jwt(&kid_header("issuer-key-1"), &claims(600), &issuer_key());
+    // `main` verified ES384 metadata JWTs too (siros-transaction-data `sources/jws.rs`).
+    let es384_jwt = jwt_es384(
+        &format!(r#"{{"alg": "ES384", "typ": "{TYP}", "kid": "issuer-key-384"}}"#),
+        &claims(600),
+    );
     let root = x509::root().expect("the root");
     let own = [leaf("Bank Issuer"), root.clone()];
     let own: Vec<&[u8]> = own.iter().map(Vec::as_slice).collect();
@@ -128,6 +153,7 @@ fn a_signed_metadata_jwt_that_verifies_gives_the_credentials_paso_document() {
     );
     for (jwt, credential, chain) in [
         (&keyed_jwt, keyed(&keys), false),
+        (&es384_jwt, keyed(&keys), false),
         (&chained_jwt, chained, true),
     ] {
         let document = verify(jwt, URI, &credential, modules(&trust)).expect("verifies");

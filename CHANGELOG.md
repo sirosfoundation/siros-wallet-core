@@ -501,6 +501,18 @@ agreement:
   type, its metadata engine-oid4vp's document `types/owf_payment_initiation.json`. It displays no
   claim and binds OpenID4VP's hashes alone, as `main`'s hosts bind them. `SchemeProfile`'s own
   phase 2 writes those hashes (B.3.3.1).
+  - A request that PaSO's rules narrow for the type restarts on `main`'s path under the width
+    rule O8: an unsigned request, a fifth entry member, coupled alternatives, an uncovered payload
+    member, and an SCA attestation TS12 reserves.
+  - Every entry of a scheme that names a credential's query binds (OpenID4VP §8.4), each hash in
+    the Key Binding JWT. PaSO's own entries keep Core §7.4.2's first match.
+- siros-paso's `MetadataSignatures` module verifies the held and the ad-hoc metadata JWTs. The
+  engine states ES256 and ES384, as `main`'s siros-transaction-data verified them;
+  `TestMetadataSignatures` is the double. `signed::Modules::signatures` replaces `haip`.
+- engine-host-match leaves out a `ts12` document that siros-ts12 refuses to compose, and the
+  credential stays usable for every presentation but TS12's. `Forms::ts12_refused` and
+  `Projection::ts12_refused` carry the refusal. The SDK's `Registration::Registered` gains
+  `ts12_refused`, and the wasm `registerCredential` answer `ts12Refused`.
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`

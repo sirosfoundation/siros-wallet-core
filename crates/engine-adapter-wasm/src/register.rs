@@ -42,21 +42,32 @@ pub struct StoredCredential {
 }
 
 /// `registerCredential`'s answer for a format the core path reads, as the page receives it:
-/// `{registered}` or `{unusable}`.
+/// `{registered, ts12Refused?}` or `{unusable}`.
 #[derive(serde::Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(untagged)]
 enum Answer {
     /// The credential as the core reads it, under each format it registers under, its own
     /// format's first.
-    Registered(Vec<RegisteredCredential>),
+    Registered {
+        /// The forms.
+        registered: Vec<RegisteredCredential>,
+        /// siros-ts12's refusal of an SCA attestation's Type Metadata, whose `ts12` document the
+        /// registration left out: the credential answers no TS12 entry.
+        #[serde(rename = "ts12Refused", skip_serializing_if = "Option::is_none")]
+        ts12_refused: Option<String>,
+    },
     /// The credential, or a document resolved beside it, does not register, so the credential
     /// is unusable: the rule the registration found broken.
-    Unusable(String),
+    Unusable {
+        /// The rule.
+        unusable: String,
+    },
 }
 
 /// `registerCredential(credential, trustStore, now)`: the registration of the page's stored
 /// credential as the core reads it, `{registered}` with an array of engine-ports'
-/// `RegisteredCredential`, or `{unusable}` with the reason the credential does not register.
+/// `RegisteredCredential` and, when siros-ts12 refused its Type Metadata, `ts12Refused` with the
+/// rule, or `{unusable}` with the reason the credential does not register.
 /// `null` for a format the core path holds no plug-in for. The page puts each registered form in
 /// its `wallet` answer. An item-layout mdoc of a `docType` other than nym_auth's registers under
 /// `mso_mdoc` and `zkp_req` (nym_auth rulebook, "Non-disclosure"). The page leaves out each
@@ -114,8 +125,13 @@ pub fn register_credential(
         binding_kid: key_id,
     };
     let answer = match register(&store, &resolved, Provisioned { trust: &trust, now }) {
-        Some(Registration::Registered(forms)) => Answer::Registered(forms.into_iter().collect()),
-        Some(Registration::Unusable(refusal)) => Answer::Unusable(refusal.to_string()),
+        Some(Registration::Registered(mut forms)) => Answer::Registered {
+            ts12_refused: forms.ts12_refused.take().map(|refused| refused.to_string()),
+            registered: forms.into_iter().collect(),
+        },
+        Some(Registration::Unusable(refusal)) => Answer::Unusable {
+            unusable: refusal.to_string(),
+        },
         None => return Ok(JsValue::NULL),
     };
     crate::ports::to_js_value(&answer).map_err(refused)

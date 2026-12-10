@@ -268,6 +268,12 @@ impl Has<dyn IssuerTrust> for EngineHost {
     }
 }
 
+impl Has<dyn siros_paso::MetadataSignatures> for EngineHost {
+    fn module(&self) -> &(dyn siros_paso::MetadataSignatures + 'static) {
+        &crate::haip::EngineMetadataSignatures
+    }
+}
+
 impl Has<dyn NymSecrets> for EngineHost {
     fn module(&self) -> &(dyn NymSecrets + 'static) {
         &self.secrets

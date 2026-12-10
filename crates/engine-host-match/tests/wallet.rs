@@ -901,10 +901,11 @@ fn the_legacy_typ_registers_and_presents() {
 }
 
 /// TS12 §4.1: a `claims_uri` names a document the wallet fetches at registration. Type Metadata
-/// whose `_uri` member the app did not resolve leaves the SCA attestation unusable, naming the URL
-/// (`ProjectionError::Ts12`), and the app's other credentials register.
+/// whose `_uri` member the app did not resolve leaves the `ts12` document out, naming the URL
+/// (`Forms::ts12_refused`): the SCA attestation registers as any SD-JWT VC, usable for every
+/// presentation but TS12's.
 #[test]
-fn an_sca_attestation_whose_ts12_document_does_not_compose_is_unusable() {
+fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_without_it() {
     const SCA: &str = "https://bank.example/sca/account/1.0";
     const URL: &str = "https://bank.example/sca/claims.json";
     let metadata = format!(
@@ -929,9 +930,21 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_is_unusable() {
         ..Resolved::default()
     };
     let registration = register(&stored(&held, false), &resolved, provisioned);
-    let Some(Registration::Unusable(ProjectionError::Ts12 { credential, cause })) = &registration
-    else {
-        panic!("unusable: {registration:?}");
+    let Some(Registration::Registered(forms)) = &registration else {
+        panic!("the attestation registers: {registration:?}");
+    };
+    let keys: Vec<String> = documents(&forms.credential)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(
+        keys,
+        [siros_sdjwt::DOCUMENT],
+        "the ts12 document is left out"
+    );
+    assert!(forms.credential.usable, "usable for other presentations");
+    let Some(ProjectionError::Ts12 { credential, cause }) = forms.ts12_refused.as_deref() else {
+        panic!("the refusal travels: {:?}", forms.ts12_refused);
     };
     assert_eq!(credential, "sca");
     assert!(

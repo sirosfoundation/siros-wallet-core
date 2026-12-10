@@ -4,8 +4,8 @@
 
 use siros_openid4vp::host::{Haip, Platform, RequestDecryption, Timestamp};
 use siros_paso::{
-    CoseEncrypt, IssuerTrust, Paso, RandomIds, RootCertificate, TestCoseEncrypt, TestIssuerTrust,
-    TestPaso, TestRandomIds,
+    CoseEncrypt, IssuerTrust, MetadataSignatures, Paso, RandomIds, RootCertificate,
+    TestCoseEncrypt, TestIssuerTrust, TestMetadataSignatures, TestPaso, TestRandomIds,
 };
 use siros_testkit::{TestHaip, TestPlatform, TestRequestDecryption};
 
@@ -20,7 +20,8 @@ siros_testkit::test_host! {
             random_ids: TestRandomIds => RandomIds,
             issuer_trust: TestIssuerTrust => IssuerTrust
         }
-        zero_sized { TestHaip => Haip, TestRequestDecryption => RequestDecryption }
+        zero_sized { TestHaip => Haip,
+            TestMetadataSignatures => MetadataSignatures, TestRequestDecryption => RequestDecryption }
         optional { TestCoseEncrypt => CoseEncrypt }
         lacks {}
     }
@@ -36,7 +37,8 @@ siros_testkit::test_host! {
             random_ids: TestRandomIds => RandomIds,
             issuer_trust: TestIssuerTrust => IssuerTrust
         }
-        zero_sized { TestHaip => Haip, TestRequestDecryption => RequestDecryption }
+        zero_sized { TestHaip => Haip,
+            TestMetadataSignatures => MetadataSignatures, TestRequestDecryption => RequestDecryption }
         optional {}
         lacks { CoseEncrypt }
     }

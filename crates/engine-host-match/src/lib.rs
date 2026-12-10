@@ -109,7 +109,7 @@ pub struct Resolved<'a> {
 
 /// A stored credential as the core reads it, under each format it registers under. Each form is
 /// one member of the `credentials` of the host's `request_wallet` answer, all of the store's id.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Forms {
     /// The credential under the format its plug-in reads it in: `dc+sd-jwt`, `mso_mdoc`, or
     /// `zkp_req` for a credential of the nym_auth `docType`.
@@ -117,6 +117,10 @@ pub struct Forms {
     /// The same credential under `zkp_req`, beside its `mso_mdoc` form: an item-layout
     /// credential of another `docType` (the module documentation).
     pub zkp_req: Option<RegisteredCredential>,
+    /// siros-ts12's refusal of the SCA attestation's Type Metadata, whose `ts12` document the
+    /// registration then leaves out: the credential presents as any SD-JWT VC, and answers no
+    /// TS12 entry (TS12 §3.2 step 2).
+    pub ts12_refused: Option<Box<ProjectionError>>,
 }
 
 impl IntoIterator for Forms {
@@ -161,6 +165,9 @@ pub struct Projection {
     pub credentials: Vec<RegisteredCredential>,
     /// The credentials the registration refuses, each with its reason.
     pub unusable: Vec<ProjectionError>,
+    /// The `ts12` documents the registration leaves out of a credential that registers, each
+    /// with siros-ts12's refusal ([`Forms::ts12_refused`]).
+    pub ts12_refused: Vec<ProjectionError>,
 }
 
 impl FromIterator<Registration> for Projection {
@@ -168,7 +175,12 @@ impl FromIterator<Registration> for Projection {
         let mut projection = Self::default();
         for registration in registrations {
             match registration {
-                Registration::Registered(forms) => projection.credentials.extend(forms),
+                Registration::Registered(mut forms) => {
+                    projection
+                        .ts12_refused
+                        .extend(forms.ts12_refused.take().map(|refused| *refused));
+                    projection.credentials.extend(forms);
+                }
                 Registration::Unusable(refusal) => projection.unusable.push(refusal),
             }
         }
@@ -307,6 +319,7 @@ struct Form {
 struct Parts {
     form: Form,
     zkp_req: Option<Form>,
+    ts12_refused: Option<Box<ProjectionError>>,
     holder: Holder,
     chain: Option<IssuerChain>,
     validity: (Option<f64>, Option<f64>),
@@ -397,6 +410,7 @@ fn registered(
     Ok(Some(Forms {
         credential: credential(registration.form)?,
         zkp_req: registration.zkp_req.map(credential).transpose()?,
+        ts12_refused: registration.ts12_refused,
     }))
 }
 
@@ -477,9 +491,19 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
         siros_sdjwt::DOCUMENT,
         registered.document().as_bytes().to_vec(),
     )];
-    if let Some(metadata) = &resolved.metadata {
-        documents.extend(ts12(id, &view, metadata)?.map(|ts12| (siros_ts12::DOCUMENT, ts12)));
-    }
+    // A `ts12` document siros-ts12 refuses to compose is left out, and the refusal travels with
+    // the registration: the credential stays usable for every presentation but TS12's.
+    let ts12_refused = match &resolved.metadata {
+        Some(metadata) => match ts12(id, &view, metadata) {
+            Ok(composed) => {
+                documents.extend(composed.map(|ts12| (siros_ts12::DOCUMENT, ts12)));
+                None
+            }
+            Err(refused @ ProjectionError::Ts12 { .. }) => Some(Box::new(refused)),
+            Err(other) => return Err(other),
+        },
+        None => None,
+    };
     Ok(Parts {
         form: Form {
             format: SD_JWT_VC,
@@ -487,6 +511,7 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
             view,
         },
         zkp_req: None,
+        ts12_refused,
         holder: registered.holder(),
         chain,
         validity,
@@ -551,6 +576,7 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     Ok(Parts {
         form,
         zkp_req,
+        ts12_refused: None,
         holder: Holder::Bound,
         chain,
         validity,

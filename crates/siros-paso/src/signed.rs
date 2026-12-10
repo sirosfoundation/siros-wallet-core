@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 use siros_explain::Explain;
-use siros_openid4vp::host::{Haip, Timestamp};
+use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::{CompactJws, JwsError, PublicJwk, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::known_object;
@@ -87,7 +87,7 @@ const SCA_NAMESPACE: &str = "urn:paso:sca:1";
 #[derive(Clone, Copy)]
 pub struct Modules<'m> {
     /// The signature verification (step 2).
-    pub haip: &'m dyn Haip,
+    pub signatures: &'m dyn crate::modules::MetadataSignatures,
     /// The trust store of credential issuers (step 3).
     pub trust: &'m dyn IssuerTrust,
     /// The time `exp` is read at (step 5).
@@ -165,7 +165,8 @@ pub(crate) fn steps(
         }
     };
     let signed = jws.signed();
-    if !modules.haip.verifies().accepts(header.alg()) || modules.haip.verify(&key, &signed).is_err()
+    if !modules.signatures.verifies().accepts(header.alg())
+        || modules.signatures.verify(&key, &signed).is_err()
     {
         return Err(Step::Signature);
     }

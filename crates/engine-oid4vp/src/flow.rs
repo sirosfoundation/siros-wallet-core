@@ -323,15 +323,16 @@ enum PhaseEnd {
 }
 
 /// Phase 1's end for a refusal of its request rules: a width rule, else the reply on the
-/// request's route.
+/// request's route. `request` is the request the rules read, `None` when it did not read.
 fn refused_end(
     authenticated: &Authenticated<'_>,
     registry: &Registry<EngineHost>,
+    request: Option<&Request<'_>>,
     refused: &Refused,
     policy: DcApiErrors,
     host: &EngineHost,
 ) -> Result<PhaseEnd, HandlerError> {
-    if let Some(rule) = width::of_refused(refused) {
+    if let Some(rule) = width::of_refused(refused, request) {
         return Ok(PhaseEnd::Width(rule));
     }
     Ok(
@@ -350,14 +351,23 @@ fn request_rules(
     policy: DcApiErrors,
     host: &EngineHost,
 ) -> Result<Option<PhaseEnd>, HandlerError> {
-    let refused = match Request::authenticated(authenticated) {
+    match Request::authenticated(authenticated) {
         Ok(request) => match Accepted::new(&request, registry) {
-            Ok(_) => return Ok(None),
-            Err(refused) => refused,
+            Ok(_) => Ok(None),
+            Err(refused) => refused_end(
+                authenticated,
+                registry,
+                Some(&request),
+                &refused,
+                policy,
+                host,
+            )
+            .map(Some),
         },
-        Err(refused) => refused,
-    };
-    refused_end(authenticated, registry, &refused, policy, host).map(Some)
+        Err(refused) => {
+            refused_end(authenticated, registry, None, &refused, policy, host).map(Some)
+        }
+    }
 }
 
 /// The held reply of a refused request on the authenticated request's route; `None` when its
@@ -428,12 +438,19 @@ fn route_target(authenticated: &Authenticated<'_>) -> siros_openid4vp::recourse:
 
 /// Phase 1 over the wallet, `left_out` left out, with the images fetched so far: the consent
 /// screens as siros-consent-ui writes them, or the reply of a request the wallet does not answer.
+/// Before the End-User's first consent (`consented` false), a credential the scheme of
+/// `owf_payment_initiation` excluded restarts the flow on `main`'s path (O8).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "phase 1 reads the request, the build, the wallet and the flow's state as given"
+)]
 fn phase_one(
     authenticated: &Authenticated<'_>,
     registry: &Registry<EngineHost>,
     wallet: &WalletData,
     left_out: &[String],
     images: &[(HttpsUrl, Vec<u8>)],
+    consented: bool,
     policy: DcApiErrors,
     host: &EngineHost,
 ) -> Result<PhaseOne, HandlerError> {
@@ -442,20 +459,23 @@ fn phase_one(
             PhaseEnd::Reply(Box::new(held))
         })))
     };
-    let refused = |refused: &Refused| {
-        refused_end(authenticated, registry, refused, policy, host).map(PhaseOne::End)
+    let refused = |request: Option<&Request<'_>>, refused: &Refused| {
+        refused_end(authenticated, registry, request, refused, policy, host).map(PhaseOne::End)
     };
     let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
     let context = wallet.context().map_err(flow_error)?;
     let request = match Request::authenticated(authenticated) {
         Ok(request) => request,
-        Err(refusal) => return refused(&refusal),
+        Err(refusal) => return refused(None, &refusal),
     };
     let accepted = match Accepted::new(&request, registry) {
         Ok(accepted) => accepted,
-        Err(refusal) => return refused(&refusal),
+        Err(refusal) => return refused(Some(&request), &refusal),
     };
     let matched = Match::run(&accepted, &held_wallet, &wallet.env, &context).map_err(flow_error)?;
+    if !consented && crate::owf::excluded(&matched) {
+        return Ok(PhaseOne::End(PhaseEnd::Width(WidthRule::Owf)));
+    }
     let Some(consent) = Consent::of(&matched) else {
         return held(
             unmet_reply(authenticated, registry, matched.unmet(), policy, host)
@@ -476,7 +496,7 @@ fn phase_one(
     let verifier = match VerifierBlock::of(authenticated, &wallet.env, &context) {
         Ok(verifier) => verifier,
         Err(VerifierError::Rule(rule)) => {
-            return refused(&Refused::one(Refusal::new(rule)));
+            return refused(Some(&request), &Refused::one(Refusal::new(rule)));
         }
         Err(VerifierError::Resolve(cause)) => return Err(flow_error(cause)),
     };
@@ -1102,6 +1122,7 @@ pub(crate) async fn run(
                 &wallet,
                 &left_out,
                 &images,
+                informed.is_some(),
                 policy,
                 &host,
             )? {

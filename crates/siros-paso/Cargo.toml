@@ -17,9 +17,9 @@ resolve = ["siros-openid4vp/resolve", "dep:uuid", "dep:serde_json", "dep:siros-x
 # `CoseEncrypt` module, whose slot a host states in every build. Without it, an mdoc entry whose
 # signals need encryption is refused (`NotCompatible::Lacks`).
 sealed-signals = ["siros-openid4vp/cbor"]
-# The `Paso`, `RandomIds`, `IssuerTrust` and, with `sealed-signals`, `CoseEncrypt` doubles for the
-# tests of crates that register siros-paso.
-test-util = ["resolve"]
+# The `Paso`, `RandomIds`, `IssuerTrust`, `MetadataSignatures` and, with `sealed-signals`,
+# `CoseEncrypt` doubles for the tests of crates that register siros-paso.
+test-util = ["resolve", "dep:p256", "dep:p384"]
 # Styled texts: a `mini_markdown` label's or value's emphasis, strong and underline spans, as
 # siros-i18n's `styled` texts carry them. Without it a text shows its characters, its markup left
 # out, as Credential Manager draws plain fields. A matcher leaves it out.
@@ -49,6 +49,10 @@ serde_json = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 # The `x5c` chain of an ad-hoc metadata JWT: its certificates, its leaf's key and subject.
 siros-x509 = { workspace = true, optional = true }
+# `TestMetadataSignatures`: ES256 and ES384 (RFC 7518 §3.4) for the tests of crates that register
+# siros-paso.
+p256 = { workspace = true, features = ["ecdsa"], optional = true }
+p384 = { workspace = true, features = ["ecdsa"], optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

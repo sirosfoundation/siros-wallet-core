@@ -110,3 +110,36 @@ pub(crate) fn p256_point(jwk: &Object<'_>) -> Option<Vec<u8>> {
     point.extend(y);
     Some(point)
 }
+
+/// The engine's check of PaSO's metadata JWTs (Proof Metadata §5.3 and §7 step 2): ES256 and
+/// ES384 under an EC JWK, the algorithms `main`'s siros-transaction-data verified a metadata JWT
+/// under (`sources/jws.rs`, a426d3fc). An issuer signs its metadata with its credentials' key, so
+/// HAIP's ES256 alone, the Request Objects' rule, does not bound it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineMetadataSignatures;
+
+/// The algorithms [`EngineMetadataSignatures`] verifies.
+const METADATA_ALGORITHMS: [JwsAlgorithm; 2] = [
+    JwsAlgorithm::ES256,
+    siros_syntax::checked!(JwsAlgorithm, "ES384"),
+];
+
+impl siros_paso::MetadataSignatures for EngineMetadataSignatures {
+    fn verifies(&self) -> JwsAlgorithms {
+        JwsAlgorithms::new(&METADATA_ALGORITHMS)
+    }
+
+    fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid> {
+        let curve =
+            crate::holder::Ecdsa::of(signed.header().alg().as_str()).ok_or(SignatureInvalid)?;
+        let point =
+            crate::holder::jwk_point(key.jwk().object(), curve).map_err(|_| SignatureInvalid)?;
+        curve
+            .verifies(
+                &point,
+                signed.signing_input(),
+                signed.signature().as_bytes(),
+            )
+            .map_err(|_| SignatureInvalid)
+    }
+}

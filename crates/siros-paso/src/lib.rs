@@ -93,11 +93,11 @@ pub use measure::{Measured, Signal, TestPaso};
 pub use measure::{Measurement, Paso, Reading, WalletVersion};
 #[cfg(feature = "resolve")]
 pub use modules::{
-    CoseEnc, CoseEncrypt, IssuerTrust, NotRandomId, NotRootCertificate, RandomId, RandomIds,
-    RootCertificate,
+    CoseEnc, CoseEncrypt, IssuerTrust, MetadataSignatures, NotRandomId, NotRootCertificate,
+    RandomId, RandomIds, RootCertificate,
 };
 #[cfg(feature = "test-util")]
-pub use modules::{TestIssuerTrust, TestRandomIds};
+pub use modules::{TestIssuerTrust, TestMetadataSignatures, TestRandomIds};
 pub mod risk;
 pub mod rulebook;
 pub mod rules;
@@ -337,8 +337,10 @@ impl PasoProfile {
     /// ```
     /// use siros_openid4vp::host::{Haip, Platform};
     /// use siros_openid4vp::plugins::Registry;
-    /// use siros_paso::{CoseEncrypt, IssuerTrust, Paso, PasoProfile, RandomIds};
-    /// use siros_paso::{TestCoseEncrypt, TestIssuerTrust, TestPaso, TestRandomIds};
+    /// use siros_paso::{CoseEncrypt, IssuerTrust, MetadataSignatures, Paso, PasoProfile, RandomIds};
+    /// use siros_paso::{
+    ///     TestCoseEncrypt, TestIssuerTrust, TestMetadataSignatures, TestPaso, TestRandomIds,
+    /// };
     /// use siros_testkit::{TestHaip, TestPlatform};
     ///
     /// siros_testkit::test_host! {
@@ -351,7 +353,7 @@ impl PasoProfile {
     ///             random_ids: TestRandomIds => RandomIds,
     ///             issuer_trust: TestIssuerTrust => IssuerTrust
     ///         }
-    ///         zero_sized { TestHaip => Haip }
+    ///         zero_sized { TestHaip => Haip, TestMetadataSignatures => MetadataSignatures }
     ///         optional { TestCoseEncrypt => CoseEncrypt }
     ///         lacks {}
     ///     }
@@ -613,6 +615,54 @@ pub(crate) fn first_match(
     Err(Exclude::new(BindExcluded::NoEntry).into())
 }
 
+/// OpenID4VP 1.0 §8.4 over a scheme's entries: "The Wallet that received the transaction_data
+/// parameter in the request MUST include a representation or reference to the data in the
+/// respective Credential presentation." Every entry naming the credential's query binds, each
+/// rendered, and B.3.3.1's `transaction_data_hashes` hashes each one. A scheme's types are no
+/// PaSO-targeted entries (Core §5.2), so Core §7.4.2's first match does not apply to them.
+///
+/// An entry that does not render excludes the credential, which could not represent it:
+/// [`BindExcluded::NoEntry`] when none renders, [`BindExcluded::UnboundEntry`] when another does.
+/// The consent shows one transaction per credential: several entries bind when at most one of them
+/// displays a row or a payment header, and the bound transaction is that entry's, else the
+/// first's. A locale failure excludes the credential (View §4).
+pub(crate) fn every_match(
+    binding: &Binding<'_>,
+    render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
+) -> Result<Bound, NoCandidate> {
+    let mut rendered = Vec::with_capacity(binding.entries.len());
+    let mut unbound = false;
+    for index in binding.entries {
+        let entry = binding
+            .request
+            .entry(*index)
+            .ok_or_else(|| fault(detail!("an offered entry the request lacks")))?;
+        match render(entry)? {
+            Ok((view, attested)) => rendered.push((entry.kind().as_str(), view, attested)),
+            Err(Outcome::Excluded(excluded)) => return Err(Exclude::new(excluded).into()),
+            Err(Outcome::Unsupported(_) | Outcome::NotCompatible(_)) => unbound = true,
+        }
+    }
+    match (rendered.is_empty(), unbound) {
+        (true, _) => return Err(Exclude::new(BindExcluded::NoEntry).into()),
+        (false, true) => return Err(Exclude::new(BindExcluded::UnboundEntry).into()),
+        (false, false) => {}
+    }
+    let displays = |view: &TransactionView| !view.rows.is_empty() || view.payment.is_some();
+    let mut displaying = rendered.iter().filter(|(_, view, _)| displays(view));
+    let shown = match (displaying.next(), displaying.next()) {
+        (_, Some(_)) => return Err(Exclude::new(BindExcluded::SeveralDisplayed).into()),
+        (Some(shown), None) => shown,
+        (None, None) => rendered
+            .first()
+            .ok_or_else(|| fault(detail!("a binding offered no entry")))?,
+    };
+    let (kind, view, attested) = shown.clone();
+    let entries = BoundEntries::select(binding.entries, binding.entries.to_vec())
+        .map_err(|e| caused(detail!("the bound entries"), e))?;
+    Ok(bound(kind, view, attested, entries)?)
+}
+
 /// A credential an entry renders for: the credential, its PaSO document read, and where its proof
 /// places members.
 struct Held<'h, 'd> {
@@ -739,8 +789,8 @@ impl Profile for PasoProfile {
 }
 
 #[cfg(feature = "resolve")]
-/// Requires the PaSO module, the platform, HAIP's signature verification and JWE, and the trust
-/// store of credential issuers; seals an mdoc's risk signals with the `COSE_Encrypt` module when
+/// Requires the PaSO module, the platform, HAIP's JWE, the trust store of credential issuers and
+/// the metadata JWTs' signature check; seals an mdoc's risk signals with the `COSE_Encrypt` module when
 /// the build holds it.
 impl<H> ProfileHost<H> for PasoProfile
 where
@@ -749,6 +799,7 @@ where
         + Has<dyn Paso>
         + Has<dyn RandomIds>
         + Has<dyn IssuerTrust>
+        + Has<dyn MetadataSignatures>
         + MayHave<dyn CoseEncrypt>,
 {
     /// View §3: the https images the payload displays that the matcher had not fetched, read

@@ -99,6 +99,7 @@ fn attestation(sca: bool) -> RegisteredCredential {
         Some(Registration::Registered(engine_host_match::Forms {
             credential,
             zkp_req: None,
+            ts12_refused: None,
         })) => credential,
         other => panic!("the attestation registers in its one format: {other:?}"),
     }
@@ -119,14 +120,16 @@ fn hash(raw: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(raw.as_bytes()))
 }
 
-/// The request by URI in plain `direct_post`, signed under the Verifier's leaf, carrying one entry.
-fn object(raw: &str) -> String {
+/// The request by URI in plain `direct_post`, signed under the Verifier's leaf, carrying the
+/// entries.
+fn object(raws: &[String]) -> String {
+    let entries: Vec<String> = raws.iter().map(|raw| format!(r#""{raw}""#)).collect();
     signed_object(&payload(
         SAN,
         "direct_post",
         &verifier_key(),
         &query(),
-        &format!(r#","transaction_data":["{raw}"]"#),
+        &format!(r#","transaction_data":[{}]"#, entries.join(",")),
     ))
 }
 
@@ -153,14 +156,14 @@ struct Core {
 }
 
 /// The request on the core path, to a wallet holding the attestation of [`attestation`].
-async fn core(raw: &str, sca: bool) -> Core {
+async fn core(raws: &[String], sca: bool) -> Core {
     let log = Arc::new(Log::default());
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
             (
                 REQUEST_URI.to_owned(),
-                ok("application/oauth-authz-req+jwt", object(raw)),
+                ok("application/oauth-authz-req+jwt", object(raws)),
             ),
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
@@ -298,14 +301,14 @@ struct Main {
 }
 
 /// The request on `main`'s path.
-async fn main_path(raw: &str) -> Main {
+async fn main_path(raws: &[String]) -> Main {
     let log = Arc::new(Log::default());
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
             (
                 REQUEST_URI.to_owned(),
-                ok("application/oauth-authz-req+jwt", object(raw)),
+                ok("application/oauth-authz-req+jwt", object(raws)),
             ),
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
@@ -389,8 +392,8 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
         (OWF, false, false),
     ] {
         let raw = encoded(entry);
-        let core = core(&raw, ts12).await;
-        let main = main_path(&raw).await;
+        let core = core(std::slice::from_ref(&raw), ts12).await;
+        let main = main_path(std::slice::from_ref(&raw)).await;
         let kind = serde_json::from_str::<Value>(entry).expect("JSON")["type"].clone();
 
         // `main`'s path: the engine hands the host the entry as received.
@@ -436,4 +439,20 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
             assert_eq!(core.kb["response_mode"], json!("direct_post"), "{kind}");
         }
     }
+}
+
+/// OpenID4VP 1.0 §8.4: "The Wallet that received the transaction_data parameter in the request
+/// MUST include a representation or reference to the data in the respective Credential
+/// presentation." Two `owf_payment_initiation` entries name one credential, and its Key Binding
+/// JWT holds B.3.3.1's hash of each, on the core path as on `main`'s. The type is no
+/// PaSO-targeted entry (PaSO Core §5.2), so §7.4.2's first match does not apply.
+#[tokio::test]
+async fn every_entry_naming_a_credential_binds_its_hash() {
+    let raws = [encoded(OWF), encoded(&OWF.replace("tx-0002", "tx-0003"))];
+    let core = core(&raws, false).await;
+    let main = main_path(&raws).await;
+    assert_eq!(main.presented, raws, "main's host binds both entries");
+    let hashes = json!([hash(&raws[0]), hash(&raws[1])]);
+    assert_eq!(core.kb["transaction_data_hashes"], hashes, "the core path");
+    assert_eq!(main.kb["transaction_data_hashes"], hashes, "main's path");
 }

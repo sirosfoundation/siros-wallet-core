@@ -192,7 +192,7 @@ pub(crate) struct Relied {
 #[cfg(feature = "resolve")]
 mod verify {
     use siros_openid4vp::detail;
-    use siros_openid4vp::host::{Haip, Platform};
+    use siros_openid4vp::host::Platform;
     use siros_openid4vp::ids::FormatId;
     use siros_openid4vp::plugins::Fault;
     use siros_openid4vp::request::Request;
@@ -201,7 +201,7 @@ mod verify {
     use super::{AdhocFailure, AdhocJwt, AdhocRefusal, Read, Relied, TYP, jwts};
     use crate::caused;
     use crate::document::{DOCUMENT, PasoDocument};
-    use crate::modules::IssuerTrust;
+    use crate::modules::{IssuerTrust, MetadataSignatures};
     use crate::rulebook::PasoType;
     use crate::signed::{self, Bound, Modules, Step};
 
@@ -210,11 +210,11 @@ mod verify {
         pub(crate) fn of<H>(host: &'m H) -> Self
         where
             H: siros_openid4vp::host::Has<dyn Platform>
-                + siros_openid4vp::host::Has<dyn Haip>
+                + siros_openid4vp::host::Has<dyn MetadataSignatures>
                 + siros_openid4vp::host::Has<dyn IssuerTrust>,
         {
             Self {
-                haip: siros_openid4vp::host::Has::<dyn Haip>::module(host),
+                signatures: siros_openid4vp::host::Has::<dyn MetadataSignatures>::module(host),
                 trust: siros_openid4vp::host::Has::<dyn IssuerTrust>::module(host),
                 now: siros_openid4vp::host::Has::<dyn Platform>::module(host).now(),
             }
@@ -298,7 +298,7 @@ mod verify {
         ) -> Result<Self, Fault>
         where
             H: siros_openid4vp::host::Has<dyn Platform>
-                + siros_openid4vp::host::Has<dyn Haip>
+                + siros_openid4vp::host::Has<dyn MetadataSignatures>
                 + siros_openid4vp::host::Has<dyn IssuerTrust>,
         {
             let modules = Modules::of(host);

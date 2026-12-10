@@ -23,7 +23,7 @@ use siros_paso::{Measurement, Reading};
 use siros_syntax::{Schemas, ISO};
 use siros_trust::TrustStore;
 
-use crate::haip::EngineHaip;
+use crate::haip::EngineMetadataSignatures;
 use crate::host::{EngineIssuerTrust, PasoData};
 
 /// A wallet answer the core path cannot read: the host broke the ask's contract.
@@ -309,7 +309,7 @@ fn verified(
 ) -> Result<(Vec<Registered>, Vec<Excluded>), WalletError> {
     let trust = EngineIssuerTrust::of(issuers.cloned());
     let modules = Modules {
-        haip: &EngineHaip,
+        signatures: &EngineMetadataSignatures,
         trust: &trust,
         now,
     };

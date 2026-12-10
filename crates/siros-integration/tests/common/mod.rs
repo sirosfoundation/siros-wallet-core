@@ -17,8 +17,8 @@ use siros_openid4vp::routing::VpToken;
 use siros_openid4vp::rows::Env;
 use siros_openid4vp::uri::{EncryptedRequests, RequestPost};
 use siros_paso::{
-    CoseEncrypt, IssuerTrust, Paso, PasoProfile, RandomIds, RootCertificate, TestCoseEncrypt,
-    TestIssuerTrust, TestPaso, TestRandomIds,
+    CoseEncrypt, IssuerTrust, MetadataSignatures, Paso, PasoProfile, RandomIds, RootCertificate,
+    TestCoseEncrypt, TestIssuerTrust, TestMetadataSignatures, TestPaso, TestRandomIds,
 };
 use siros_qes::QesProfile;
 use siros_sdjwt::SdJwtVc;
@@ -38,6 +38,7 @@ siros_testkit::test_host! {
         }
         zero_sized {
             TestHaip => Haip,
+            TestMetadataSignatures => MetadataSignatures,
             TestRequestDecryption => RequestDecryption
         }
         optional { TestCoseEncrypt => CoseEncrypt, TestDeviceMac => DeviceMac }
@@ -57,6 +58,7 @@ siros_testkit::test_host! {
         }
         zero_sized {
             TestHaip => Haip,
+            TestMetadataSignatures => MetadataSignatures,
             TestRequestDecryption => RequestDecryption
         }
         optional {}

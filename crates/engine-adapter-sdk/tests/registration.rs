@@ -169,6 +169,7 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
         .unwrap_or_else(|e| panic!("{}: {e}", row.name));
         let Some(Registration::Registered {
             credentials: exported,
+            ts12_refused: None,
         }) = exported
         else {
             panic!("{}: the format registers, got {exported:?}", row.name)

@@ -40,42 +40,96 @@ pub(crate) enum HolderSignature {
 /// [`HolderSignature`]: an algorithm the module does not verify, a key of another curve, or a
 /// signature that does not verify.
 pub(crate) fn verified(ask: &SignAsk, signature: &[u8]) -> Result<(), HolderSignature> {
-    match ask.algorithm().as_str() {
-        "ES256" => {
-            let point = point(ask.key(), "P-256", Curve::P256, 32)?;
-            let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|_| HolderSignature::Key("P-256"))?;
-            let signature = p256::ecdsa::Signature::from_slice(signature)
-                .map_err(|_| HolderSignature::Invalid)?;
-            key.verify(ask.input(), &signature)
-                .map_err(|_| HolderSignature::Invalid)
+    let alg = ask.algorithm().as_str();
+    let curve = Ecdsa::of(alg).ok_or_else(|| HolderSignature::Algorithm(alg.to_owned()))?;
+    let point = point(ask.key(), curve)?;
+    curve.verifies(&point, ask.input(), signature)
+}
+
+/// An ECDSA algorithm the module verifies, by its curve (RFC 7518 §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ecdsa {
+    /// ES256: P-256 and SHA-256.
+    Es256,
+    /// ES384: P-384 and SHA-384.
+    Es384,
+}
+
+impl Ecdsa {
+    /// The algorithm a JWS `alg` names; `None` for another.
+    pub(crate) fn of(alg: &str) -> Option<Self> {
+        match alg {
+            "ES256" => Some(Self::Es256),
+            "ES384" => Some(Self::Es384),
+            _ => None,
         }
-        "ES384" => {
-            let point = point(ask.key(), "P-384", Curve::P384, 48)?;
-            let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|_| HolderSignature::Key("P-384"))?;
-            let signature = p384::ecdsa::Signature::from_slice(signature)
-                .map_err(|_| HolderSignature::Invalid)?;
-            key.verify(ask.input(), &signature)
-                .map_err(|_| HolderSignature::Invalid)
+    }
+
+    /// The curve's JWK name (RFC 7518 §6.2.1.1).
+    const fn jose(self) -> &'static str {
+        match self {
+            Self::Es256 => "P-256",
+            Self::Es384 => "P-384",
         }
-        other => Err(HolderSignature::Algorithm(other.to_owned())),
+    }
+
+    /// The curve as siros-mdoc reads a `COSE_Key`'s (RFC 9053 §7.1).
+    const fn cose(self) -> Curve {
+        match self {
+            Self::Es256 => Curve::P256,
+            Self::Es384 => Curve::P384,
+        }
+    }
+
+    /// The octets of a coordinate (RFC 7518 §6.2.1.2).
+    const fn size(self) -> usize {
+        match self {
+            Self::Es256 => 32,
+            Self::Es384 => 48,
+        }
+    }
+
+    /// The signature's R and S over `input` verified under the SEC 1 point `point`.
+    ///
+    /// # Errors
+    ///
+    /// [`HolderSignature::Key`] for a point off the curve, [`HolderSignature::Invalid`] for a
+    /// signature that does not verify.
+    pub(crate) fn verifies(
+        self,
+        point: &[u8],
+        input: &[u8],
+        signature: &[u8],
+    ) -> Result<(), HolderSignature> {
+        let off_curve = |_| HolderSignature::Key(self.jose());
+        let invalid = |_| HolderSignature::Invalid;
+        match self {
+            Self::Es256 => p256::ecdsa::VerifyingKey::from_sec1_bytes(point)
+                .map_err(off_curve)?
+                .verify(
+                    input,
+                    &p256::ecdsa::Signature::from_slice(signature).map_err(invalid)?,
+                )
+                .map_err(invalid),
+            Self::Es384 => p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+                .map_err(off_curve)?
+                .verify(
+                    input,
+                    &p384::ecdsa::Signature::from_slice(signature).map_err(invalid)?,
+                )
+                .map_err(invalid),
+        }
     }
 }
 
-/// The SEC 1 point of the holder key on the curve the JWK names `jose` and COSE `cose`, its
-/// coordinates of `size` octets (RFC 7518 §6.2.1; RFC 9053 §7.1.1).
-fn point(
-    key: &HolderKey,
-    jose: &'static str,
-    cose: Curve,
-    size: usize,
-) -> Result<Vec<u8>, HolderSignature> {
+/// The SEC 1 point of the holder key on the algorithm's curve (RFC 7518 §6.2.1; RFC 9053 §7.1.1).
+fn point(key: &HolderKey, curve: Ecdsa) -> Result<Vec<u8>, HolderSignature> {
+    let jose = curve.jose();
     match key {
-        HolderKey::Jwk(key) => jwk_point(key.jwk().object(), jose, size),
+        HolderKey::Jwk(key) => jwk_point(key.jwk().object(), curve),
         HolderKey::Cose(encoded) => {
             let key = DeviceKey::of_cose(encoded)?;
-            if key.curve() != Some(cose) {
+            if key.curve() != Some(curve.cose()) {
                 return Err(HolderSignature::Key(jose));
             }
             let sec1 = match (key.p256(), key.p256_compressed(), key.public_bytes()) {
@@ -89,9 +143,10 @@ fn point(
     }
 }
 
-/// The SEC 1 uncompressed point of an EC JWK on the curve `crv`, each coordinate of `size`
-/// octets (RFC 7518 §6.2.1.1 to §6.2.1.3).
-fn jwk_point(jwk: &Object<'_>, crv: &'static str, size: usize) -> Result<Vec<u8>, HolderSignature> {
+/// The SEC 1 uncompressed point of an EC JWK on the algorithm's curve (RFC 7518 §6.2.1.1 to
+/// §6.2.1.3).
+pub(crate) fn jwk_point(jwk: &Object<'_>, curve: Ecdsa) -> Result<Vec<u8>, HolderSignature> {
+    let crv = curve.jose();
     let text = |name: &str| jwk.get(name).and_then(Node::as_str);
     if text("kty") != Some("EC") || text("crv") != Some(crv) {
         return Err(HolderSignature::Key(crv));
@@ -99,7 +154,7 @@ fn jwk_point(jwk: &Object<'_>, crv: &'static str, size: usize) -> Result<Vec<u8>
     let coordinate = |name: &str| {
         text(name)
             .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
-            .filter(|bytes| bytes.len() == size)
+            .filter(|bytes| bytes.len() == curve.size())
             .ok_or(HolderSignature::Key(crv))
     };
     let mut point = vec![0x04];

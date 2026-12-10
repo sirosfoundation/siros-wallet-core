@@ -249,8 +249,9 @@ val credentials = store.all().flatMap { held ->
 - An SCA attestation's Type Metadata (TS12 §4.1) carries its `transaction_data_types`. The
   registration then writes the `ts12` document, and the core path presents TS12's four types for
   the credential. The app resolves each `claims_uri` and `ui_labels_uri` into its member before it
-  registers. A member left unresolved, or a definition that breaks TS12 §3.3, makes the
-  credential `Unusable`, its reason naming the rule.
+  registers. A member left unresolved, or a definition that breaks TS12 §3.3, leaves the `ts12`
+  document out: `Registered`'s `ts12_refused` names the rule, and the credential presents as
+  any SD-JWT VC, answering no TS12 entry.
 
 #### The wording
 

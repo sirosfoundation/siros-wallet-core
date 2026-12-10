@@ -1,7 +1,8 @@
 //! The host modules siros-paso calls beside the core's: [`RandomIds`] for a response's `jti`
 //! (Core §6.1), with the identifiers it returns; [`IssuerTrust`], the wallet's trust store of
 //! credential issuers, which an ad-hoc metadata JWT's chain is anchored in (Proof Metadata §5.3
-//! step 3); and [`CoseEncrypt`], which seals an mdoc's risk signals under the feature
+//! step 3); [`MetadataSignatures`], which verifies a metadata JWT's signature (§5.3 and §7 step
+//! 2); and [`CoseEncrypt`], which seals an mdoc's risk signals under the feature
 //! `sealed-signals`.
 
 use std::fmt;
@@ -106,6 +107,31 @@ impl RootCertificate {
 pub trait IssuerTrust {
     /// The root of the store the chain has a path to at `at`; `None` when it has none.
     fn anchor(&self, chain: &X5c, at: Timestamp) -> Option<RootCertificate>;
+}
+
+/// The signature check of PaSO's metadata JWTs: the signed credential metadata JWT and the ad-hoc
+/// metadata JWT (Proof Metadata §5.3 and §7 step 2). An issuer signs its metadata with the key of
+/// its credentials, so the module states the algorithms of credential issuers' keys, which HAIP's
+/// Request Object rule (`Haip`, ES256 alone) does not bound.
+///
+/// # Implementing
+///
+/// `verifies` is a constant: the algorithms `verify` implements, such as ES256 and ES384. `verify`
+/// refuses a key that does not fit the signature's `alg`, a point off its curve included; siros-paso
+/// calls it for a stated `alg` alone. `TestMetadataSignatures` is the double.
+pub trait MetadataSignatures {
+    /// The JWS algorithms `verify` verifies.
+    fn verifies(&self) -> siros_openid4vp::jose::JwsAlgorithms;
+    /// The signature over the signing input under the key, by the signature's `alg`.
+    ///
+    /// # Errors
+    ///
+    /// The signature does not verify under the key.
+    fn verify(
+        &self,
+        key: &siros_openid4vp::jose::VerificationKey,
+        signed: &siros_openid4vp::jose::Signed<'_>,
+    ) -> Result<(), siros_openid4vp::host::SignatureInvalid>;
 }
 
 /// Fresh identifiers: a response's `jti`. Required by siros-paso.
@@ -268,3 +294,81 @@ mod trust_double {
 
 #[cfg(feature = "test-util")]
 pub use trust_double::TestIssuerTrust;
+
+#[cfg(feature = "test-util")]
+mod signatures_double {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use p256::ecdsa::signature::Verifier as _;
+    use siros_openid4vp::host::SignatureInvalid;
+    use siros_openid4vp::jose::{JwsAlgorithm, JwsAlgorithms, Signed, VerificationKey};
+    use siros_openid4vp::json::Node;
+
+    use super::MetadataSignatures;
+
+    /// The algorithms the double verifies.
+    const STATED: [JwsAlgorithm; 2] = [
+        JwsAlgorithm::ES256,
+        siros_syntax::checked!(JwsAlgorithm, "ES384"),
+    ];
+
+    /// The metadata signature double: ES256 by p256 and ES384 by p384, under an EC JWK of the
+    /// algorithm's curve (RFC 7518 §3.4, §6.2.1).
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TestMetadataSignatures;
+
+    /// The SEC 1 point of an EC JWK on `crv`, each coordinate of `size` octets.
+    fn point(key: &VerificationKey, crv: &str, size: usize) -> Result<Vec<u8>, SignatureInvalid> {
+        let jwk = key.jwk().object();
+        let text = |name: &str| jwk.get(name).and_then(Node::as_str);
+        if text("kty") != Some("EC") || text("crv") != Some(crv) {
+            return Err(SignatureInvalid);
+        }
+        let mut point = vec![0x04];
+        for name in ["x", "y"] {
+            let coordinate = text(name)
+                .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
+                .filter(|bytes| bytes.len() == size)
+                .ok_or(SignatureInvalid)?;
+            point.extend(coordinate);
+        }
+        Ok(point)
+    }
+
+    impl MetadataSignatures for TestMetadataSignatures {
+        fn verifies(&self) -> JwsAlgorithms {
+            JwsAlgorithms::new(&STATED)
+        }
+
+        fn verify(
+            &self,
+            key: &VerificationKey,
+            signed: &Signed<'_>,
+        ) -> Result<(), SignatureInvalid> {
+            let input = signed.signing_input();
+            let signature = signed.signature().as_bytes();
+            match signed.header().alg().as_str() {
+                "ES256" => p256::ecdsa::VerifyingKey::from_sec1_bytes(&point(key, "P-256", 32)?)
+                    .map_err(|_| SignatureInvalid)?
+                    .verify(
+                        input,
+                        &p256::ecdsa::Signature::from_slice(signature)
+                            .map_err(|_| SignatureInvalid)?,
+                    )
+                    .map_err(|_| SignatureInvalid),
+                "ES384" => p384::ecdsa::VerifyingKey::from_sec1_bytes(&point(key, "P-384", 48)?)
+                    .map_err(|_| SignatureInvalid)?
+                    .verify(
+                        input,
+                        &p384::ecdsa::Signature::from_slice(signature)
+                            .map_err(|_| SignatureInvalid)?,
+                    )
+                    .map_err(|_| SignatureInvalid),
+                _ => Err(SignatureInvalid),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "test-util")]
+pub use signatures_double::TestMetadataSignatures;

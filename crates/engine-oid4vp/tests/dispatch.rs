@@ -111,18 +111,41 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
         Some(48),
         &payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), ""),
     );
-    let rows: [(&str, String, Option<HttpResponse>); 9] = [
-        ("U18: parameters by value", parameters, None),
-        ("U19: request by value", by_value, None),
+    // `owf_payment_initiation` (decision O8), `main`'s fixture's payload: PaSO's rules narrow it
+    // on the core path.
+    let owf = |entry: &str| format!(r#","transaction_data":["{}"]"#, base64_url(entry));
+    let payment = r#""transaction_id":"tx-0002","payee":{"name":"Example Shop AB","id":"SE1234567890"},"currency":"EUR","amount":49.99"#;
+    let fifth_member = owf(&format!(
+        r#"{{"type":"owf_payment_initiation","credential_ids":["pid"],"payload":{{{payment}}},"metadata_hint":"x"}}"#
+    ));
+    let uncovered = owf(&format!(
+        r#"{{"type":"owf_payment_initiation","credential_ids":["pid"],"payload":{{{payment},"merchant_ref":"m-1"}}}}"#
+    ));
+    let unsigned_owf = json!({
+        "origin": "https://client.example.org",
+        "protocol": "openid4vp-v1-unsigned",
+        "data": {
+            "response_type": "vp_token",
+            "response_mode": "dc_api",
+            "nonce": NONCE,
+            "dcql_query": pid_query(),
+            "transaction_data": [base64_url(&format!(
+                r#"{{"type":"owf_payment_initiation","credential_ids":["pid"],"payload":{{{payment}}}}}"#
+            ))],
+        },
+    });
+    let rows: [(&str, Value, Option<HttpResponse>); 12] = [
+        ("U18: parameters by value", json!(parameters), None),
+        ("U19: request by value", json!(by_value), None),
         (
             "U10: an unsigned Request Object",
-            link(SAN),
+            json!(link(SAN)),
             Some(ok("application/json", unsigned_payload.clone())),
         ),
-        ("U10: alg none", link(SAN), jwt(alg_none)),
+        ("U10: alg none", json!(link(SAN)), jwt(alg_none)),
         (
             "A2: an unregistered prefix",
-            link(federation),
+            json!(link(federation)),
             jwt(compact_jws(
                 &VERIFIER_SECRET,
                 r#"{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"k"}"#,
@@ -130,25 +153,40 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             )
             .expect("signs")),
         ),
-        ("A7: ES384", link(SAN), jwt(es384)),
+        ("A7: ES384", json!(link(SAN)), jwt(es384)),
         (
             "A12: no response_uri",
-            link(SAN),
+            json!(link(SAN)),
             jwt(signed_object(&without_endpoint)),
         ),
         (
             "C5: fragment",
-            link(SAN),
+            json!(link(SAN)),
             signed("fragment", &p256_key(), ""),
         ),
         (
             "C7: no key the key rule accepts",
-            link(SAN),
+            json!(link(SAN)),
             signed("direct_post.jwt", &rsa, ""),
         ),
+        (
+            "O8: an unsigned owf_payment_initiation request (PaSO Core §3)",
+            unsigned_owf,
+            None,
+        ),
+        (
+            "O8: an owf_payment_initiation entry's fifth member (PaSO Core §7.1)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &fifth_member),
+        ),
+        (
+            "O8: an owf_payment_initiation payload member outside TS12 §4.3.1 (PaSO Core §7.4.2)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &uncovered),
+        ),
     ];
-    for (row, uri, object) in rows {
-        let ran = run(json!(uri), object).await;
+    for (row, params, object) in rows {
+        let ran = run(params, object).await;
         assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
         let acted = ran.log.iter().any(|line| {
             line.starts_with("http POST") || (line.starts_with("ask") && line != "ask wallet")

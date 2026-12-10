@@ -79,6 +79,16 @@ pub enum BindExcluded {
     #[error("no PaSO entry is compatible with the credential")]
     #[explain(id = "excluded.no_entry")]
     NoEntry,
+    /// A scheme's entry naming the credential's query does not render for it, so the credential
+    /// cannot represent it (OpenID4VP 1.0 §8.4).
+    #[error("an entry naming the credential's query is not compatible with it")]
+    #[explain(id = "excluded.unbound_entry")]
+    UnboundEntry,
+    /// A scheme's entries naming the credential's query display more than one transaction, and a
+    /// consent shows one per credential.
+    #[error("the entries naming the credential's query display more than one transaction")]
+    #[explain(id = "excluded.several_displayed")]
+    SeveralDisplayed,
 }
 
 impl Exclusion for BindExcluded {
@@ -86,6 +96,8 @@ impl Exclusion for BindExcluded {
         Clause::cited(match self {
             Self::Carriage => "Core §6; OpenID4VP B.2",
             Self::NoEntry => "Core §7.4.2 step 2",
+            Self::UnboundEntry => "OpenID4VP §8.4",
+            Self::SeveralDisplayed => "Core §5.3",
         })
     }
 }

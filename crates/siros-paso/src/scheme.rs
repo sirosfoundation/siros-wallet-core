@@ -52,7 +52,7 @@ use crate::path::{at, concrete_text};
 use crate::render::{ItemBound, TransactionView, Typed};
 use crate::rulebook::{Family, PasoType};
 use crate::rules::{BindExcluded, EntryPosition};
-use crate::{Fetch, KnownResources, PasoFinding, caused, first_match, view};
+use crate::{Fetch, KnownResources, PasoFinding, caused, every_match, view};
 
 /// The members a scheme's entry may hold: OpenID4VP's `type`, `credential_ids` and
 /// `transaction_data_hashes_alg` (§5.1, B.3.3.1), and `payload` (Core §7.1).
@@ -517,9 +517,10 @@ impl Profile for SchemeProfile {
         }
     }
 
-    /// Core §7.4.2 steps 2-3: the first entry in array order that renders for the credential; a
-    /// locale failure excludes the credential (View §4). A presentation that cannot carry the
-    /// scheme's response members supports none of its types (OpenID4VP B.2).
+    /// OpenID4VP §8.4: every entry naming the credential's query binds ([`every_match`]); a
+    /// scheme's types are no PaSO-targeted entries, whose first match is Core §7.4.2's. A
+    /// presentation that cannot carry the scheme's response members supports none of its types
+    /// (OpenID4VP B.2).
     fn bind(
         &self,
         binding: Binding<'_>,
@@ -531,7 +532,7 @@ impl Profile for SchemeProfile {
         }
         let node = self.document(binding.credential)?;
         let types = node.as_ref().map(Self::types).transpose()?;
-        first_match(&binding, &mut |entry| {
+        every_match(&binding, &mut |entry| {
             Ok(self
                 .render(entry, types, env, context)?
                 .map(|view| (view, Attested::default())))
@@ -554,41 +555,44 @@ impl Profile for SchemeProfile {
 
 #[cfg(feature = "resolve")]
 impl SchemeProfile {
-    /// The record's one entry with the metadata that rendered it, passed on.
-    fn read<T>(
+    /// `then` over each of the record's entries with the metadata that rendered it, in entry
+    /// order, its answers joined.
+    fn each<T>(
         &self,
         record: &Answered<'_>,
-        then: impl FnOnce(&Typed<'_>, &Node<'_>) -> Result<T, Fault>,
-    ) -> Result<T, Fault> {
-        let [index] = record.entries().entries() else {
-            return Err(fault(detail!("a scheme's record authorizes one entry")));
-        };
-        let entry = record
-            .request()
-            .entry(*index)
-            .ok_or_else(|| fault(detail!("a record's entry the request lacks")))?;
-        let payload = entry
-            .members()
-            .get("payload")
-            .ok_or_else(|| fault(detail!("a bound entry without its payload")))?;
+        mut then: impl FnMut(&Typed<'_>, &Node<'_>) -> Result<Vec<T>, Fault>,
+    ) -> Result<Vec<T>, Fault> {
         let node = self
             .document(record.credential())?
             .ok_or_else(|| fault(detail!("a bound credential without its document")))?;
-        let typed = self
-            .typed(Self::types(&node)?, entry.kind().as_str())
-            .ok_or_else(|| fault(detail!("a bound entry's metadata is gone")))?
-            .map_err(|e| caused(detail!("a bound entry's metadata"), e))?;
-        then(&typed, payload)
+        let types = Self::types(&node)?;
+        let mut out = Vec::new();
+        for index in record.entries().entries() {
+            let entry = record
+                .request()
+                .entry(*index)
+                .ok_or_else(|| fault(detail!("a record's entry the request lacks")))?;
+            let payload = entry
+                .members()
+                .get("payload")
+                .ok_or_else(|| fault(detail!("a bound entry without its payload")))?;
+            let typed = self
+                .typed(types, entry.kind().as_str())
+                .ok_or_else(|| fault(detail!("a bound entry's metadata is gone")))?
+                .map_err(|e| caused(detail!("a bound entry's metadata"), e))?;
+            out.extend(then(&typed, payload)?);
+        }
+        Ok(out)
     }
 
-    /// View §3: the https images the record's payload displays that the matcher had not fetched,
-    /// in the metadata's claim order.
+    /// View §3: the https images the record's payloads display that the matcher had not fetched,
+    /// in entry order, then in the metadata's claim order.
     ///
     /// # Errors
     ///
-    /// The profile cannot read the record's entry or document.
+    /// The profile cannot read the record's entries or document.
     pub fn wanted(&self, record: &Answered<'_>) -> Result<Vec<HttpsUrl>, Fault> {
-        self.read(record, |typed, payload| {
+        self.each(record, |typed, payload| {
             Ok(crate::phase2::pending(&self.resources, typed, payload)?
                 .into_iter()
                 .map(|image| image.url)
@@ -596,19 +600,19 @@ impl SchemeProfile {
         })
     }
 
-    /// View §3: each https image the record's payload displays that the matcher had not fetched,
+    /// View §3: each https image the record's payloads display that the matcher had not fetched,
     /// with what the caller fetched; the finding names those whose fetch or verification failed.
     ///
     /// # Errors
     ///
-    /// The profile cannot read the record's entry or document, or the caller left a wanted image
+    /// The profile cannot read the record's entries or document, or the caller left a wanted image
     /// unanswered.
     pub fn revalidate(&self, record: &FetchedRecord<'_>) -> Result<Option<PasoFinding>, Fault> {
-        self.read(&record.record(), |typed, payload| {
+        let failed = self.each(&record.record(), |typed, payload| {
             let pending = crate::phase2::pending(&self.resources, typed, payload)?;
-            let failed = crate::phase2::failed(pending, record.resources())?;
-            Ok(PasoFinding::of(None, None, None, failed))
-        })
+            crate::phase2::failed(pending, record.resources())
+        })?;
+        Ok(PasoFinding::of(None, None, None, failed))
     }
 
     /// The profile knowing the images the findings name as failed fetches: first match then

@@ -5033,6 +5033,8 @@ dependencies = [
  "base64 0.23.1",
  "hmac 0.13.0",
  "icu_properties",
+ "p256 0.14.0",
+ "p384 0.14.0",
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "rustc-hash",

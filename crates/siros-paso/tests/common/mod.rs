@@ -35,6 +35,10 @@ pub enum ExcludedBy {
     Carriage,
     /// Core §7.4.2 step 2: no entry renders for the credential.
     NoEntry,
+    /// OpenID4VP §8.4: a scheme's entry does not render for the credential.
+    UnboundEntry,
+    /// A scheme's entries display more than one transaction.
+    SeveralDisplayed,
 }
 
 impl ExcludedBy {
@@ -47,6 +51,8 @@ impl ExcludedBy {
         match rule.downcast_ref::<BindExcluded>() {
             Some(BindExcluded::Carriage) => Self::Carriage,
             Some(BindExcluded::NoEntry) => Self::NoEntry,
+            Some(BindExcluded::UnboundEntry) => Self::UnboundEntry,
+            Some(BindExcluded::SeveralDisplayed) => Self::SeveralDisplayed,
             None => panic!("no exclusion of PaSO's: {exclude}"),
         }
     }

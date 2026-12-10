@@ -7744,6 +7744,7 @@ that feature:
 | A12 | a request without a `response_uri` |
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
+| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, and a credential the scheme excludes for a query such an entry names, before the End-User's first consent |
 
 engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
 `main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
@@ -7763,11 +7764,26 @@ The core path serves the transaction data types `main`'s allow-list names (owner
   each fixture of `main`. The entry binds OpenID4VP's hashes alone, through `SchemeProfile`'s
   phase 2.
 
-An `owf_payment_initiation` entry is narrower on the core path than on `main`'s:
-- PaSO's entry rules hold: a signed request, and no entry member beyond the four of §5.1.
-- A payload member outside TS12 §4.3.1's is not covered (Core §7.4.2 step 2).
-- TS12's `Reserves` keeps an SCA attestation for TS12's entries. siros-attestation
-and a federation plug-in wait for the PDP mapping:
+A scheme's entries are no PaSO-targeted entries (PaSO Core §5.2), so every entry naming a
+credential's query binds (OpenID4VP §8.4), and the Key Binding JWT holds each one's hash
+(B.3.3.1). PaSO's own entries keep Core §7.4.2's first match.
+
+PaSO's rules narrow `owf_payment_initiation` on the core path, where `main`'s path applied none:
+- an unsigned request (Core §3);
+- an entry member beyond the four of §5.1, and alternatives that are not transposable (§7.4.1);
+- a payload member outside TS12 §4.3.1's, which the document does not cover (§7.4.2 step 2);
+- TS12's `Reserves`, which keeps an SCA attestation for TS12's entries.
+
+No rule of them guards security for this type: it carries no `request_integrity`, the document
+displays nothing, and the hash binds the entry as received. Such a request restarts on `main`'s
+path under O8, which `crate::owf` detects from the scheme's own refusals and exclusions. A
+refusal of PaSO's or TS12's own entries stays final.
+
+PaSO's metadata JWTs, held and ad-hoc, verify through siros-paso's `MetadataSignatures` module:
+the engine states ES256 and ES384, the algorithms `main`'s siros-transaction-data verified.
+HAIP's ES256 alone bounds the Request Objects.
+
+siros-attestation and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
 - A resolve by URL fits no request of the server's mapping.
 - `Pdp::resolve` carries no request context.
@@ -7846,10 +7862,11 @@ its contract and ends the flow with an error.
   The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
   OpenID4VCI's display. An SCA attestation's Type Metadata also gives the `ts12` document that
   siros-ts12's `compose` writes for every SCA attestation (TS12 §3, §4.1), so TS12's types present
-  on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member; a
-  member it left unresolved, or a definition that breaks TS12 §3.3, makes the credential
-  `Unusable`. The answer is a registration under each format the credential presents in, each one
-  member of `WalletResult::credentials`.
+  on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member. A
+  member it left unresolved, or a definition that breaks TS12 §3.3, leaves the `ts12` document
+  out, and the registration reports siros-ts12's refusal (`Forms::ts12_refused`). The credential
+  then presents as any SD-JWT VC and answers no TS12 entry. The answer is a registration under
+  each format the credential presents in, each one member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
   job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as

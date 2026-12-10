@@ -32,19 +32,38 @@ const METADATA: &str = r#"{"claims": [
   {"path": ["payee", "id"], "mandatory": true}
 ], "ui_labels": {"affirmative_action_label": [{"locale": "en", "value": "Pay"}]}}"#;
 
-/// The signed credential metadata JWT of the card's type, `exp` past `NOW` by `ttl` (§4).
-fn metadata_jwt(card_type: &str, ttl: i64) -> String {
+/// The claims of the card type's signed credential metadata, `exp` past `NOW` by `ttl` (§4).
+fn metadata_claims(card_type: &str, ttl: i64) -> String {
     let claims = format!(
         r#"{{"iss": "{ISS}", "sub": "{card_type}", "format": "dc+sd-jwt", "iat": {}, "exp": {}, "credential_metadata_uri": "{URI}", "credential_metadata": {{"transaction_data_types": {{"{PAY}": {METADATA}}}}}}}"#,
         NOW - 60,
         NOW + ttl
     );
+    spaced_json(&claims).expect("claims")
+}
+
+/// The signed credential metadata JWT of the card's type, ES256 under `issuer-key-1`.
+fn metadata_jwt(card_type: &str, ttl: i64) -> String {
     compact_jws(
         &secret_key("issuer-secret-1"),
         r#"{"alg": "ES256", "typ": "credential-metadata+jwt", "kid": "issuer-key-1"}"#,
-        &spaced_json(&claims).expect("claims"),
+        &metadata_claims(card_type, ttl),
     )
     .expect("a JWT")
+}
+
+/// The signed credential metadata JWT of the card's type, ES384 under `issuer-key-384`,
+/// siros-testkit's P-384 key (RFC 7518 §3.4).
+fn metadata_jwt_es384(card_type: &str, ttl: i64) -> String {
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(
+            r#"{"alg": "ES384", "typ": "credential-metadata+jwt", "kid": "issuer-key-384"}"#
+        ),
+        URL_SAFE_NO_PAD.encode(metadata_claims(card_type, ttl))
+    );
+    let signature = siros_testkit::holder::sign("ES384", input.as_bytes()).expect("signs");
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
 }
 
 /// The app's wallet: the card, an SD-JWT VC of PID type stand-in issued by siros-testkit, holding
@@ -53,11 +72,18 @@ fn card_wallet(jwt: &str) -> engine_ports::WalletResult {
     let card = pid("1990-01-01");
     let mut wallet = wallet(&[card]);
     let issuer_key = key_jwk(&secret_key("issuer-secret-1")).expect("a JWK");
+    let p384 = siros_testkit::holder::coordinates("P-384")
+        .expect("the key reads")
+        .expect("a P-384 key");
     let held = json!({
         "jwt": jwt,
         "served_from": URI,
         "iss": ISS,
-        "keys": {"issuer-key-1": serde_json::from_str::<Value>(&issuer_key.json_compact().to_string()).expect("JSON")},
+        "keys": {
+            "issuer-key-1": serde_json::from_str::<Value>(&issuer_key.json_compact().to_string()).expect("JSON"),
+            "issuer-key-384": {"kty": "EC", "crv": "P-384",
+                "x": URL_SAFE_NO_PAD.encode(p384.x), "y": URL_SAFE_NO_PAD.encode(p384.y)},
+        },
     });
     wallet.credentials[0].documents.push(RegisteredDocument {
         key: siros_paso::signed::DOCUMENT.to_owned(),
@@ -129,11 +155,21 @@ async fn run(jwt: &str) -> Ran {
 }
 
 /// §7 at the read: the held JWT verifies, the PaSO payment presents, and the Key Binding JWT's
-/// `metadata_integrity` is W3C SRI's SHA-256 of the JWT as served (Core §6.1).
+/// `metadata_integrity` is W3C SRI's SHA-256 of the JWT as served (Core §6.1). An ES256 and an
+/// ES384 JWT each verify, as `main`'s siros-transaction-data verified both.
 #[tokio::test]
 async fn a_held_signed_metadata_jwt_that_verifies_presents_its_types() {
-    let jwt = metadata_jwt("urn:eudi:pid:1", 600);
-    let ran = run(&jwt).await;
+    for jwt in [
+        metadata_jwt("urn:eudi:pid:1", 600),
+        metadata_jwt_es384("urn:eudi:pid:1", 600),
+    ] {
+        presents(&jwt).await;
+    }
+}
+
+/// The card's PaSO payment presents under the held JWT `jwt`.
+async fn presents(jwt: &str) {
+    let ran = run(jwt).await;
     assert_eq!(
         ran.sink.completion().expect("the completion")["presented"],
         json!(true),

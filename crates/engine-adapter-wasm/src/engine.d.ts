@@ -421,7 +421,9 @@ export interface RegisteredCredential {
  * format it registers under, or the reason the credential is unusable. The page puts each
  * registered form in `wallet`, and leaves an unusable credential out.
  */
-export type Registration = { registered: RegisteredCredential[] } | { unusable: string };
+export type Registration =
+  | { registered: RegisteredCredential[]; ts12Refused?: string }
+  | { unusable: string };
 
 export interface RegisteredDocument {
   key: string;
