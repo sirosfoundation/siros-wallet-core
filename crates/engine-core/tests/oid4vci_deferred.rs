@@ -257,3 +257,63 @@ async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
     );
     assert_eq!(sent["credential_response_encryption"]["enc"], "A256GCM");
 }
+
+/// privatedata-spec 2.5, §5A.2: "A Deferred Credential Response that carries
+/// `org.siros.secret_seed`, whether plain or encrypted, MUST be refused".
+#[tokio::test]
+async fn a_deferred_response_refuses_the_legacy_seed_even_encrypted() {
+    let encryption = engine_core::oid4vci::encryption::negotiate_with_key(
+        &engine_core::oid4vci::encryption::ResponseEncryptionConfig {
+            alg_values: vec!["ECDH-ES".to_owned()],
+            enc_values: vec!["A256GCM".to_owned()],
+            required: false,
+        },
+    )
+    .expect("a pair and a key");
+    let mut recipient =
+        serde_json::from_value::<jose_rs::jwk::Jwk>(encryption.key.public_jwk().clone())
+            .expect("the offered key");
+    recipient.alg = Some("ECDH-ES".to_owned());
+    let plaintext = serde_json::json!({
+        "credentials": [{"credential": "c"}],
+        "credential_metadata": {"org.siros.secret_seed": {"eu.nym_auth.v1": "00112233445566778899aabbccddeeff"}},
+    });
+    let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+        &recipient,
+        jose_rs::header::JoseHeader::for_jwe(
+            jose_rs::algorithm::JweAlgorithm::EcdhEs,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        ),
+        plaintext.to_string().as_bytes(),
+        jose_rs::algorithm::JweEncryption::A256GCM,
+    )
+    .expect("the issuer encrypts to the offered key");
+    let http = FakeHttp {
+        status: 200,
+        body: jwe.into_bytes(),
+        calls: std::sync::Mutex::new(0),
+        sent: std::sync::Mutex::new(Vec::new()),
+    };
+    let refused = poll_deferred_credential(
+        &http,
+        &TestHost,
+        &InstantClock,
+        &test_metadata(),
+        &test_token(),
+        None,
+        "tx-5",
+        Some(1),
+        &|_| {},
+        "flow-1",
+        Some(&encryption),
+        "UniversityDegree",
+        RequestEncryptionNeed {
+            response_encrypted: true,
+            ..RequestEncryptionNeed::default()
+        },
+        &[],
+    )
+    .await
+    .expect_err("the legacy seed over a deferred response");
+    assert!(matches!(refused, DeferredError::LegacySeed), "{refused:?}");
+}

@@ -60,6 +60,8 @@ All notable changes to this workspace. The format follows
     legacy `org.siros.secret_seed`. A seed that opens no commitment, or that the check cannot
     judge, fails the issuance as `CredentialError::Seed`. Every other entry passes to the host,
     which recognises its type.
+  - A Deferred Credential Response that carries the legacy `org.siros.secret_seed` is refused,
+    encrypted or not, as privatedata-spec 2.5 §5A.2 requires of the member it defines.
 - **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
   1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
   - The engine asks the PDP about the issuer, with the `kid` as the key and the header's

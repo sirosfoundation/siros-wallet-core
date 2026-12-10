@@ -33,6 +33,12 @@ pub enum DeferredError {
     /// The response carries a secret in plain, or lacks a `to_wallet` entry it lists.
     #[error("{0}")]
     Refused(String),
+    /// The Deferred Credential Response carries the legacy `org.siros.secret_seed`, which no
+    /// deferred response may deliver (privatedata-spec 2.5, §5A.2).
+    #[error(
+        "oid4vci: a deferred response carries org.siros.secret_seed, which it may not deliver"
+    )]
+    LegacySeed,
     /// The request offered a response key and the issuer answered plain (OpenID4VCI 1.0 §9.2:
     /// the issuer MUST encrypt the Deferred Credential Response when the request offers a key).
     #[error("oid4vci: plain deferred response after the encryption key was offered")]
@@ -255,6 +261,16 @@ pub async fn poll_deferred_credential(
                 // The encrypted-arrival flag (issue #59): the completion's
                 // per-result `credential_response_encrypted` reads it.
                 credential.encrypted = was_encrypted;
+                // privatedata-spec 2.5, §5A.2, which defines the legacy member: "A Deferred
+                // Credential Response that carries `org.siros.secret_seed`, whether plain or
+                // encrypted, MUST be refused by the wallet or its OpenID4VCI client".
+                if credential
+                    .credential_metadata
+                    .as_ref()
+                    .is_some_and(super::privatedata::delivers_secret_seed)
+                {
+                    return Err(DeferredError::LegacySeed);
+                }
                 return super::credential::settled(credential, was_encrypted, expected)
                     .map_err(|err| DeferredError::Refused(err.to_string()));
             }
