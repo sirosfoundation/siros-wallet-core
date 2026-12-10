@@ -132,7 +132,7 @@ fn names<'a>(
 
 /// A seed namespace: 1 to 64 bytes, and not `namespaces`, the advertisement's own member
 /// (privatedata-spec 5A.1).
-fn valid_seed_namespace(name: &str) -> bool {
+pub(super) fn valid_seed_namespace(name: &str) -> bool {
     !name.is_empty() && name != "namespaces" && name.len() <= MAX_SEED_NAMESPACE_BYTES
 }
 

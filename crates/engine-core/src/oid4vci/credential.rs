@@ -154,6 +154,11 @@ pub enum CredentialError {
     /// and nothing of the response is stored.
     #[error("oid4vci: the response lacks a to_wallet auxiliary_data entry it lists")]
     AuxiliaryDataMissing,
+    /// A delivered nym_auth seed opens no commitment of its credential, or cannot be checked
+    /// against it (privatedata-spec 5A.2): the issuance fails, and nothing of the response is
+    /// stored.
+    #[error(transparent)]
+    Seed(#[from] super::seeds::SeedError),
     /// The wallet offered a key and the issuer answered plain (§7.3:
     /// the issuer MUST encrypt when a key was offered). The P0.6
     /// verification found the Go engine accepts this; the Rust core
@@ -765,8 +770,9 @@ pub async fn request_credential(
 ///
 /// # Errors
 ///
-/// [`CredentialError::PlainSecret`] for a plain response that carries a secret, and
-/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing.
+/// [`CredentialError::PlainSecret`] for a plain response that carries a secret,
+/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing, and
+/// [`CredentialError::Seed`] for a seed that does not open its credential's commitment.
 pub(super) fn settled(
     credential_response: CredentialResponse,
     was_encrypted: bool,
@@ -846,6 +852,10 @@ pub(super) fn settled(
             return Err(CredentialError::AuxiliaryDataMissing);
         }
     }
+
+    // privatedata-spec 5A.2: each seed opens its credential's commitment before the host
+    // receives it.
+    super::seeds::check(&credential_response)?;
 
     Ok(credential_response)
 }

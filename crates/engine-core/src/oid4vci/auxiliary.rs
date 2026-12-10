@@ -2,11 +2,10 @@
 //! advertisement the engine reads, the usability verdict it takes from
 //! one configuration, and the refusals it answers with.
 //!
-//! **The engine never handles a secret value** (v0.1 §8.4): an issuer
-//! delivers a Secret Value in an encrypted response the client decrypts.
-//! `auxiliary_data` is the one `credential_metadata` member that carries
-//! Secret Values; the engine decides from the advertisement alone whether
-//! the response MUST be encrypted (§7.1).
+//! An issuer delivers a Secret Value in an encrypted response. The engine
+//! decides from the advertisement alone whether the response MUST be
+//! encrypted (privatedata-spec 5A.4). It reads a delivered nym_auth seed only
+//! to check it against its credential (`seeds`), and it logs none.
 //!
 //! The members of `credential_metadata` the engine does not know are
 //! ordinary unknown members, ignored.
@@ -18,8 +17,9 @@
 //! `value_digest` location, and the `claim_value` type. In that text an entry
 //! of either list may be `required`, a response's entries sit in each object
 //! of `credentials` (§7), and the wallet sends a `to_issuer` entry with its
-//! value (§6). The host gives each value, and checks each opening it receives
-//! (§7.1) before it stores the credential.
+//! value (§6). The host gives each value. The engine checks each opening at
+//! nym_auth's seed locations before the host receives it (`seeds`), and the
+//! host checks the openings of the other entries it recognises (§7.1).
 //!
 //! The engine creates no `to_issuer` value. It asks the host for every
 //! announced `to_issuer` entry, whatever its type, and sends the issuer only

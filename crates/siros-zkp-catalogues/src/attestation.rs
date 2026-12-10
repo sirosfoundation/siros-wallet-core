@@ -566,12 +566,9 @@ impl SeedCheckError {
 /// [`SeedCheckError`] when the check cannot judge the mdoc: another `docType`, or a form its
 /// reader refuses.
 pub fn seed_opens(mdoc: &StoredMdoc, secret_seed: &SecretSeed) -> Result<bool, SeedCheckError> {
-    match Layout::of(mdoc).ok_or(SeedCheckError::NoAttestation)? {
-        Layout::DecoyDigest => SeedLocation::DecoyDigest(SeedCommitment::Bsc),
-        Layout::Item => SeedLocation::Item(SeedCommitment::Bsc),
-        Layout::V1Items => SeedLocation::V1Ssc,
-    }
-    .opens(mdoc, secret_seed.as_bytes())
+    SeedLocation::of_secret_seed(mdoc)
+        .ok_or(SeedCheckError::NoAttestation)?
+        .opens(mdoc, secret_seed.as_bytes())
 }
 
 /// A commitment of nym_auth that a seed opens.
@@ -636,6 +633,18 @@ impl SeedLocation {
             1 => Some(Self::DecoyDigest(SeedCommitment::Psc)),
             _ => None,
         }
+    }
+
+    /// The location of the commitment that `mdoc`'s issuer-known `secret_seed` opens, by the
+    /// layout of its nym_auth attestation: `bsc` of nym_auth 0.7, or the v1 items' `ssc`.
+    /// `None` for an mdoc that holds no nym_auth attestation.
+    #[must_use]
+    pub fn of_secret_seed(mdoc: &StoredMdoc) -> Option<Self> {
+        Layout::of(mdoc).map(|layout| match layout {
+            Layout::DecoyDigest => Self::DecoyDigest(SeedCommitment::Bsc),
+            Layout::Item => Self::Item(SeedCommitment::Bsc),
+            Layout::V1Items => Self::V1Ssc,
+        })
     }
 
     /// The layout of a credential that holds this location.

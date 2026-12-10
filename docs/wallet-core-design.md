@@ -4408,7 +4408,8 @@ compiles `plugin` with `credential` and `request`, and none of siros-testkit and
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
 The server and headless hosts take the pins and `Sources` from it. engine-core's issuance links
 `credential` for nym_auth's seed locations, whose `aes-128` commitments it recognises (Credential
-Auxiliary Data §4.1.2). The row compiles no `plugin`.
+Auxiliary Data §4.1.2). It checks each delivered seed against its credential before the host
+receives it (privatedata-spec 5A.2). The row compiles no `plugin`.
 The row "the mobile SDK's circuit sources and zkp_req plug-in" is engine-adapter-sdk's link. Its
 `circuit_artifact` takes the pins and `Sources`. engine-oid4vp, whose core path the SDK runs,
 registers the plug-in for a host that proves (section 10.4). So the SDK compiles `plugin` with

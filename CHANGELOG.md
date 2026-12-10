@@ -48,6 +48,12 @@ All notable changes to this workspace. The format follows
     items' `ssc`. `SeedLocation::opens` checks an opening there, `psc` included.
   - siros-zkp-req-wasm's `seedCommits` throws its refusal shape where it answered `null`.
   - The mini-wallet stores a delivered seed only when the check answers `true`.
+  - engine-core checks each delivered nym_auth seed against its credential before the
+    completion hands it to the host: an `opening` at a seed location, in the response's
+    `auxiliary_data`, an object of `credentials` or `credential_metadata`, and each value of the
+    legacy `org.siros.secret_seed`. A seed that opens no commitment, or that the check cannot
+    judge, fails the issuance as `CredentialError::Seed`. Every other entry passes to the host,
+    which recognises its type.
 - **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
   1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
   - The engine asks the PDP about the issuer, with the `kid` as the key and the header's

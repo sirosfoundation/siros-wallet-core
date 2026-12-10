@@ -237,7 +237,13 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             "credential": "ompuYW1lU3BhY2U.bWV0YWRhdGE.c2ln",
             "format": "mso_mdoc",
         }],
-        "credential_metadata": { "auxiliary_data": {} },
+        // v0.1's delivery (privatedata-spec 5A.1): an array of entries, here one at no nym_auth
+        // seed location, which the host checks.
+        "credential_metadata": { "auxiliary_data": [{
+            "type": "hash_commitment", "alg": "sha-256",
+            "path": ["org.iso.18013.5.1", "family_name"],
+            "opening": "AAAAAAAAAAAAAAAAAAAAAA"
+        }] },
     })
     .to_string();
     let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
@@ -298,6 +304,90 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
         Some("ompuYW1lU3BhY2U.bWV0YWRhdGE.c2ln"),
         "the decrypted batch entry IS the credential (the fill runs on the encrypted path)"
     );
+}
+
+/// The answer to a request that offered an engine-held key: `plaintext` encrypted to it.
+async fn answered_encrypted(plaintext: &Value) -> Result<CredentialResponse, CredentialError> {
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let mut recipient =
+        serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone()).expect("public jwk");
+    recipient.alg = Some("ECDH-ES".to_owned());
+    let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+        &recipient,
+        jose_rs::header::JoseHeader::for_jwe(
+            jose_rs::algorithm::JweAlgorithm::EcdhEs,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        ),
+        plaintext.to_string().as_bytes(),
+        jose_rs::algorithm::JweEncryption::A256GCM,
+    )
+    .expect("the issuer encrypts to the offered key");
+    let http = FakeHttp {
+        status: 200,
+        body: jwe.into_bytes(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let encryption = engine_core::oid4vci::encryption::NegotiatedResponseEncryption {
+        negotiated: engine_core::oid4vci::encryption::NegotiatedEncryption {
+            alg: "ECDH-ES".to_owned(),
+            enc: "A256GCM".to_owned(),
+        },
+        key: engine_core::oid4vci::encryption::ResponseKey::Engine(Box::new(key)),
+        required: true,
+    };
+    request_credential(
+        &http,
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&CredentialRequestAux {
+            encryption: Some(&encryption),
+            ..CredentialRequestAux::default()
+        }),
+        Some("nonce-1"),
+    )
+    .await
+}
+
+/// A seed delivery the engine cannot judge fails the issuance, one row per refusal rule:
+/// `auxiliary_data` that is no array (Credential Auxiliary Data §3; privatedata-spec 5A.2: "A
+/// malformed `auxiliary_data` member … is a failed issuance"), an `org.siros.secret_seed` that is
+/// empty or holds a seed in another encoding (privatedata-spec 2.5, §5A.1), and an opening at a
+/// nym_auth seed location beside a credential that is no mdoc.
+#[tokio::test]
+async fn a_seed_delivery_the_engine_cannot_judge_fails_the_issuance() {
+    use engine_core::oid4vci::seeds::SeedError;
+    let bsc = serde_json::json!([{"type": "commitment", "alg": "aes-128",
+        "path": ["eu.nym_auth.v1", "bsc"], "opening": "AAAAAAAAAAAAAAAAAAAAAA"}]);
+    type Refused = fn(&SeedError) -> bool;
+    let rows: [(Value, Refused); 4] = [
+        (
+            serde_json::json!({"credential": "c", "credential_metadata": {"auxiliary_data": {}}}),
+            |e| matches!(e, SeedError::Malformed("auxiliary_data")),
+        ),
+        (
+            serde_json::json!({"credential": "c", "credential_metadata": {"org.siros.secret_seed": {}}}),
+            |e| matches!(e, SeedError::Malformed("org.siros.secret_seed")),
+        ),
+        (
+            serde_json::json!({"credential": "c",
+                "credential_metadata": {"org.siros.secret_seed": {"eu.nym_auth.v1": "00112233445566778899AABBCCDDEEFF"}}}),
+            |e| matches!(e, SeedError::Encoding(_)),
+        ),
+        (
+            serde_json::json!({"credentials": [{"credential": "c", "auxiliary_data": bsc}]}),
+            |e| matches!(e, SeedError::Credential(_)),
+        ),
+    ];
+    for (plaintext, refused) in rows {
+        match answered_encrypted(&plaintext).await {
+            Err(CredentialError::Seed(why)) => assert!(refused(&why), "{plaintext}: {why:?}"),
+            other => panic!("{plaintext}: {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]

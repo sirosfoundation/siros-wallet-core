@@ -4,7 +4,9 @@
 //!
 //! Two deliveries carry the seed:
 //! - the nym_auth rulebook's ("Issuance of the seeds"): Credential Auxiliary Data, the seed the
-//!   `opening` of `bsc`'s `aes-128` commitment, beside the wallet's `psc` commitment;
+//!   `opening` of `bsc`'s `aes-128` commitment, beside the wallet's `psc` commitment. The
+//!   decoy-digest layout locates them by `value_digest`, and the item layout by `path`, in a PID
+//!   too;
 //! - the Go engine's `org.siros.secret_seed` member of the response's `credential_metadata`
 //!   (go-wallet-backend `oid4vci.go:3640-3730`).
 //!
@@ -31,21 +33,22 @@ use engine_ports::{
 use serde_json::{json, Value};
 use siros_mdoc::stored::StoredMdoc;
 use siros_zkp_catalogues::attestation::{seed_opens, SecretSeed};
-use siros_zkp_catalogues::testing::v07::{unhex, vectors, Vector};
+use siros_zkp_catalogues::testing::v07::{item_vectors, unhex, vectors, Vector};
 use siros_zkp_catalogues::testing::{TestProver, TestVerifier};
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
 use siros_zkp_catalogues::wire::ProofAnswer;
 use zeroize::Zeroizing;
 
 const ISSUER: &str = "https://nym.example";
-const DOCTYPE: &str = "eu.europa.ec.eudi.nym_auth.1";
 const NAMESPACE: &str = "eu.nym_auth.v1";
 
 /// How the issuer delivers the seed.
 #[derive(Clone, Copy, Debug)]
 enum Delivery {
-    /// The rulebook's Credential Auxiliary Data.
+    /// The rulebook's Credential Auxiliary Data, located by `value_digest`.
     Rulebook,
+    /// The rulebook's Credential Auxiliary Data, located by `path` (the item layout).
+    RulebookPath,
     /// The Go engine's `org.siros.secret_seed`.
     SecretSeed,
 }
@@ -54,6 +57,8 @@ enum Delivery {
 /// (OpenID4VCI 1.0 §8.3), and records the wallet's `to_issuer` entries.
 struct NymIssuer {
     vector_data: String,
+    /// The credential's `docType`.
+    doc_type: String,
     seed: [u8; 16],
     delivery: Delivery,
     /// The `to_issuer` entries the issuer announces beside the rulebook's.
@@ -89,7 +94,7 @@ impl NymIssuer {
     fn configuration(&self) -> Value {
         let mut configuration = json!({
             "format": "mso_mdoc",
-            "doctype": DOCTYPE,
+            "doctype": self.doc_type,
             "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256"]}}
         });
         match self.delivery {
@@ -107,6 +112,14 @@ impl NymIssuer {
                 {
                     to_issuer.extend(self.announced.iter().cloned());
                 }
+            }
+            Delivery::RulebookPath => {
+                configuration["auxiliary_data_supported"] = json!({
+                    "to_wallet": [ { "type": "commitment", "alg": "aes-128",
+                                     "path": [NAMESPACE, "bsc"], "required": true } ],
+                    "to_issuer": [ { "type": "commitment", "alg": "aes-128",
+                                     "path": [NAMESPACE, "psc"] } ]
+                });
             }
             Delivery::SecretSeed => {
                 configuration["credential_metadata"] =
@@ -144,6 +157,13 @@ impl NymIssuer {
                 credential["auxiliary_data"] = json!([{
                     "type": "commitment", "alg": "aes-128",
                     "value_digest": { "namespace": NAMESPACE, "digest_id": 0 },
+                    "opening": URL_SAFE_NO_PAD.encode(self.seed)
+                }]);
+            }
+            Delivery::RulebookPath => {
+                credential["auxiliary_data"] = json!([{
+                    "type": "commitment", "alg": "aes-128",
+                    "path": [NAMESPACE, "bsc"],
                     "opening": URL_SAFE_NO_PAD.encode(self.seed)
                 }]);
             }
@@ -310,11 +330,14 @@ fn issuance(host: Arc<dyn Host>, issuer: Arc<NymIssuer>, sink: Arc<Sink>) -> Flo
 fn stored_seed(completion: &Value, delivery: Delivery) -> [u8; 16] {
     let entry = &completion["credentials"][0];
     let seed = match delivery {
-        Delivery::Rulebook => {
+        Delivery::Rulebook | Delivery::RulebookPath => {
             let entries = entry["auxiliary_data"].as_array().expect("the entries");
             let opening = entries
                 .iter()
-                .find(|e| e["value_digest"]["digest_id"] == json!(0))
+                .find(|e| {
+                    e["value_digest"]["digest_id"] == json!(0)
+                        || e["path"] == json!([NAMESPACE, "bsc"])
+                })
                 .and_then(|e| e["opening"].as_str())
                 .expect("the opening of bsc");
             URL_SAFE_NO_PAD.decode(opening).expect("base64url")
@@ -371,63 +394,128 @@ async fn present(vector: &Vector, seed: [u8; 16]) -> Vec<String> {
     run.asks()
 }
 
-#[tokio::test]
-async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
-    let vector = &vectors()[0];
-    // The rulebook's 0.7 vector: the seed, and the psc the private seed commits to.
-    let expected_seed = unhex(
-        vector.json["holder_openings"]["secret_seed"]
-            .as_str()
-            .unwrap_or_default(),
-    );
+/// The issuance of `vector` with the `seed` the issuer delivers as `delivery`: the flow's outcome
+/// and the completion the host receives.
+async fn issue(
+    vector: &Vector,
+    delivery: Delivery,
+    seed: [u8; 16],
+) -> (
+    Arc<NymIssuer>,
+    Result<(), wmp_core::handler::HandlerError>,
+    Option<Value>,
+) {
     let psc = URL_SAFE_NO_PAD.encode(unhex(
         vector.json["commitments"]["psc"]
             .as_str()
             .unwrap_or_default(),
     ));
-    for delivery in [Delivery::Rulebook, Delivery::SecretSeed] {
-        let issuer = Arc::new(NymIssuer {
-            vector_data: vector.data(),
-            seed: vector.secret_seed(),
-            delivery,
-            announced: Vec::new(),
-            sent_entries: Mutex::new(Vec::new()),
-        });
-        let sink = Arc::new(Sink::default());
-        let ctx = issuance(
-            Arc::new(Issuing::new(psc.clone(), Vec::new())),
-            Arc::clone(&issuer),
-            Arc::clone(&sink),
-        );
-        let start = common::start(json!({
-            "credential_issuer": ISSUER,
-            "credential_configuration_ids": ["nym"],
-            "grants": {"urn:ietf:params:oauth:grant-type:pre-authorized_code": {
-                "pre-authorized_code": "pre-nym"
-            }}
-        }));
-        Oid4vciFlow
-            .start_flow(&ctx, &start)
-            .await
-            .unwrap_or_else(|e| panic!("{delivery:?}: the issuance: {e:?}"));
-        let completion = sink.completion().expect("the issuance completes");
+    let issuer = Arc::new(NymIssuer {
+        vector_data: vector.data(),
+        doc_type: vector.doc_type().to_owned(),
+        seed,
+        delivery,
+        announced: Vec::new(),
+        sent_entries: Mutex::new(Vec::new()),
+    });
+    let sink = Arc::new(Sink::default());
+    let ctx = issuance(
+        Arc::new(Issuing::new(psc, Vec::new())),
+        Arc::clone(&issuer),
+        Arc::clone(&sink),
+    );
+    let start = common::start(json!({
+        "credential_issuer": ISSUER,
+        "credential_configuration_ids": ["nym"],
+        "grants": {"urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+            "pre-authorized_code": "pre-nym"
+        }}
+    }));
+    let outcome = Oid4vciFlow.start_flow(&ctx, &start).await.map(|_| ());
+    (issuer, outcome, sink.completion())
+}
 
+/// The deliveries the test issues: the decoy-digest vector by `value_digest` and by the Go
+/// engine's member, and the item-layout PID by `path`.
+fn deliveries() -> [(Vector, Delivery); 3] {
+    let [decoy, zero_psc, _] = vectors();
+    let [_, _, pid] = item_vectors();
+    [
+        (decoy, Delivery::Rulebook),
+        (zero_psc, Delivery::SecretSeed),
+        (pid, Delivery::RulebookPath),
+    ]
+}
+
+#[tokio::test]
+async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
+    for (vector, delivery) in deliveries() {
+        let name = format!("{} {delivery:?}", vector.name);
+        let (issuer, outcome, completion) = issue(&vector, delivery, vector.secret_seed()).await;
+        outcome.unwrap_or_else(|e| panic!("{name}: the issuance: {e:?}"));
+        let completion = completion.expect("the issuance completes");
+
+        // The rulebook's 0.7 vector: the seed, and the psc the private seed commits to.
         let seed = stored_seed(&completion, delivery);
-        assert_eq!(seed.as_slice(), expected_seed.as_slice(), "{delivery:?}");
-        if let Delivery::Rulebook = delivery {
+        assert_eq!(seed, vector.secret_seed(), "{name}");
+        let psc = URL_SAFE_NO_PAD.encode(unhex(
+            vector.json["commitments"]["psc"]
+                .as_str()
+                .unwrap_or_default(),
+        ));
+        let location = match delivery {
+            Delivery::Rulebook => {
+                Some(json!({ "value_digest": { "namespace": NAMESPACE, "digest_id": 1 } }))
+            }
+            Delivery::RulebookPath => Some(json!({ "path": [NAMESPACE, "psc"] })),
+            Delivery::SecretSeed => None,
+        };
+        if let Some(location) = location {
+            let mut entry = json!({ "type": "commitment", "alg": "aes-128", "commitment": psc });
+            if let (Some(entry), Some(location)) = (entry.as_object_mut(), location.as_object()) {
+                entry.extend(location.clone());
+            }
             assert_eq!(
                 *issuer.sent_entries.lock().expect("sent"),
-                [Some(json!([{ "type": "commitment", "alg": "aes-128",
-                    "value_digest": { "namespace": NAMESPACE, "digest_id": 1 },
-                    "commitment": psc }]))],
-                "the wallet's psc rides its proof"
+                [Some(json!([entry]))],
+                "{name}: the wallet's psc rides its proof"
             );
         }
 
-        let asks = present(vector, seed).await;
+        let asks = present(&vector, seed).await;
         assert!(
             asks.contains(&format!("ask seed {NYM}")),
-            "{delivery:?}: {asks:?}"
+            "{name}: {asks:?}"
+        );
+    }
+}
+
+/// privatedata-spec 5A.2: "A mismatch is a failed issuance: the seed MUST NOT be stored or used".
+/// The engine checks each delivered seed against its credential, so a seed with one bit flipped
+/// fails the issuance, and the host receives no completion.
+#[tokio::test]
+async fn a_seed_that_opens_no_commitment_fails_the_issuance() {
+    let refusal = engine_core::oid4vci::credential::CredentialError::Seed(
+        engine_core::oid4vci::seeds::SeedError::Mismatch,
+    )
+    .to_string();
+    for (vector, delivery) in deliveries() {
+        let name = format!("{} {delivery:?}", vector.name);
+        let mut seed = vector.secret_seed();
+        seed[0] ^= 0x01;
+        let (_, outcome, completion) = issue(&vector, delivery, seed).await;
+        let Err(wmp_core::handler::HandlerError::Rpc(error)) = outcome else {
+            panic!("{name}: the issuance of a seed that opens no commitment: {outcome:?}");
+        };
+        let data: Value = error
+            .data
+            .as_ref()
+            .and_then(|data| serde_json::from_str(data.get()).ok())
+            .unwrap_or(Value::Null);
+        assert_eq!(data["reason"], json!(refusal), "{name}");
+        assert!(
+            completion.is_none(),
+            "{name}: the host receives no completion"
         );
     }
 }
@@ -470,6 +558,7 @@ async fn an_announced_entry_reaches_the_issuer_only_with_the_hosts_answer() {
     for (announced, answers, expected) in rows {
         let issuer = Arc::new(NymIssuer {
             vector_data: vector.data(),
+            doc_type: vector.doc_type().to_owned(),
             seed: vector.secret_seed(),
             delivery: Delivery::Rulebook,
             announced: vec![announced.clone()],
