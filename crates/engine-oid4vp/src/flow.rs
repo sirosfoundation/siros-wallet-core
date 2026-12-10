@@ -254,15 +254,12 @@ fn authentication(answer: AuthenticationResult) -> Result<Authentication, Handle
         .factors
         .into_iter()
         .map(|factor| match factor {
-            AuthenticationFactor::Knowledge { method, length } => {
-                let length = length.and_then(std::num::NonZeroU32::new);
-                Factor::Knowledge(match method {
-                    engine_ports::KnowledgeMethod::Pin => Knowledge::Pin(length),
-                    engine_ports::KnowledgeMethod::Passphrase => Knowledge::Passphrase(length),
-                    engine_ports::KnowledgeMethod::Pattern => Knowledge::Pattern,
-                    engine_ports::KnowledgeMethod::Unknown => Knowledge::Unknown,
-                })
-            }
+            AuthenticationFactor::Knowledge { method, length } => Factor::Knowledge(match method {
+                engine_ports::KnowledgeMethod::Pin => Knowledge::Pin(length),
+                engine_ports::KnowledgeMethod::Passphrase => Knowledge::Passphrase(length),
+                engine_ports::KnowledgeMethod::Pattern => Knowledge::Pattern,
+                engine_ports::KnowledgeMethod::Unknown => Knowledge::Unknown,
+            }),
             AuthenticationFactor::Possession { holder } => Factor::Possession(match holder {
                 engine_ports::KeyHolder::RemoteWscd => Possession::RemoteWscd,
                 engine_ports::KeyHolder::LocalExternalWscd => Possession::LocalExternalWscd,
@@ -293,9 +290,7 @@ fn authentication(answer: AuthenticationResult) -> Result<Authentication, Handle
                     engine_ports::InherenceIsolation::None => Isolation::None,
                     engine_ports::InherenceIsolation::Unreported => Isolation::Unreported,
                 },
-                false_accepts: false_accepts_one_in
-                    .and_then(std::num::NonZeroU32::new)
-                    .map(FalseAcceptRate::one_in),
+                false_accepts: false_accepts_one_in.map(FalseAcceptRate::one_in),
                 attack_detection: match attack_detection {
                     engine_ports::AttackDetectionReport::Present => AttackDetection::Present,
                     engine_ports::AttackDetectionReport::Absent => AttackDetection::Absent,

@@ -341,7 +341,7 @@ impl Host for WalletHost {
             factors: vec![
                 AuthenticationFactor::Knowledge {
                     method: KnowledgeMethod::Pin,
-                    length: Some(6),
+                    length: std::num::NonZeroU32::new(6),
                 },
                 AuthenticationFactor::Possession {
                     holder: KeyHolder::LocalNativeWscd,

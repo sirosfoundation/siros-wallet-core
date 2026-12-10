@@ -424,7 +424,7 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
     );
     let knowledge = AuthenticationFactor::Knowledge {
         method: KnowledgeMethod::Pin,
-        length: Some(6),
+        length: std::num::NonZeroU32::new(6),
     };
     check("KnowledgeFactor", &knowledge);
     check(
@@ -439,7 +439,7 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
             modality: InherenceModality::Face,
             external_sensor: false,
             isolation: InherenceIsolation::Hardware,
-            false_accepts_one_in: Some(50_000),
+            false_accepts_one_in: std::num::NonZeroU32::new(50_000),
             attack_detection: AttackDetectionReport::Present,
         },
     );
@@ -675,11 +675,12 @@ fn each_union_holds_the_enums_variants() {
     );
 }
 
-/// The callback names the engine reads from `object` in lib.rs: `required(&object, "x")`,
-/// `optional(&object, "x")` and `member(&object, "x")`.
+/// The member names the engine reads from `object` in lib.rs: `required(&object, "x")`,
+/// `optional(&object, "x")`, `text(&object, "x")`, `present(&object, "x")` and
+/// `member(&object, "x")`.
 fn read_from(object: &str) -> Vec<String> {
     let mut read = Vec::new();
-    for call in ["required(", "optional(", "member("] {
+    for call in ["required(", "optional(", "text(", "present(", "member("] {
         for found in ENGINE.split(call).skip(1) {
             let found = found.trim_start_matches('&');
             if let Some(rest) = found

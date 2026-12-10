@@ -174,6 +174,20 @@ impl FromIterator<Registration> for Projection {
 /// A credential the registration refuses, by its id in the wallet.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectionError {
+    /// The store names `zkp_req` as the credential's format. `zkp_req` is a presentation format
+    /// (`zkp_req` §2): an issuer delivers a nym_auth credential as `mso_mdoc`, and the
+    /// registration finds its `zkp_req` form.
+    #[error("credential {credential}: zkp_req is a presentation format; store it as mso_mdoc")]
+    StoredAsZkpReq {
+        /// The credential.
+        credential: String,
+    },
+    /// The wallet state's entry names no format (privatedata 3.1 §6).
+    #[error("credential {credential}: the wallet state names no format")]
+    NoFormat {
+        /// The credential.
+        credential: String,
+    },
     /// siros-sdjwt refuses the SD-JWT.
     #[error("credential {credential}: {cause}")]
     SdJwt {
@@ -248,7 +262,12 @@ pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projec
         .into_iter()
         .filter_map(|entry| {
             let id = entry.credential_id().value().to_string();
-            let format = entry.format()?.as_str();
+            let Some(format) = entry.format() else {
+                return Some(Registration::Unusable(ProjectionError::NoFormat {
+                    credential: id,
+                }));
+            };
+            let format = format.as_str();
             let key = entry.key_id().is_some();
             Registration::of(registered(
                 &id,
@@ -309,6 +328,11 @@ fn registered(
     let registration = match format {
         SD_JWT_VC | "vc+sd-jwt" => sd_jwt(id, data, resolved)?,
         MSO_MDOC => mdoc(id, data, resolved)?,
+        ZKP_REQ => {
+            return Err(ProjectionError::StoredAsZkpReq {
+                credential: id.to_owned(),
+            })
+        }
         _ => return Ok(None),
     };
     let holder = match (key, registration.holder) {

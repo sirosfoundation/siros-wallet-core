@@ -3,7 +3,10 @@
 //! give it the wallet's data and the End-User's acts. Each is a wire contract.
 //!
 //! A host answers each ask, or none. A host that answers no `request_wallet` keeps every flow on
-//! `main`'s engine path, so an older host changes nothing.
+//! `main`'s engine path, so an older host changes nothing. Each answer refuses a member it does
+//! not declare, so a misnamed member never reads as an absent one.
+
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +20,7 @@ pub struct WalletParams {
 /// The wallet as the core reads it: its credentials as the wallet registered them, the wording
 /// that resolves every text, and the data its profiles read.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct WalletResult {
     /// The credentials, in the wallet's order, each id once.
     #[serde(default)]
@@ -35,6 +39,7 @@ pub struct WalletResult {
 
 /// A credential as the wallet's registration holds it: the core's `Credential`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RegisteredCredential {
     /// The wallet's id of the credential.
     pub id: String,
@@ -57,6 +62,7 @@ pub struct RegisteredCredential {
 
 /// A document a plug-in reads.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RegisteredDocument {
     /// The plug-in's key.
     pub key: String,
@@ -66,6 +72,7 @@ pub struct RegisteredDocument {
 
 /// The values a credential holds under one Trusted Authorities type.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct HeldAuthority {
     /// The type (OpenID4VP §6.1.1).
     #[serde(rename = "type")]
@@ -77,6 +84,7 @@ pub struct HeldAuthority {
 /// The wallet's wording: the End-User's languages and the MessageFormat 2 resources that word
 /// every statement and error, loaded in order.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Wording {
     /// The End-User's languages, as BCP 47 tags, preferred first.
     pub locales: Vec<String>,
@@ -86,6 +94,7 @@ pub struct Wording {
 
 /// What PaSO reads of the wallet (PaSO Core §6.1, Risk Signals).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PasoState {
     /// `wallet_instance_version`.
     pub version: String,
@@ -96,6 +105,7 @@ pub struct PasoState {
 
 /// A risk signal's last measurement (PaSO Risk Signals §2.3).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SignalMeasurement {
     /// The signal's type, a URN.
     #[serde(rename = "type")]
@@ -108,7 +118,12 @@ pub struct SignalMeasurement {
 
 /// A measurement's status and value.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "status", content = "value")]
+#[serde(
+    rename_all = "snake_case",
+    tag = "status",
+    content = "value",
+    deny_unknown_fields
+)]
 pub enum SignalReading {
     /// Measured: the value.
     Ok(serde_json::Value),
@@ -131,6 +146,7 @@ pub struct CoreConsentParams {
 /// The End-User's consent: the record ids of the slots the End-User chose, which phase 2
 /// derives again. A decline is `HostError::Declined`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CoreConsentResult {
     /// The chosen record ids.
     pub ids: Vec<String>,
@@ -158,6 +174,7 @@ pub struct AuthenticationParams {
 /// How the wallet authenticated the End-User. A failed or cancelled authentication is
 /// `HostError::Declined`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct AuthenticationResult {
     /// When the End-User completed it, in seconds since the Unix epoch.
     pub completed_at: u64,
@@ -167,16 +184,16 @@ pub struct AuthenticationResult {
 
 /// One factor the wallet applied, by PSD2 Art. 4(30) category.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "category")]
+#[serde(rename_all = "snake_case", tag = "category", deny_unknown_fields)]
 pub enum AuthenticationFactor {
     /// Something only the End-User knows.
     Knowledge {
         /// The method.
         method: KnowledgeMethod,
         /// The digits of a PIN or the characters of a passphrase, when the platform reports
-        /// them.
+        /// them: at least one. A zero is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        length: Option<u32>,
+        length: Option<NonZeroU32>,
     },
     /// Something only the End-User possesses: where the key is held.
     Possession {
@@ -191,9 +208,10 @@ pub enum AuthenticationFactor {
         external_sensor: bool,
         /// Where the comparison ran.
         isolation: InherenceIsolation,
-        /// At most one false accept in this many attempts, when the platform reports it.
+        /// At most one false accept in this many attempts, when the platform reports it: at
+        /// least one. A zero is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        false_accepts_one_in: Option<u32>,
+        false_accepts_one_in: Option<NonZeroU32>,
         /// Presentation attack detection (ISO/IEC 30107-1).
         attack_detection: AttackDetectionReport,
     },
@@ -311,6 +329,7 @@ pub enum Act {
 
 /// The act's answer.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ActResult {
     /// The act.
     pub act: Act,
@@ -331,6 +350,7 @@ pub struct SeedParams {
 /// The seed: its 16 bytes, base64url without padding (RFC 4648 §5). A cancelled keystore
 /// prompt is `HostError::Declined`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SeedResult {
     /// The 16-byte `secret_seed`.
     pub secret_seed: String,
@@ -353,6 +373,7 @@ pub struct ProofParams {
 /// its pseudonym, or the prover's refusal code. A cancelled proof is the refusal
 /// `prover_cancelled`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ProofResult {
     /// The answer on the wire.
     pub answer: String,

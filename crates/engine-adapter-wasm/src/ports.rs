@@ -124,14 +124,25 @@ pub(crate) fn from_js_value<T: serde::de::DeserializeOwned>(value: &JsValue) -> 
     serde_json::from_str(&text).map_err(|err| err.to_string())
 }
 
-/// Whether a callback's rejection is the End-User's decline or cancellation: an object whose
-/// `declined` member is `true`. The engine reads it as [`HostError::Declined`].
-fn declined(rejection: &JsValue) -> bool {
-    rejection.is_object()
-        && js_sys::Reflect::get(rejection, &JsValue::from_str("declined"))
-            .ok()
-            .and_then(|member| member.as_bool())
-            == Some(true)
+/// The rejection of a callback for the End-User's decline or cancellation: `{declined: true}`.
+/// The engine reads it as [`HostError::Declined`].
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Declined {
+    /// `true`.
+    pub declined: bool,
+}
+
+/// The error of a callback that threw `thrown` or rejected with it: the End-User's decline when
+/// it is an object whose `declined` member is `true` ([`Declined`]), else the host's failure
+/// with `what` and the value.
+fn rejection(thrown: &JsValue, what: &str) -> HostError {
+    let declined = thrown.is_object()
+        && from_js_value::<Declined>(thrown).is_ok_and(|declined| declined.declined);
+    if declined {
+        HostError::Declined
+    } else {
+        host_error(format!("{what}: {thrown:?}"))
+    }
 }
 
 impl JsFetchHttp {
@@ -289,6 +300,17 @@ pub struct PresentationCallbacks {
     pub prove: Option<js_sys::Function>,
 }
 
+/// How a callback's answer is read.
+#[derive(Clone, Copy)]
+enum Reader {
+    /// serde_wasm_bindgen, which reads a typed array as bytes: the `main` asks, whose answers
+    /// may carry a `Uint8Array`.
+    Bindgen,
+    /// JSON text ([`from_js_value`]), which refuses a member the answer's type does not declare:
+    /// the presentation core's and the `zkp_req` format's asks, whose answers are JSON.
+    Json,
+}
+
 impl JsHost {
     /// Calls a callback with the serialized ask, awaits its Promise
     /// on the JS event loop, and deserializes the answer.
@@ -296,23 +318,33 @@ impl JsHost {
         function: &js_sys::Function,
         ask: &impl serde::Serialize,
     ) -> Result<T, HostError> {
+        Self::call_with(function, ask, Reader::Bindgen).await
+    }
+
+    /// Calls a callback as [`JsHost::call`] does, its answer read by `reader`. A callback that
+    /// throws `{declined: true}` at once declines, as one that rejects with it.
+    async fn call_with<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: &js_sys::Function,
+        ask: &impl serde::Serialize,
+        reader: Reader,
+    ) -> Result<T, HostError> {
         let value =
             to_js_value(ask).map_err(|err| host_error(format!("serialize the ask: {err}")))?;
         let function = function.clone();
         await_js(spawn_js(async move {
             let promise = function
                 .call1(&JsValue::NULL, &value)
-                .map_err(|err| host_error(format!("the callback refused: {err:?}")))?;
+                .map_err(|err| rejection(&err, "the callback threw"))?;
             let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                 .await
-                .map_err(|err| {
-                    if declined(&err) {
-                        HostError::Declined
-                    } else {
-                        host_error(format!("the callback failed: {err:?}"))
-                    }
-                })?;
-            serde_wasm_bindgen::from_value(answer).map_err(|err| {
+                .map_err(|err| rejection(&err, "the callback failed"))?;
+            let read = match reader {
+                Reader::Bindgen => {
+                    serde_wasm_bindgen::from_value(answer).map_err(|err| err.to_string())
+                }
+                Reader::Json => from_js_value(&answer),
+            };
+            read.map_err(|err| {
                 host_error(format!(
                     "the callback's answer is not the engine's shape: {err}"
                 ))
@@ -329,8 +361,24 @@ impl JsHost {
         function: Option<&js_sys::Function>,
         ask: &impl serde::Serialize,
     ) -> Result<T, HostError> {
+        Self::optional_with(function, ask, Reader::Bindgen).await
+    }
+
+    /// Calls an optional callback whose answer is JSON ([`Reader::Json`]).
+    async fn optional_json<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        Self::optional_with(function, ask, Reader::Json).await
+    }
+
+    async fn optional_with<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+        reader: Reader,
+    ) -> Result<T, HostError> {
         match function {
-            Some(function) => Self::call(function, ask).await,
+            Some(function) => Self::call_with(function, ask, reader).await,
             None => Err(HostError::Unsupported),
         }
     }
@@ -450,28 +498,28 @@ impl Host for JsHost {
         &self,
         params: engine_ports::WalletParams,
     ) -> Result<engine_ports::WalletResult, HostError> {
-        Self::optional(self.presentation.wallet.as_ref(), &params).await
+        Self::optional_json(self.presentation.wallet.as_ref(), &params).await
     }
 
     async fn request_core_consent(
         &self,
         params: engine_ports::CoreConsentParams,
     ) -> Result<engine_ports::CoreConsentResult, HostError> {
-        Self::optional(self.presentation.core_consent.as_ref(), &params).await
+        Self::optional_json(self.presentation.core_consent.as_ref(), &params).await
     }
 
     async fn request_authentication(
         &self,
         params: engine_ports::AuthenticationParams,
     ) -> Result<engine_ports::AuthenticationResult, HostError> {
-        Self::optional(self.presentation.authentication.as_ref(), &params).await
+        Self::optional_json(self.presentation.authentication.as_ref(), &params).await
     }
 
     async fn request_act(
         &self,
         params: engine_ports::ActParams,
     ) -> Result<engine_ports::ActResult, HostError> {
-        Self::optional(self.presentation.act.as_ref(), &params).await
+        Self::optional_json(self.presentation.act.as_ref(), &params).await
     }
 
     /// Whether the page gave both `seed` and `prove`.
@@ -480,11 +528,11 @@ impl Host for JsHost {
     }
 
     async fn request_seed(&self, params: SeedParams) -> Result<SeedResult, HostError> {
-        Self::optional(self.presentation.seed.as_ref(), &params).await
+        Self::optional_json(self.presentation.seed.as_ref(), &params).await
     }
 
     async fn request_proof(&self, params: ProofParams) -> Result<ProofResult, HostError> {
-        Self::optional(self.presentation.prove.as_ref(), &params).await
+        Self::optional_json(self.presentation.prove.as_ref(), &params).await
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
