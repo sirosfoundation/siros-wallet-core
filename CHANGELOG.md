@@ -1176,11 +1176,15 @@ All notable changes to this workspace. The format follows
 - `InvitationStore::consume` answers `Result<Option<Invitation>, InvitationError>`. The file store
   keeps the nonce when its removal does not reach the file, and the Valkey store answers a failed
   `GETDEL` or an undecodable record. `validate_invitation_nonce` answers `-32603` for either.
-- `wmp_core::sessionservice::Clock` answers `Result<i64, ClockError>`. `SessionHandler`, the peer's
-  session-expiry gate and the MCP tools' gate answer `-32603` when the clock fails.
-  `sessionservice::system_now` and `system_clock` read the system time and refuse one before the
-  unix epoch. The engine server and the SDK use them. The wasm engine refuses a `now` callback that
-  throws or answers no finite number.
+- `wmp_core::sessionservice::Clock` stays `main`'s infallible `Fn() -> i64`. The engine server
+  reads the system time through a fallible read where it can refuse (`main`'s 790b7c1e) and refuses
+  a time before the unix epoch:
+  - the session create and the invitation mint answer `-32603`;
+  - the mailbox drops the delivery, and the log names it;
+  - the readiness probe answers 503.
+  The `Clock` it gives the session service names such a time in its log. The wasm engine reads the
+  page's `now` at the start of each request. A `now` that throws or answers no finite number fails
+  the request with `-32603`.
 - `InvitationError::Nonce` gives way to typed variants: `NonceTaken`, `NoExpiry`, `Poisoned`, `Load`,
   `Encode` and `Store`. `NeedsX5c` names a sender whose header needs `x5c`. Every invitation store
   refuses an invitation without a readable `expires_at` (wmp-invitation §2.1).
