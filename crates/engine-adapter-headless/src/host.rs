@@ -173,7 +173,6 @@ impl Host for HeadlessHost {
         };
         Ok(MatchResult {
             selections: selection,
-            handle: None,
         })
     }
 

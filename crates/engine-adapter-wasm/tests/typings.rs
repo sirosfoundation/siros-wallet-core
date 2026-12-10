@@ -382,7 +382,6 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
         "MatchResult",
         &MatchResult {
             selections: vec![selection()],
-            handle: Some(text()),
         },
     );
     check(
@@ -424,7 +423,6 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
             transaction_data: vec![text()],
             dcql_query: Some(json!({})),
             origin: text(),
-            selection_handle: Some(text()),
             verified_request: Some(verified),
             response_encryption: Some(encryption),
         },

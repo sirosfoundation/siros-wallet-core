@@ -228,7 +228,6 @@ impl Host for MainHost {
                 credential_id: "sca".to_owned(),
                 disclosed_claims: Vec::new(),
             }],
-            handle: None,
         })
     }
 

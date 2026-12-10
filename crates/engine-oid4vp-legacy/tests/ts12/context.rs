@@ -209,7 +209,6 @@ impl Host for WalletHost {
                 credential_id: "cred-sca-1".to_owned(),
                 disclosed_claims: Vec::new(),
             }],
-            handle: None,
         })
     }
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {

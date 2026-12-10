@@ -292,7 +292,6 @@ export interface MatchParams {
 
 export interface MatchResult {
   selections?: VpSelection[];
-  handle?: string;
 }
 
 export interface ConsentParams {
@@ -333,7 +332,6 @@ export interface VpParams {
   transaction_data?: string[];
   dcql_query?: JsonValue;
   origin?: string;
-  selection_handle?: string;
   verified_request?: VpVerifiedRequest;
   response_encryption?: VpResponseEncryption;
 }

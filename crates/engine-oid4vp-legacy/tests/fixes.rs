@@ -747,7 +747,6 @@ impl Host for Wallet {
                 credential_id: "credential-1".to_owned(),
                 disclosed_claims: Vec::new(),
             }],
-            handle: None,
         })
     }
 

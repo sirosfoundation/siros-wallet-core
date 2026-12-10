@@ -89,7 +89,6 @@ mod presentation_flow_tests {
                         disclosed_claims: Vec::new(),
                     },
                 ],
-                handle: None,
             })
         }
         async fn request_consent(
@@ -387,7 +386,6 @@ mod presentation_flow_tests {
             async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
                 Ok(MatchResult {
                     selections: Vec::new(),
-                    handle: None,
                 })
             }
             async fn request_consent(
@@ -853,7 +851,6 @@ mod sign_refusal_tests {
                     credential_id: "cred-pid-001".to_owned(),
                     disclosed_claims: Vec::new(),
                 }],
-                handle: None,
             })
         }
         async fn request_consent(&self, _p: ConsentParams) -> Result<ConsentResult, HostError> {

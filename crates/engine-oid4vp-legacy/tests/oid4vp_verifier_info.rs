@@ -550,7 +550,6 @@ mod flow_tests {
                     credential_id: "cred-pid".to_owned(),
                     disclosed_claims: vec!["given_name".to_owned()],
                 }],
-                handle: None,
             })
         }
         async fn request_consent(

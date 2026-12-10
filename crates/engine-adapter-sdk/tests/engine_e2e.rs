@@ -117,7 +117,6 @@ impl Host for ScriptedHost {
     async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, SdkError> {
         Ok(MatchResult {
             selections: Vec::new(),
-            handle: None,
         })
     }
 

@@ -31,6 +31,7 @@
     )
 )]
 
+pub mod anchor;
 pub mod authzen;
 #[cfg(feature = "binding")]
 pub mod binding;
@@ -49,6 +50,7 @@ pub mod mls;
 pub mod peer;
 mod persistence;
 pub mod principal;
+pub mod principal_gate;
 pub mod profile;
 pub mod proof;
 pub mod registry;

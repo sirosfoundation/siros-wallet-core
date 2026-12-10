@@ -44,8 +44,6 @@ fn vp_params(credential_id: &str, claims: &[&str]) -> VpParams {
         dcql_query: None,
         // The redirect channel: no expected origin.
         origin: String::new(),
-        // The mini host has no transport handle.
-        selection_handle: None,
         verified_request: None,
         response_encryption: None,
     }

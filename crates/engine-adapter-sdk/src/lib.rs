@@ -445,16 +445,12 @@ impl From<engine_ports::MatchParams> for MatchParams {
 pub struct MatchResult {
     /// The selected credentials; empty means nothing matched.
     pub selections: Vec<VpSelection>,
-    /// The transport's opaque selection handle (WMP OpenID4x 3.2.3.1),
-    /// when it issued one; the engine passes it through unchanged.
-    pub handle: Option<String>,
 }
 
 impl From<engine_ports::MatchResult> for MatchResult {
     fn from(r: engine_ports::MatchResult) -> Self {
         Self {
             selections: r.selections.into_iter().map(Into::into).collect(),
-            handle: r.handle,
         }
     }
 }
@@ -485,9 +481,6 @@ pub struct VpParams {
     /// the presenter's transaction-data binding validates the entries'
     /// credential_ids against it (wmp-openid4x §3.2.5).
     pub dcql_query: Option<String>,
-    /// The transport's selection handle, as the match answer carried
-    /// it (WMP OpenID4x 3.2.3.1): passed through unchanged.
-    pub selection_handle: Option<String>,
     /// The request as the engine verified it — the wallet's ZK policy
     /// gate and the JARM audience read it. Absent for a request the
     /// engine did not verify. Mirrors `engine_ports::VpVerifiedRequest`.
@@ -551,7 +544,6 @@ impl From<engine_ports::VpParams> for VpParams {
             verifier_session_id: p.verifier_session_id,
             transaction_data: p.transaction_data,
             dcql_query: p.dcql_query.map(|query| query.to_string()),
-            selection_handle: p.selection_handle,
             verified_request: p.verified_request.map(Into::into),
             response_encryption: p.response_encryption.map(Into::into),
             origin: p.origin,

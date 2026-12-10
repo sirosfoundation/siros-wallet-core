@@ -30,6 +30,12 @@ base64 = "0.23"
 # validity window (RFC 5280 §4.2.1.6/§6.1.3 g) read from the x5c DER —
 # the same parser engine-core reads the SAN entries with (issue #129).
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+# The §8.2.2 anchor rule (spec #77): the x5c chain's per-link signature
+# verification under the issuer's key — ECDSA over the DER-encoded
+# TBS certificate, the same families the proof verifier itself serves
+# (§5.4a's registry-limited posture).
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
 # The DPoP ath claim's digest (#297, RFC 9449 §4.2): the SHA-256 of the
 # access token's ASCII.
 sha2 = "0.10.9"

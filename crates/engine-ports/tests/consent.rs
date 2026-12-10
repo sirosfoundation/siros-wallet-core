@@ -241,17 +241,17 @@ async fn the_default_selection_ask_refuses() {
     );
 }
 
-/// A match answer from an older host — one that carried no handle —
-/// deserialises with no handle, and the presentation ask omits the
-/// selection_handle member when there is none: the wire an old host
-/// sees is unchanged.
+/// The presentation ask's wire carries the selections and nothing of
+/// the selection-handle concept (WMP OpenID4x 3.2.3.1 after spec #102:
+/// the wallet keys its selection record on the flow id, so no handle
+/// rides any wire) — an ask serialises with the selections and no
+/// handle member.
 #[test]
-fn the_handle_rides_the_wire_as_an_absent_member_when_there_is_none() {
+fn the_ask_wire_carries_the_selections_and_no_handle() {
     let answer: MatchResult = serde_json::from_str(
         r#"{"selections": [{"credential_query_id": "q", "credential_id": "c"}]}"#,
     )
-    .expect("an old answer deserialises");
-    assert_eq!(answer.handle, None);
+    .expect("the answer deserialises");
 
     let params = engine_ports::VpParams {
         flow_id: "flow-1".to_owned(),
@@ -264,7 +264,6 @@ fn the_handle_rides_the_wire_as_an_absent_member_when_there_is_none() {
         transaction_data: Vec::new(),
         dcql_query: None,
         origin: String::new(),
-        selection_handle: answer.handle,
         verified_request: None,
         response_encryption: None,
     };
@@ -349,7 +348,6 @@ fn the_verified_request_carries_the_wallets_gate_members() {
         transaction_data: Vec::new(),
         dcql_query: None,
         origin: String::new(),
-        selection_handle: None,
         verified_request: Some(engine_ports::VpVerifiedRequest {
             client_id: "x509_san_dns:verifier.example".to_owned(),
             client_id_scheme: "x509_san_dns".to_owned(),

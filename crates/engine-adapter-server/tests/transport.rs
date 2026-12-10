@@ -1165,6 +1165,7 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
     let app = engine_adapter_server::transport::router(server.clone());
     // NO Last-Event-ID header: the stream that never delivered a byte.
     let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
@@ -1176,7 +1177,56 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
         .expect("serve");
     assert_eq!(response.status(), StatusCode::OK);
 
-    // The whole window replays, oldest first, before the live stream.
+    // NO cursor (§4.3.3): the server sends NO replay — "the stream
+    // starts at the next event emitted, and a stream opened with no
+    // cursor never presents a gap". The two retained events are not
+    // delivered; the stream rests.
+    {
+        use futures_util::StreamExt;
+        let mut stream = response.into_body().into_data_stream();
+        let mut text = String::new();
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(750), async {
+            loop {
+                let Some(frame) = stream.next().await else {
+                    break;
+                };
+                let Ok(bytes) = frame else { break };
+                text.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        })
+        .await;
+        assert!(
+            !text.contains("parsing_offer") && !text.contains("offer_parsed"),
+            "the cursorless stream replays nothing (4.3.3): {text}"
+        );
+    }
+
+    // A NAMED cursor replays from it (§4.3.3): the `last_event_id`
+    // query parameter — the form a server that issues stream tickets
+    // (§4.3.1) MUST accept, and this one does — naming the event
+    // before the retained pair. The events after it arrive, oldest
+    // first; the one the cursor names does not.
+    let oldest = server
+        .outbox
+        .replay(&session, 0)
+        .expect("the log answers")
+        .first()
+        .expect("the session holds its retained events")
+        .id;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/wmp/events?session_id={session}&last_event_id={oldest}"
+                ))
+                .header("authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::OK);
     use futures_util::StreamExt;
     let mut stream = response.into_body().into_data_stream();
     let mut text = String::new();
@@ -1186,18 +1236,18 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
             .expect("the frame arrives in time");
         let Some(Ok(bytes)) = frame else { break };
         text.push_str(&String::from_utf8_lossy(&bytes));
-        if text.contains("parsing_offer") && text.contains("offer_parsed") {
+        if text.contains("offer_parsed") {
             break;
         }
     }
     assert!(
-        text.contains("parsing_offer") && text.contains("offer_parsed"),
-        "the fresh stream replays the retained events it never saw: {text}"
+        text.contains("offer_parsed"),
+        "the named cursor replays the events after it: {text}"
     );
-    // Oldest first: the replay order is the log's.
-    let first = text.find("parsing_offer");
-    let second = text.find("offer_parsed");
-    assert!(first < second, "the replay is oldest first: {text}");
+    assert!(
+        !text.contains("parsing_offer"),
+        "the event the cursor names is not replayed (4.3.3): {text}"
+    );
 }
 
 /// CS-15 §7.2: the well-known configuration document — the discovery
@@ -1310,6 +1360,12 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
     );
     // Every advertised mode: a session create offering it mints a
     // session — the advertisement never names a mode the create refuses.
+    // — with the ONE exception §8.2.1 forces: this suite's server runs
+    // the no-authorization-server development mode (the raw-bearer flag
+    // its tests ride), which never serves the mls security modes, so
+    // the gate's refusal is the dev-mode deployment's own truth. A
+    // conforming deployment runs without the flag and mints every
+    // advertised mode.
     for mode in &advertised {
         let (status, body) = post_wmp(
             &server,
@@ -1320,6 +1376,16 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
         .await;
         assert_eq!(status, StatusCode::OK);
         let created: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+        if mode.starts_with("mls") {
+            assert_eq!(
+                created.pointer("/error/data/reason"),
+                Some(&serde_json::json!(
+                    "the development mode never serves mls sessions"
+                )),
+                "the dev-mode deployment refuses the mls mode (8.2.1): {created}"
+            );
+            continue;
+        }
         assert!(
             created.pointer("/result/wmp/session_id").is_some(),
             "the advertised mode {mode:?} mints a session: {created}"

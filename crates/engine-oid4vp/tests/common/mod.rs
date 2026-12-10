@@ -322,10 +322,7 @@ impl Host for WalletHost {
                 disclosed_claims: vec!["birthdate".to_owned()],
             })
             .collect();
-        Ok(MatchResult {
-            selections,
-            handle: None,
-        })
+        Ok(MatchResult { selections })
     }
 
     /// `main`'s consent: the End-User consents when acting as "return".
