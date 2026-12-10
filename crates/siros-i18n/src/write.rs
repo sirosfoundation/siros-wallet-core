@@ -11,7 +11,7 @@ use crate::catalog::{
 };
 use crate::compile::Compiled;
 use crate::context::Context;
-use crate::error::CompileError;
+use crate::error::{CompileError, ResolveError};
 use crate::format::Formatters;
 use crate::message::Message;
 
@@ -194,19 +194,19 @@ impl Context<'_> {
     /// The catalog of the context's wording, for [`Context::open`] (feature `write`): of a context
     /// its modules loaded, its formatters' states, its schemas, its formats and its messages. It
     /// holds the text of each message that names no argument, and of each message of `held` its own
-    /// modules word, under its id and arguments; a message that fails to resolve holds none, and
-    /// resolves as the context would where it opens. Equal contexts and messages give equal bytes.
+    /// modules word, under its id and arguments. Equal contexts and messages give equal bytes.
     ///
     /// # Errors
     ///
     /// [`CompileError::Opened`] for a context that opened a catalog,
+    /// [`CompileError::Unresolved`] for such a message that does not resolve,
     /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes, and
     /// [`CompileError::Catalog`] for a catalog that [`Context::verify`] refuses.
     pub fn compile(&self, held: &[&dyn Message]) -> Result<Vec<u8>, CompileError> {
         let formatters = self.compiling().ok_or(CompileError::Opened)?;
         let mut own = self.own();
         own.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        let texts = self.texts(&own, held, formatters);
+        let texts = self.texts(&own, held, formatters)?;
         let holding: FxHashSet<&str> = texts.iter().map(|(id, _)| *id).collect();
         let mut data = Data::default();
         let mut messages = Out::new([true, false, true, false, false]);
@@ -303,28 +303,34 @@ impl Context<'_> {
 
     /// The texts the catalog holds, each with its message's id, ascending by key, each key once:
     /// those of the messages that name no argument, and of each message of `held` the context's
-    /// own modules word, where it resolves.
+    /// own modules word.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::Unresolved`] for the first such message that does not resolve.
     fn texts<'m>(
         &self,
         own: &'m [(String, &'m Compiled)],
         held: &[&dyn Message],
         formatters: &Formatters<'_>,
-    ) -> Vec<(&'m str, Keyed)> {
+    ) -> Result<Vec<(&'m str, Keyed)>, CompileError> {
+        let unresolved = |cause| CompileError::Unresolved { cause };
         let mut texts = Vec::new();
         let none = Args::none();
         for (id, compiled) in own.iter().filter(|(_, compiled)| compiled.constant()) {
-            if let Ok(text) = compiled.resolve(id, &none, formatters, self.bidi()) {
-                let mut value = Writer::new();
-                text.encode(&mut value);
-                let key = none.key(id, []);
-                texts.push((
-                    id.as_str(),
-                    Keyed {
-                        key,
-                        value: value.into_bytes(),
-                    },
-                ));
-            }
+            let text = compiled
+                .resolve(id, &none, formatters, self.bidi())
+                .map_err(unresolved)?;
+            let mut value = Writer::new();
+            text.encode(&mut value);
+            let key = none.key(id, []);
+            texts.push((
+                id.as_str(),
+                Keyed {
+                    key,
+                    value: value.into_bytes(),
+                },
+            ));
         }
         for message in held {
             let id = message.id();
@@ -336,25 +342,29 @@ impl Context<'_> {
             let Some((id, compiled)) = worded else {
                 continue;
             };
-            let Ok(args) = Args::of(*message, compiled.arguments()) else {
-                continue;
-            };
-            if let Ok(text) = compiled.resolve(id, &args, formatters, self.bidi()) {
-                let mut value = Writer::new();
-                text.encode(&mut value);
-                let key = args.key(id, compiled.arguments());
-                texts.push((
-                    id.as_str(),
-                    Keyed {
-                        key,
-                        value: value.into_bytes(),
-                    },
-                ));
-            }
+            let args = Args::of(*message, compiled.arguments()).map_err(|key| {
+                unresolved(ResolveError::Argument {
+                    id: id.clone(),
+                    key: key.to_owned(),
+                })
+            })?;
+            let text = compiled
+                .resolve(id, &args, formatters, self.bidi())
+                .map_err(unresolved)?;
+            let mut value = Writer::new();
+            text.encode(&mut value);
+            let key = args.key(id, compiled.arguments());
+            texts.push((
+                id.as_str(),
+                Keyed {
+                    key,
+                    value: value.into_bytes(),
+                },
+            ));
         }
         texts.sort_unstable_by(|(_, a), (_, b)| a.key.cmp(&b.key));
         texts.dedup_by(|(_, a), (_, b)| a.key == b.key);
-        texts
+        Ok(texts)
     }
 }
 

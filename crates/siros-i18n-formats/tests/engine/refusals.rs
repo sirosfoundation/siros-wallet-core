@@ -2,7 +2,9 @@
 //! and of a `[formats.<name>]` section, a format's message, and a call's refusals when its
 //! module loads and when its message resolves.
 
-use siros_i18n::{Bidi, Context, FormatRule, LoadError, Refusal, ResolveError, SyntaxRule};
+use siros_i18n::{
+    Bidi, CompileError, Context, FormatRule, LoadError, Refusal, ResolveError, SyntaxRule,
+};
 
 use crate::{Given, cldr, english};
 
@@ -444,4 +446,12 @@ message = {$year}";
     for (given, expected) in cases {
         assert_eq!(context.resolve(&given).expect_err("refused"), expected);
     }
+    // `moved` names no argument, so a catalog holds its text: the compile raises the refusal
+    // the context resolves it to.
+    assert_eq!(
+        context.compile(&[]),
+        Err(CompileError::Unresolved {
+            cause: option("moved", "currency", "currency")
+        })
+    );
 }

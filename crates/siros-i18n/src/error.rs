@@ -622,6 +622,15 @@ pub enum CompileError {
     #[error("the catalog passes the 4294967295 bytes a catalog holds")]
     #[explain(id = "compile.size")]
     Size,
+    /// A message whose text the catalog holds does not resolve: a message that names no
+    /// argument, or one of the held messages the context's modules word.
+    #[error("{cause}")]
+    #[explain(id = "compile.unresolved")]
+    Unresolved {
+        /// Why the message does not resolve, naming it.
+        #[source]
+        cause: ResolveError,
+    },
     /// A catalog written that breaks a rule its reader trusts ([`Context::verify`](crate::Context::verify)).
     #[error("the catalog written breaks a rule of the catalog format")]
     #[explain(id = "compile.catalog")]

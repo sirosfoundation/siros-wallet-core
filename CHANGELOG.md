@@ -1383,6 +1383,10 @@ agreement:
 
 ### Fixed
 
+- siros-i18n's `Context::compile` refuses a message whose text the catalog would hold and that
+  does not resolve: a message that names no argument, and a held message, its argument that
+  does not display included (`CompileError::Unresolved`). It compiled the catalog without the
+  text, and the failure showed only when a reader resolved the message.
 - The claims kit's `statements` fails when the card refuses a statement it would show, and the
   fault names the credential: a title, a description, an issuer line or a value's label that
   breaks the rule of display text, and a literal the schemas read no value of. It left the

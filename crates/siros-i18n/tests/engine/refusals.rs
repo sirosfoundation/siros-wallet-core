@@ -3,7 +3,9 @@
 
 use std::fmt::{self, Display};
 
-use siros_i18n::{Arg, Context, LoadError, LocaleTag, Message, Refusal, ResolveError, SyntaxRule};
+use siros_i18n::{
+    Arg, CompileError, Context, LoadError, LocaleTag, Message, Refusal, ResolveError, SyntaxRule,
+};
 
 use crate::{Given, english};
 
@@ -253,5 +255,28 @@ fn each_resolution_rule_refuses_its_fixture() {
     ];
     for (message, expected) in cases {
         assert_eq!(context.resolve(message).expect_err("refused"), expected);
+    }
+    // A held message whose text the catalog would hold raises its refusal at the compile.
+    let held: [(&dyn Message, ResolveError); 2] = [
+        (
+            &Given::bare("hello"),
+            ResolveError::Unresolved {
+                id: id("hello"),
+                key: "name".to_owned(),
+            },
+        ),
+        (
+            &Broken,
+            ResolveError::Argument {
+                id: id("count"),
+                key: "n".to_owned(),
+            },
+        ),
+    ];
+    for (message, cause) in held {
+        assert_eq!(
+            context.compile(&[message]),
+            Err(CompileError::Unresolved { cause })
+        );
     }
 }

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 use siros_i18n::{
-    Arg, Bidi, CheckError, Context, Functions, LoadError, Message, Refusal, ResolveError,
-    SyntaxRule, Window,
+    Arg, Bidi, CheckError, CompileError, Context, Functions, LoadError, Message, Refusal,
+    ResolveError, SyntaxRule, Window,
 };
 use siros_i18n_formats::Numbers;
 use siros_syntax::{ISO, Schemas};
@@ -127,13 +127,39 @@ fn bodies(mut catalog: Vec<u8>) -> Vec<u8> {
 }
 
 /// How the catalog `loaded` compiles holding the case's text resolves the case, and how it
-/// resolves with no text held; `None` where each resolves as the context.
+/// resolves with no text held; `None` where each resolves as the context. A case the context
+/// refuses to resolve fails the compile with the context's refusal. The catalog compiled
+/// without the case then resolves it from its body, unless the message names no argument,
+/// whose text every catalog holds.
 fn differs(loaded: &Context<'static>, case: &dyn Message) -> Option<String> {
     let expected = format!("{:?}", resolved(loaded, case));
-    let whole = loaded.compile(&[case]).expect("the context compiles");
-    let window = Window::whole(&whole).expect("a window");
-    let from_held = format!("{:?}", resolved(&opened(window), case));
-    let whole = bodies(whole);
+    let held = match loaded.compile(&[case]) {
+        Ok(whole) => Some(whole),
+        Err(CompileError::Unresolved { cause }) => {
+            let raised = format!("{:?}", Outcome::Resolve(cause));
+            if raised != expected {
+                return Some(format!("loaded {expected}, the compile raised {raised}"));
+            }
+            None
+        }
+        Err(other) => panic!("the context compiles: {other:?}"),
+    };
+    let unheld = match &held {
+        Some(whole) => whole.clone(),
+        None => match loaded.compile(&[]) {
+            Ok(whole) => whole,
+            Err(CompileError::Unresolved { .. }) => return None,
+            Err(other) => panic!("the context compiles: {other:?}"),
+        },
+    };
+    let from_held = match &held {
+        Some(whole) => {
+            let window = Window::whole(whole).expect("a window");
+            format!("{:?}", resolved(&opened(window), case))
+        }
+        None => expected.clone(),
+    };
+    let whole = bodies(unheld);
     let window = Window::whole(&whole).expect("a window");
     let from_body = format!("{:?}", resolved(&opened(window), case));
     let same = from_held == expected && from_body == expected;
