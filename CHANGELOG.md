@@ -7,6 +7,12 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- engine-adapter-server refuses to start when `ENGINE_METADATA_TYPE`, or `metadata_type` in the
+  `ENGINE_CONFIG` file, names no issuer metadata policy. The error names the accepted values:
+  `prefer-signed`, `require-signed`, `prefer-unsigned`, `require-unsigned` and `any`. The server
+  ran `prefer-signed` for an unknown name. `Config::from_env` answers a `Result`, and
+  `Config::metadata_type` is a `MetadataType`. engine-adapter-wasm's refusal of a `policy` value
+  names the accepted values too.
 - A Credential Request or Deferred Credential Request whose response delivers a secret is always
   encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
   `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent

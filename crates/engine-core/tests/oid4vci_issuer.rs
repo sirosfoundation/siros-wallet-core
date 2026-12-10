@@ -335,9 +335,19 @@ async fn the_metadata_type_policy_asks_for_and_admits_its_forms() {
             .unwrap_or_default();
         assert_eq!(first, types, "{name}: the Accept header {accepts:?}");
     }
+    // An unknown policy name refuses, and names the Go engine's values.
     assert_eq!(
         MetadataType::parse("signed"),
-        None,
-        "an unknown policy name"
+        Err(engine_core::setting::UnknownSetting {
+            setting: "metadata_type",
+            value: "signed".to_owned(),
+            accepted: vec![
+                "prefer-signed",
+                "require-signed",
+                "prefer-unsigned",
+                "require-unsigned",
+                "any"
+            ],
+        })
     );
 }
