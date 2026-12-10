@@ -255,14 +255,7 @@ fn the_format_display_comes_before_openid4vci_per_language() {
         "claims": [{"path": ["given_name"], "display": [{"label": "Name", "locale": "en"}]}]}"#;
     let shows =
         |title: &str, labels: [&str; 2]| (title.to_owned(), labels.map(str::to_owned).to_vec());
-    // A Type Metadata entry stating no name leaves its language to OpenID4VCI's.
-    let nameless = r#"{"vct": "t", "display": [{"locale": "de"}]}"#;
     let cases = [
-        (
-            nameless,
-            &["de"][..],
-            shows("Identitaet", ["Vorname", "family_name"]),
-        ),
         (
             french,
             &["fr"][..],

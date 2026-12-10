@@ -184,10 +184,14 @@ fn the_merge_refuses_what_makes_no_view() {
         configuration: Some(object(configuration)),
         ..IssuedMetadata::default()
     };
-    let rows: [(IssuedMetadata<'_>, MergeError); 3] = [
+    let rows: [(IssuedMetadata<'_>, MergeError); 4] = [
         (
             issued(r#"{"auxiliary_data": []}"#),
             MergeError::AuxiliaryDataPublished,
+        ),
+        (
+            issued(r#"{"display": [{"name": "PID"}, {"locale": "de", "description": "x"}]}"#),
+            MergeError::Unnamed { position: 1 },
         ),
         (
             issued(r#"{"display": {}}"#),
@@ -209,6 +213,11 @@ fn the_merge_refuses_what_makes_no_view() {
         merge_metadata::<AsWritten>(None, &issued(r#"{"display": [{"locale": "1 2"}]}"#)),
         Err(MergeError::Locale { .. })
     ));
+    // A view no merge writes: its display entry holds no name, which the kit reads as a fault
+    // of the wallet's data.
+    let nameless =
+        viewed(r#"{"type": "t", "metadata": {"display": [{"locale": "en"}]}, "values": {}}"#);
+    assert!(ClaimsView::read(&nameless).is_err());
 }
 
 #[test]

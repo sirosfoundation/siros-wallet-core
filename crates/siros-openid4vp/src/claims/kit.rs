@@ -771,14 +771,16 @@ fn located<'v, T>(
 }
 
 impl<'v> ClaimsView<'v> {
-    /// Reads the credential's view; a view of another shape is a fault of the wallet's data.
+    /// Reads the credential's view; a view of another shape is a fault of the wallet's data. A
+    /// credential display entry without a string `name` is such a shape: no registration writes
+    /// one (OpenID4VCI 1.0 §12.2.4, SD-JWT VC §8).
     pub fn read(credential: &'v Credential<'v>) -> Result<Self, Fault> {
         let what = || detail!("{id}: view", id = credential.id.to_string());
         let text = std::str::from_utf8(credential.view).map_err(|e| caused(what(), e))?;
         let json = Node::parse(text).map_err(|e| caused(what(), e))?;
         Self::shaped(credential, json).ok_or_else(|| {
             fault(detail!(
-                "{id}: a view without a string type, a metadata object or values, or with a member of another shape",
+                "{id}: a view without a string type, a metadata object or values, with a display entry without a string name, or with a member of another shape",
                 id = credential.id.to_string()
             ))
         })
@@ -794,6 +796,12 @@ impl<'v> ClaimsView<'v> {
             return None;
         };
         let display = listed(metadata.take("display"))?;
+        if !display
+            .iter()
+            .all(|entry| entry.get("name").and_then(Node::as_str).is_some())
+        {
+            return None;
+        }
         let claims = listed(metadata.take("claims"))?
             .into_iter()
             .map(ClaimEntry::read)
