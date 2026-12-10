@@ -155,6 +155,14 @@ impl JwkSet {
         .await?;
         Self::parse(KeySource::JwksUri, &fetched)
     }
+
+    /// The keys of the set.
+    pub(crate) fn keys(&self) -> &[Value] {
+        self.0
+            .get("keys")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The issuer's key sets, each judged for what it vouches for. Only [`IssuerKeys::gather`] makes

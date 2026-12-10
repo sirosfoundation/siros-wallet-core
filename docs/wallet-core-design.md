@@ -7864,6 +7864,12 @@ holds no chain verifier. The trust decision then receives that key, under the sa
 `trust_chain`. `BackendProxyPdp` sends a key id as `{ "type": "kid", "id": <issuer>, "key":
 [<kid>] }`, a DID URL or not.
 
+A `signed_metadata` member's `kid` without a `trust_chain` takes another path when its document
+names a JWK Set by `jwks` or `jwks_uri`. The `kid` then names one signing key of that set, as
+go-wallet-backend resolves it (`pkg/issuermetadata/resolver.go:672-740`). No trust decision
+established that set, so the engine asks no question first. The signature must verify under the
+key, and the trust decision then judges exactly that key as the signer.
+
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the
 browser. The container engine's client holds the credentials and the keys. That client replays

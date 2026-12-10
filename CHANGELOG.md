@@ -42,6 +42,11 @@ All notable changes to this workspace. The format follows
   - The signature must verify under that key before the metadata counts. The trust decision
     then receives the key, under the same chain.
   - A `trust_chain` without `kid` is refused (Appendix F.1), and so is a stated private key.
+  - A `signed_metadata` member's `kid` without a `trust_chain` resolves in its document's own
+    `jwks`, else its fetched `jwks_uri`, as go-wallet-backend resolves it
+    (`pkg/issuermetadata/resolver.go:672-740`). The `kid` must name one signing key of that set.
+    The signature must verify under it, and the trust decision judges exactly that key as the
+    signer. A PDP that distrusts it refuses the issuer.
   - A header that names its key by `x5u` or `jku` alone is refused, as before. HAIP 1.0 §4.1
     requires `x5c`.
 - **The issuer's trust decision judges each key set for what it vouches for**, one PDP

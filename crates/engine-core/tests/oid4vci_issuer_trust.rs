@@ -10,7 +10,7 @@ use base64::Engine;
 use engine_core::oid4vci::issuer::resolve_issuer_metadata;
 use engine_core::oid4vci::issuer_keys::IssuerKeys;
 use engine_core::oid4vci::signed_metadata::SignedMetadataRefusal;
-use engine_core::oid4vci::trust::evaluate_issuer_trust;
+use engine_core::oid4vci::trust::{evaluate_issuer_trust, TrustError};
 use engine_core::oid4vci::types::{IssuerMetadata, IssuerMetadataError, MetadataType};
 use engine_ports::{
     EvaluationRequest, EvaluationResponse, Pdp, PdpError, ResolveRequest, ResolveResponse,
@@ -971,7 +971,7 @@ async fn a_federation_key_that_breaks_a_rule_is_refused() {
             "a stated private key",
             federated(TRUSTED, Some(KID), Some(trust_chain())),
             with_keys(json!([stated_jwk(TRUSTED, KID, json!({"d": "AQ"}))])),
-            SignedMetadataRefusal::StatedKey(siros_openid4vp::jose::NotPublicJwk::Private {
+            SignedMetadataRefusal::NotPublicKey(siros_openid4vp::jose::NotPublicJwk::Private {
                 member: "d".to_owned(),
             }),
         ),
@@ -987,6 +987,190 @@ async fn a_federation_key_that_breaks_a_rule_is_refused() {
         let pdp = FederationPdp::new(answer);
         match resolve_issuer_metadata(&http, &pdp, ISSUER, MetadataType::PreferSigned, true, NOW)
             .await
+        {
+            Err(IssuerMetadataError::SignedVerificationFailed(found)) if found == refusal => {}
+            Err(other) => failures.push(format!("{name}: refused as {other}")),
+            Ok(_) => failures.push(format!("{name}: accepted")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+// ── The key a member's document names (kid, jwks) ─────────────────────────
+
+/// The `kid` of the issuer's key in its document's JWK Set.
+const DOCUMENT_KID: &str = "document-signing";
+
+/// A JSON document whose `signed_metadata` member is `member`, beside the plain members
+/// `members`.
+fn carrying_keys(member: Value, members: Value) -> FixedHttp {
+    let mut document = json!({
+        "credential_issuer": ISSUER,
+        "credential_endpoint": "https://plain.example/credential",
+        "signed_metadata": member,
+    });
+    if let (Some(document), Value::Object(members)) = (document.as_object_mut(), members) {
+        document.extend(members);
+    }
+    FixedHttp {
+        content_type: "application/json",
+        body: document.to_string().into_bytes(),
+    }
+}
+
+/// A member signed by `key` whose header names its key by `header`'s members.
+fn member_under(key: [u8; 32], header: Value) -> Value {
+    let mut full = json!({"alg": "ES256"});
+    if let (Some(full), Value::Object(header)) = (full.as_object_mut(), header) {
+        full.extend(header);
+    }
+    json!(signed(key, &full, &member_claims()))
+}
+
+/// A document JWK Set that holds `keys`.
+fn document_jwks(keys: Value) -> Value {
+    json!({"jwks": {"keys": keys}})
+}
+
+/// The honest paths of a member's `kid` without `trust_chain`, as go-wallet-backend resolves it
+/// (`pkg/issuermetadata/resolver.go:672-740`): the key of the document's JWK Set that the `kid`
+/// names verifies the signature, and the trust decision judges exactly that key. A PDP that
+/// distrusts it refuses the issuer. A `kid` beside a `trust_chain` takes the federation path.
+#[tokio::test]
+async fn a_member_kid_resolves_in_its_document_jwks() {
+    let key = stated_jwk(TRUSTED, DOCUMENT_KID, json!({}));
+    let http = carrying_keys(
+        member_under(TRUSTED, json!({"kid": DOCUMENT_KID})),
+        document_jwks(json!([key.clone()])),
+    );
+    let metadata = resolve_issuer_metadata(
+        &http,
+        &NoFederation,
+        ISSUER,
+        MetadataType::PreferSigned,
+        true,
+        NOW,
+    )
+    .await
+    .expect("the member verifies under the document's key");
+    assert_eq!(
+        metadata.credential_endpoint, "https://issuer.example/credential",
+        "the member's values"
+    );
+    assert_eq!(key_material(&metadata).await, key, "the signer is that key");
+
+    let distrusting = FederationPdp::new(Answer::Untrusted("unknown key"));
+    let refusal = evaluate_issuer_trust(&distrusting, ISSUER, &keys_of(&metadata).await)
+        .await
+        .expect_err("a PDP that distrusts the key refuses");
+    assert!(
+        matches!(&refusal, TrustError::Untrusted { reason, .. } if reason == "unknown key"),
+        "{refusal}"
+    );
+    let [judged] = distrusting
+        .requests()
+        .try_into()
+        .unwrap_or_else(|requests: Vec<_>| panic!("one evaluation, got {}", requests.len()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&judged.key_material).expect("JSON"),
+        key,
+        "the PDP judged exactly that key"
+    );
+
+    // A `trust_chain` beside the `kid` takes the federation path: the document's set does not
+    // hold the `kid`, the federation metadata does.
+    let http = carrying_keys(
+        member_under(TRUSTED, json!({"kid": KID, "trust_chain": trust_chain()})),
+        document_jwks(json!([stated_jwk(OTHER, DOCUMENT_KID, json!({}))])),
+    );
+    let pdp = FederationPdp::new(Answer::Trusted(issuer_federation()));
+    let metadata =
+        resolve_issuer_metadata(&http, &pdp, ISSUER, MetadataType::PreferSigned, true, NOW)
+            .await
+            .expect("the federation states the key");
+    assert_eq!(pdp.requests().len(), 1, "one federation question");
+    assert_eq!(
+        key_material(&metadata).await,
+        stated_jwk(TRUSTED, KID, json!({}))
+    );
+}
+
+/// One fixture per rule of a key a member's document names. Each refuses with its rule, and
+/// the PDP is never asked.
+#[tokio::test]
+async fn a_document_key_that_breaks_a_rule_is_refused() {
+    use engine_core::oid4vci::issuer_keys::{KeySource, KeySourceRefusal, Malformation};
+    let member = |key| member_under(key, json!({"kid": DOCUMENT_KID}));
+    let rows: Vec<(&str, FixedHttp, SignedMetadataRefusal)> = vec![
+        (
+            "a kid that the document's JWK Set does not hold",
+            carrying_keys(
+                member(TRUSTED),
+                document_jwks(json!([stated_jwk(TRUSTED, "another", json!({}))])),
+            ),
+            SignedMetadataRefusal::DocumentKey {
+                kid: DOCUMENT_KID.to_owned(),
+            },
+        ),
+        (
+            "a signature that does not verify under the key the kid names",
+            carrying_keys(
+                member(OTHER),
+                document_jwks(json!([stated_jwk(TRUSTED, DOCUMENT_KID, json!({}))])),
+            ),
+            SignedMetadataRefusal::Signature,
+        ),
+        (
+            "a kid that names an encryption key (RFC 7517 §4.2)",
+            carrying_keys(
+                member(TRUSTED),
+                document_jwks(json!([stated_jwk(
+                    TRUSTED,
+                    DOCUMENT_KID,
+                    json!({"use": "enc"})
+                )])),
+            ),
+            SignedMetadataRefusal::DocumentKey {
+                kid: DOCUMENT_KID.to_owned(),
+            },
+        ),
+        (
+            "a kid that names a private key",
+            carrying_keys(
+                member(TRUSTED),
+                document_jwks(json!([stated_jwk(
+                    TRUSTED,
+                    DOCUMENT_KID,
+                    json!({"d": "AQ"})
+                )])),
+            ),
+            SignedMetadataRefusal::NotPublicKey(siros_openid4vp::jose::NotPublicJwk::Private {
+                member: "d".to_owned(),
+            }),
+        ),
+        (
+            "a document jwks that is no JWK Set",
+            carrying_keys(
+                member(TRUSTED),
+                json!({"jwks": stated_jwk(TRUSTED, DOCUMENT_KID, json!({}))}),
+            ),
+            SignedMetadataRefusal::DocumentKeys(KeySourceRefusal::Malformed {
+                member: KeySource::Jwks,
+                malformation: Malformation::NotAJwkSet,
+            }),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, http, refusal) in rows {
+        match resolve_issuer_metadata(
+            &http,
+            &NoFederation,
+            ISSUER,
+            MetadataType::PreferSigned,
+            true,
+            NOW,
+        )
+        .await
         {
             Err(IssuerMetadataError::SignedVerificationFailed(found)) if found == refusal => {}
             Err(other) => failures.push(format!("{name}: refused as {other}")),

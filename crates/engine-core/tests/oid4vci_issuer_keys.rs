@@ -105,6 +105,30 @@ fn signed_metadata(members: Value) -> Answer {
     Answer::Jwt(compact_jws(&key, &header.to_string(), &claims.to_string()).expect("p256 signs"))
 }
 
+/// The issuer's public signing JWK under the `kid` `kid`.
+fn signing_jwk(kid: &str) -> Value {
+    let mut jwk: Value = serde_json::from_str(
+        &key_jwk(&P256Scalar::new(SIGNING).expect("a P-256 scalar"))
+            .expect("the public JWK")
+            .written_compact(),
+    )
+    .expect("the JWK is JSON");
+    jwk["kid"] = json!(kid);
+    jwk
+}
+
+/// The JSON metadata of `members` whose `signed_metadata` member (OpenID4VCI draft 13 §11.2.3)
+/// the issuer signs, its header naming the key by the `kid` `kid` alone.
+fn member_signed(members: Value, kid: &str) -> Answer {
+    let mut document = metadata(members, json!({}));
+    let claims = json!({"iss": ISSUER, "sub": ISSUER, "iat": 900});
+    let header = json!({"alg": "ES256", "kid": kid});
+    let key = P256Scalar::new(SIGNING).expect("a P-256 scalar");
+    let jws = compact_jws(&key, &header.to_string(), &claims.to_string()).expect("p256 signs");
+    merge(&mut document, json!({"signed_metadata": jws}));
+    ok(&document)
+}
+
 /// `members` merged into `target`.
 fn merge(target: &mut Value, members: Value) {
     if let (Some(target), Value::Object(members)) = (target.as_object_mut(), members) {
@@ -610,6 +634,23 @@ async fn each_key_set_is_judged_for_what_it_vouches_for() {
             fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
         },
         Row {
+            name: "a member whose kid its document's jwks_uri names (resolver.go:672-740)",
+            metadata: member_signed(json!({"jwks_uri": JWKS_URI}), "document-signing"),
+            served: vec![(
+                JWKS_URI,
+                ok(&json!({"keys": [signing_jwk("document-signing")]})),
+            )],
+            ids: &["Degree"],
+            judged: vec![
+                Judged::key(signing_jwk("document-signing")),
+                Judged::key(json!({"keys": [signing_jwk("document-signing")]})),
+            ],
+            fetches: vec![
+                fetched(JWKS_URI, FetchPurpose::Jwks),
+                fetched(JWKS_URI, FetchPurpose::Jwks),
+            ],
+        },
+        Row {
             name: "an mdoc offer without IACAs: the JWK Set stands in (oid4vci.go:1969-1994)",
             metadata: ok(&metadata(json!({"jwks": issuer_jwks()}), json!({}))),
             served: Vec::new(),
@@ -661,13 +702,15 @@ async fn a_distrusted_key_set_refuses_the_issuer() {
     let iacas_of = |request: &EvaluationRequest| !request.mdoc_iacas.is_empty();
     let jwk_set_of = |request: &EvaluationRequest| request.key_material.starts_with(br#"{"keys""#);
     let signer_of = |request: &EvaluationRequest| request.key_material.starts_with(b"[");
+    let document_key_of =
+        |request: &EvaluationRequest| request.key_material.starts_with(br#"{"crv""#);
     let mixed = || {
         ok(&metadata(
             json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
             json!({}),
         ))
     };
-    let rows: [(&str, Answer, Distrust, usize); 3] = [
+    let rows: [(&str, Answer, Distrust, usize); 4] = [
         (
             "a mixed offer whose IACAs the PDP distrusts",
             mixed(),
@@ -684,6 +727,15 @@ async fn a_distrusted_key_set_refuses_the_issuer() {
             "a signed metadata whose signer the PDP distrusts",
             signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()})),
             signer_of,
+            1,
+        ),
+        (
+            "a member whose kid names a key of its document, the PDP distrusting that key",
+            member_signed(
+                json!({"jwks": {"keys": [signing_jwk("document-signing")]}}),
+                "document-signing",
+            ),
+            document_key_of,
             1,
         ),
     ];

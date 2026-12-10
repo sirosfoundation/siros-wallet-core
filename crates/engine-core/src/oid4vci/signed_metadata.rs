@@ -13,14 +13,22 @@
 //! §4.1 requires `x5c` alone ("Key resolution to validate the signed Issuer Metadata MUST be
 //! supported using the x5c JOSE header parameter"). A header that names its key by them alone
 //! is refused as [`SignedMetadataRefusal::NoKey`].
+//!
+//! A `kid` resolves in one of two key sets. A `signed_metadata` member's `kid` without a
+//! `trust_chain` resolves in its document's JWK Set when the document names one, as
+//! go-wallet-backend resolves it (`pkg/issuermetadata/resolver.go:672-740`). Any other `kid`
+//! resolves in the issuer's federation metadata that the trust decision states. Either key must
+//! verify the signature, and the issuer's trust decision then judges that very key.
 
-use engine_ports::{EvaluationRequest, Pdp};
+use engine_ports::{EvaluationRequest, HttpClient, Pdp};
 use jose_rs::jws::{compact, x5};
 use jose_rs::JoseHeader;
 use serde_json::{Map, Value};
 use siros_federation::{FederationMetadata, FederationRefusal, TrustChain};
 use siros_openid4vp::jose::{NotPublicJwk, PublicJwk};
 use siros_openid4vp::json::Node;
+
+use super::issuer_keys::{JwkSet, KeySource, KeySourceRefusal};
 
 /// The one algorithm the engine verifies a signed metadata with. HAIP 1.0 §7 names ES256 for
 /// "signed Issuer metadata" as for "signed presentation requests". The engine's `Haip` module
@@ -110,9 +118,22 @@ pub enum SignedMetadataRefusal {
     /// breaks the rule siros-federation's reader holds.
     #[error("{0}")]
     Federation(FederationRefusal),
-    /// The key the federation metadata states is no public JWK (RFC 7517 §4; RFC 7518 §6).
-    #[error("the stated key: {0}")]
-    StatedKey(NotPublicJwk),
+    /// The key the federation metadata states, or the document's JWK Set names, is no public
+    /// JWK (RFC 7517 §4; RFC 7518 §6).
+    #[error("the named key: {0}")]
+    NotPublicKey(NotPublicJwk),
+    /// The JWK Set a member's document names by `jwks` or `jwks_uri` breaks its form, or its
+    /// fetch fails.
+    #[error("the document's JWK Set: {0}")]
+    DocumentKeys(KeySourceRefusal),
+    /// No single key of the document's JWK Set is for signing and has the header's `kid`.
+    /// go-wallet-backend tries every key of the set then (`resolver.go:702-710`); the engine
+    /// judges only the key the `kid` names.
+    #[error("no single signing key of the document's JWK Set has kid {kid:?}")]
+    DocumentKey {
+        /// The header's `kid`.
+        kid: String,
+    },
     /// The PDP answered that it does not trust the issuer's federation.
     #[error("the PDP does not trust the signer's federation: {reason}")]
     SignerUntrusted {
@@ -226,12 +247,26 @@ pub(crate) struct Verified {
     pub(crate) signer: MetadataSigner,
 }
 
+/// The ports a `kid` resolves through, and the plain document a member came in.
+pub(crate) struct Lookup<'a> {
+    /// The PDP of the federation question.
+    pub(crate) pdp: &'a dyn Pdp,
+    /// The HTTP port of a document's `jwks_uri`.
+    pub(crate) http: &'a dyn HttpClient,
+    /// Whether plain http is allowed for that fetch.
+    pub(crate) allow_plaintext: bool,
+    /// A member's plain document, without the member. `None` for a served document.
+    pub(crate) document: Option<&'a Map<String, Value>>,
+}
+
 /// Verifies a signed metadata of `form` for the Credential Issuer `credential_issuer` at
 /// `now_unix`, in RFC 7515 §5.2's order:
 /// 1. the header parses, and its `alg` is ES256;
 /// 2. a served document's `typ` is `openidvci-issuer-metadata+jwt`;
-/// 3. the key comes from the `x5c` leaf, else from the `jwk`, else from the federation metadata
-///    the `kid` names ([`federation_key`], which asks `pdp`);
+/// 3. the key comes from the `x5c` leaf, else from the `jwk`, else from the `kid`:
+///    - a member's `kid` without `trust_chain`, whose document names a JWK Set, names a key of
+///      that set ([`document_key`]);
+///    - any other `kid` names a key of the federation metadata ([`federation_key`]);
 /// 4. the signature verifies under that key;
 /// 5. the payload's claims hold the form's rules.
 pub(crate) async fn verify(
@@ -239,7 +274,7 @@ pub(crate) async fn verify(
     form: SignedForm,
     credential_issuer: &str,
     now_unix: i64,
-    pdp: &dyn Pdp,
+    lookup: &Lookup<'_>,
 ) -> Result<Verified, SignedMetadataRefusal> {
     let header = compact::decode_header(jws).map_err(|_| SignedMetadataRefusal::Malformed)?;
     if header.alg != ALGORITHM {
@@ -263,7 +298,19 @@ pub(crate) async fn verify(
                 .map_err(|_| SignedMetadataRefusal::Key)?;
             (key, SignerKey::Jwk(public))
         }
-        (None, None) => federation_key(&header, credential_issuer, pdp).await?,
+        (None, None) => {
+            let document_keys = lookup.document.filter(|document| {
+                document.contains_key("jwks") || document.contains_key("jwks_uri")
+            });
+            match (
+                &header.kid,
+                header.extra.contains_key("trust_chain"),
+                document_keys,
+            ) {
+                (Some(kid), false, Some(document)) => document_key(kid, document, lookup).await?,
+                _ => federation_key(&header, credential_issuer, lookup.pdp).await?,
+            }
+        }
     };
     let payload =
         compact::verify_with_jwk(&key, jws).map_err(|_| SignedMetadataRefusal::Signature)?;
@@ -349,12 +396,56 @@ async fn federation_key(
     let node = stated
         .signing_key(Some(kid))
         .map_err(SignedMetadataRefusal::Federation)?;
-    let public = PublicJwk::parse(node.clone()).map_err(SignedMetadataRefusal::StatedKey)?;
+    let (key, jwk) = public_key(node.clone())?;
+    Ok((key, SignerKey::Federation { jwk, trust_chain }))
+}
+
+/// The key of a member's document's JWK Set that the header's `kid` names, as go-wallet-backend
+/// resolves it (`pkg/issuermetadata/resolver.go:672-740`): the set is the document's `jwks`,
+/// else its `jwks_uri`, fetched (`resolver.go:997-1018`).
+/// - The set is a JWK Set ([`JwkSet::parse`]); a fetch holds the issuer metadata's rules.
+/// - One key of the set has the `kid` and is for signing: its `use` is no `enc` (RFC 7517 §4.2).
+/// - The key is public ([`PublicJwk::parse`]).
+///
+/// The signer names this key in its own document, which no trust decision established. The
+/// signature must verify under it, and the issuer's trust decision then judges exactly this key
+/// as the signer.
+async fn document_key(
+    kid: &str,
+    document: &Map<String, Value>,
+    lookup: &Lookup<'_>,
+) -> Result<(jose_rs::jwk::Jwk, SignerKey), SignedMetadataRefusal> {
+    let set = match (document.get("jwks"), document.get("jwks_uri")) {
+        (Some(jwks), _) => JwkSet::parse(KeySource::Jwks, jwks),
+        (None, Some(uri)) => JwkSet::fetch(lookup.http, uri, lookup.allow_plaintext).await,
+        (None, None) => return Err(SignedMetadataRefusal::NoKey),
+    }
+    .map_err(SignedMetadataRefusal::DocumentKeys)?;
+    let named: Vec<&Value> = set
+        .keys()
+        .iter()
+        .filter(|key| {
+            key.get("kid").and_then(Value::as_str) == Some(kid)
+                && key.get("use").and_then(Value::as_str) != Some("enc")
+        })
+        .collect();
+    let [named] = named.as_slice() else {
+        return Err(SignedMetadataRefusal::DocumentKey {
+            kid: kid.to_owned(),
+        });
+    };
+    let (key, jwk) = public_key(core_node(named)?)?;
+    Ok((key, SignerKey::Jwk(jwk)))
+}
+
+/// A named key, refused unless it is a public JWK, as jose-rs verifies with it and as JSON.
+fn public_key(node: Node<'static>) -> Result<(jose_rs::jwk::Jwk, Value), SignedMetadataRefusal> {
+    let public = PublicJwk::parse(node).map_err(SignedMetadataRefusal::NotPublicKey)?;
     let jwk: Value = serde_json::from_str(&Node::Object(public.object().clone()).written_compact())
         .map_err(|_| SignedMetadataRefusal::Key)?;
     let key: jose_rs::jwk::Jwk =
         serde_json::from_value(jwk.clone()).map_err(|_| SignedMetadataRefusal::Key)?;
-    Ok((key, SignerKey::Federation { jwk, trust_chain }))
+    Ok((key, jwk))
 }
 
 /// A JSON value as the core's reader reads it.

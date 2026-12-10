@@ -6,7 +6,7 @@ use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, Pdp, Redire
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::signed_metadata::{self, MetadataSigner, SignedForm, SignedMetadataRefusal};
+use super::signed_metadata::{self, Lookup, MetadataSigner, SignedForm, SignedMetadataRefusal};
 use super::types::{IssuerMetadata, IssuerMetadataError, MetadataType};
 
 /// The maximum size of an issuer metadata document: 10 MB (the P0.6
@@ -88,7 +88,12 @@ pub async fn resolve_issuer_metadata(
                     &response.headers,
                     credential_issuer,
                     now_unix,
-                    pdp,
+                    Lookup {
+                        pdp,
+                        http,
+                        allow_plaintext,
+                        document: None,
+                    },
                 )
                 .await?;
 
@@ -214,7 +219,7 @@ async fn parse_metadata(
     headers: &[(String, String)],
     credential_issuer: &str,
     now_unix: i64,
-    pdp: &dyn Pdp,
+    lookup: Lookup<'_>,
 ) -> Result<IssuerMetadata, IssuerMetadataError> {
     let content_type = headers
         .iter()
@@ -235,9 +240,14 @@ async fn parse_metadata(
         let jws = std::str::from_utf8(body)
             .map_err(|_| SignedMetadataRefusal::Malformed)?
             .trim_ascii();
-        let verified =
-            signed_metadata::verify(jws, SignedForm::Document, credential_issuer, now_unix, pdp)
-                .await?;
+        let verified = signed_metadata::verify(
+            jws,
+            SignedForm::Document,
+            credential_issuer,
+            now_unix,
+            &lookup,
+        )
+        .await?;
         return metadata_of(
             &Value::Object(verified.claims),
             Some(verified.signer),
@@ -252,9 +262,19 @@ async fn parse_metadata(
         // A document without a signature: the body is the metadata.
         None | Some(Value::Null) => metadata_of(&Value::Object(document), None, body.to_vec()),
         Some(Value::String(jws)) => {
-            let verified =
-                signed_metadata::verify(&jws, SignedForm::Member, credential_issuer, now_unix, pdp)
-                    .await?;
+            // The member's `kid` may name a key of the document's own JWK Set.
+            let lookup = Lookup {
+                document: Some(&document),
+                ..lookup
+            };
+            let verified = signed_metadata::verify(
+                &jws,
+                SignedForm::Member,
+                credential_issuer,
+                now_unix,
+                &lookup,
+            )
+            .await?;
             document.extend(verified.claims);
             let document = Value::Object(document);
             let raw = document.to_string().into_bytes();
