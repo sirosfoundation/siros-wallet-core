@@ -2,9 +2,10 @@
 //! are distinct through the real backend — `get` answers `Ok(None)` for a
 //! record the store holds none of (never a flattening that could also
 //! mean "the backend is dead"), `consume` is single-use
-//! (wmp-invitation §2.4) and answers `Ok(None)` for a nonce it holds
-//! none of. Run when `VALKEY_URL` names a live store (the conformance
-//! pattern of external-store suites on demand).
+//! (wmp-invitation §2.4) and answers unknown for a nonce it holds none
+//! of, the tombstone for a consumed one. Run when `VALKEY_URL` names a
+//! live store (the conformance pattern of external-store suites on
+//! demand).
 
 use wmp_core::invitation::{Invitation, InvitationStore};
 use wmp_core::session::{Session, SessionStore};
@@ -68,40 +69,66 @@ fn a_stored_session_reads_back() {
     sessions.delete(&id).expect("delete answers");
 }
 
-/// A nonce the store holds none of answers `Ok(None)`, and a held one
-/// consumes exactly once (wmp-invitation §2.4's single-use).
+/// A nonce the store holds none of answers unknown, a held one consumes
+/// exactly once, and the replay answers the §2.4 tombstone — kept, not
+/// deleted, so the replay is told from an unknown nonce
+/// (wmp-invitation §2.4).
 #[test]
-fn a_nonce_consumes_once_and_a_missing_one_is_not_found() {
+fn a_nonce_consumes_once_and_answers_the_tombstone_on_replay() {
     let Some((_, invitations)) = stores() else {
         return;
     };
     let nonce = format!("inv-valkey-{}", std::process::id());
     assert!(
-        invitations
-            .consume(1_730_000_000, &nonce)
-            .expect("the store answers")
-            .is_none(),
+        matches!(
+            invitations
+                .consume(1_730_000_000, &nonce)
+                .expect("the store answers"),
+            wmp_core::invitation::ConsumeOutcome::Unknown
+        ),
         "a nonce the store holds none of"
     );
-    invitations
-        .put(
-            &nonce,
-            &Invitation {
-                nonce: nonce.clone(),
-                ..Invitation::default()
-            },
-        )
-        .expect("put answers");
-    let consumed = invitations
+    let invitation = Invitation {
+        nonce: nonce.clone(),
+        ..Invitation::default()
+    };
+    invitations.put(&nonce, &invitation).expect("put answers");
+    match invitations
         .consume(1_730_000_000, &nonce)
         .expect("the store answers")
-        .expect("the held nonce consumes");
-    assert_eq!(consumed.nonce, nonce);
+    {
+        wmp_core::invitation::ConsumeOutcome::Valid(consumed) => {
+            assert_eq!(consumed.nonce, nonce)
+        }
+        other => panic!("the held nonce consumes, not {other:?}"),
+    }
     assert!(
-        invitations
-            .consume(1_730_000_000, &nonce)
-            .expect("the store answers")
-            .is_none(),
-        "the consume was single-use"
+        matches!(
+            invitations
+                .consume(1_730_000_000, &nonce)
+                .expect("the store answers"),
+            wmp_core::invitation::ConsumeOutcome::Consumed
+        ),
+        "the replay answers the tombstone, not an unknown nonce"
+    );
+}
+
+/// A mint never overwrites a stored nonce (§2.4's uniqueness): a second
+/// put of the same nonce refuses, so a consumed nonce is never made valid
+/// again (§5.2).
+#[test]
+fn a_stored_nonce_refuses_a_duplicate_put() {
+    let Some((_, invitations)) = stores() else {
+        return;
+    };
+    let nonce = format!("inv-valkey-dup-{}", std::process::id());
+    let invitation = Invitation {
+        nonce: nonce.clone(),
+        ..Invitation::default()
+    };
+    invitations.put(&nonce, &invitation).expect("put answers");
+    assert!(
+        invitations.put(&nonce, &invitation).is_err(),
+        "a stored nonce is never overwritten"
     );
 }

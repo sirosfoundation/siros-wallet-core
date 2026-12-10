@@ -13,7 +13,7 @@ use crate::error::{
 use crate::handler::HandlerError;
 use crate::methods::{
     SessionCloseParams, SessionCreateParams, SessionCreateResult, SessionResumeParams,
-    SessionResumeResult,
+    SessionResumeResult, AUTH_TYPE_BEARER, AUTH_TYPE_DPOP, AUTH_TYPE_MTLS,
 };
 use crate::session::{Session, SessionStore, StoreError};
 use crate::token::{new_resumption_token, tokens_equal, RESUMPTION_TOKEN_BYTES};
@@ -128,6 +128,15 @@ pub struct SessionServiceConfig {
     /// Production adapters use the operating system's generator; the test
     /// harness uses a counter.
     pub entropy: Option<EntropyFn>,
+    /// The invitation nonce store (wmp-invitation §5.2): when set, a
+    /// `wmp.session.create` carrying an `invitation_nonce` validates the
+    /// nonce here — unknown, expired and consumed answer `-31002` with
+    /// their §5.2 reasons — before the create proceeds. Signature
+    /// verification stays with the caller that owns the keys: the engine
+    /// adapter validates the nonce (with its verifier) at its own call
+    /// site and leaves this unset, so the two validations never both
+    /// run. Default: unset — an invited create is not validated here.
+    pub invitations: Option<Arc<dyn crate::invitation::InvitationStore>>,
     /// Generates session identifiers. Default: `ses-` plus the hex of
     /// sixteen entropy bytes (`wmp-metadata.json` requires
     /// `^ses-[a-zA-Z0-9]+$`). It must be unguessable.
@@ -167,6 +176,7 @@ struct NormalizedConfig {
     replay: Option<Arc<dyn MessageReplayer>>,
     resume_hooks: Vec<Arc<dyn SessionResumer>>,
     expire_hooks: Vec<Arc<dyn SessionExpirer>>,
+    invitations: Option<Arc<dyn crate::invitation::InvitationStore>>,
 }
 
 impl SessionService {
@@ -209,6 +219,7 @@ impl SessionService {
                 replay: cfg.replay,
                 resume_hooks: cfg.resume_hooks,
                 expire_hooks: cfg.expire_hooks,
+                invitations: cfg.invitations,
             },
             locks: (0..SESSION_LOCK_STRIPES).map(|_| Mutex::new(())).collect(),
             zero: Mutex::new(()),
@@ -237,6 +248,13 @@ impl SessionService {
         ctx: &RequestContext,
         p: &SessionCreateParams,
     ) -> Result<SessionCreateResult, HandlerError> {
+        // The invitation nonce first (wmp-invitation §4.2 Step 6: the
+        // store is consulted before the invitee is authenticated), so a
+        // replaying or unknown nonce is refused by its own state even
+        // when the create would also fail authentication. Only when an
+        // invitation store is configured; the engine adapter runs the
+        // same rule at its own call site, with its signature verifier.
+        self.validate_invited_create(now, ctx, p)?;
         let principal = ctx
             .principal
             .as_ref()
@@ -315,6 +333,69 @@ impl SessionService {
             resumption_token: token,
             ..SessionCreateResult::default()
         })
+    }
+
+    /// The invited create's nonce rules (wmp-invitation §5.2), applied
+    /// when the service was configured with an invitation store: the
+    /// three-way refusal (each state's own `-31002` reason, §4.2 Step
+    /// 6), the §5.3 join-session comparison, and the §5.4
+    /// inline-credential refusal. The consume inside
+    /// [`crate::invitation::validate_invitation_nonce`] is the spend:
+    /// every refusal below rests on the request, so the nonce stays
+    /// consumed (§5.2 rule 2).
+    ///
+    /// A create whose credential would ride a challenge-response (a
+    /// `did:key` invitee) is not authenticated here — §5.4's
+    /// pending-session flow; through this service such a create falls
+    /// through to the caller check in [`SessionService::session_create`].
+    fn validate_invited_create(
+        &self,
+        now: i64,
+        ctx: &RequestContext,
+        p: &SessionCreateParams,
+    ) -> Result<(), HandlerError> {
+        let Some(store) = &self.cfg.invitations else {
+            return Ok(());
+        };
+        if p.invitation_nonce.is_empty() {
+            return Ok(());
+        }
+        let invitation =
+            crate::invitation::validate_invitation_nonce(&**store, now, &p.invitation_nonce, None)?;
+        // §5.3: the responder uses the session the invitation's nonce
+        // was issued with; a `join_session_id` that differs from it
+        // refuses with the nonce's own reason.
+        if !p.join_session_id.is_empty() && p.join_session_id != invitation.session_id {
+            return Err(RpcError::new(
+                ERR_NOT_AUTHORIZED,
+                Some(serde_json::json!({ "reason": "invalid_invitation_nonce" })),
+            )
+            .into());
+        }
+        // §5.4: for the types that carry the whole credential in the
+        // create — bearer and dpop in `auth.token`, mtls as the
+        // transport's client certificate (the request context's
+        // principal: established by the transport, never by client
+        // parameters) — missing material refuses; the create does not
+        // run as an anonymous session.
+        if let Some(auth) = &p.auth {
+            let missing = match auth.r#type.as_str() {
+                AUTH_TYPE_BEARER | AUTH_TYPE_DPOP => auth.token.is_empty(),
+                AUTH_TYPE_MTLS => !ctx
+                    .principal
+                    .as_ref()
+                    .is_some_and(|principal| principal.is_authenticated()),
+                _ => false,
+            };
+            if missing {
+                return Err(RpcError::new(
+                    ERR_NOT_AUTHORIZED,
+                    Some(serde_json::json!({ "reason": "invitation_credential_invalid" })),
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     /// Implements `wmp.session.resume` (core §4.5).
