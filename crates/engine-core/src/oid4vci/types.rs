@@ -208,6 +208,10 @@ pub struct IssuerMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub batch_credential_issuance: Option<BatchCredentialIssuance>,
+    /// The members the issuer's trust decision reads its keys from, as published.
+    /// [`super::issuer_keys::IssuerKeys::gather`] parses them.
+    #[serde(flatten)]
+    pub key_sources: KeySources,
     /// The key the metadata's signature verified under, for a document served as a JWT or one
     /// that carries a `signed_metadata` member. `None` for metadata without a signature.
     #[serde(skip)]
@@ -220,6 +224,22 @@ pub struct IssuerMetadata {
     /// - A document without a signature gives the body as fetched.
     #[serde(default, skip_serializing)]
     pub raw: Vec<u8>,
+}
+
+/// The top-level members of the issuer metadata that name the issuer's keys, each as published.
+/// None of them is an OpenID4VCI 1.0 §12.2.4 parameter. go-wallet-backend's engine reads all three
+/// (`internal/engine/oid4vci.go:226-233`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeySources {
+    /// The URL of the issuer's IACA certificates for its mdoc configurations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdoc_iacas_uri: Option<serde_json::Value>,
+    /// The issuer's JWK Set, by value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<serde_json::Value>,
+    /// The URL of the issuer's JWK Set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_uri: Option<serde_json::Value>,
 }
 
 /// Why the issuer metadata resolution refused.

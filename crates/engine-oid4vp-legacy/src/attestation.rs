@@ -206,6 +206,7 @@ impl<'a> Attestation<'a> {
                 .get("x5c")
                 .map(|chain| chain.to_string().into_bytes())
                 .unwrap_or_default(),
+            mdoc_iacas: Vec::new(),
             resource_type: Some(ISSUER_ACTION.to_owned()),
             context: Value::Object(context),
         }

@@ -327,10 +327,30 @@ fn start_params() -> wmp_core::methods::FlowStartParams {
     }
 }
 
+/// The PDP of metadata whose signature names its key in the header: never asked.
+struct NoPdp;
+
+#[async_trait::async_trait]
+impl engine_ports::Pdp for NoPdp {
+    async fn evaluate(
+        &self,
+        request: engine_ports::EvaluationRequest,
+    ) -> Result<engine_ports::EvaluationResponse, engine_ports::PdpError> {
+        panic!("unexpected trust question on {}", request.subject)
+    }
+    async fn resolve(
+        &self,
+        _request: engine_ports::ResolveRequest,
+    ) -> Result<engine_ports::ResolveResponse, engine_ports::PdpError> {
+        Err(engine_ports::PdpError::NotImplemented)
+    }
+}
+
 /// The issuer metadata, resolved the way the flow resolves it.
 async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
     issuer::resolve_issuer_metadata(
         &ScriptedHttp,
+        &NoPdp,
         "https://issuer.example",
         MetadataType::PreferSigned,
         false,
@@ -338,6 +358,15 @@ async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
     )
     .await
     .expect("the issuer metadata resolves")
+}
+
+/// The issuer's keys, gathered from `metadata` the way the flow gathers them.
+async fn keys_of(
+    metadata: &engine_core::oid4vci::types::IssuerMetadata,
+) -> engine_core::oid4vci::issuer_keys::IssuerKeys {
+    engine_core::oid4vci::issuer_keys::IssuerKeys::gather(&ScriptedHttp, metadata, &[], false)
+        .await
+        .expect("the keys gather")
 }
 
 /// The `trust_evaluated` progress notifications the transport captured,
@@ -468,6 +497,7 @@ async fn the_evaluator_receives_the_document_and_the_offers() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned(), "degree_sdjwt".to_owned()],
     )
     .await;
@@ -533,6 +563,7 @@ async fn the_findings_ride_the_additive_trust_evaluated_progress() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned()],
     )
     .await;
@@ -578,6 +609,7 @@ async fn an_unimplemented_check_leaves_the_flow_unevaluated() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned()],
     )
     .await;

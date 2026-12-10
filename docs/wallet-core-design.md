@@ -2924,6 +2924,14 @@ it.
   (`oidfed_registry.go:1302-1315`, `extractMetadata`). It needs to state the leaf's final
   metadata by Entity Type there, with the policies applied. Until it does, every request under
   the prefix is A6 (`MetadataAbsent`). PR-federation.md lists the other changes go-trust needs.
+- **Readers.** Two public types carry the claim's reading of the trust service, under `signed`:
+  - `TrustChain::read` admits a non-empty array of strings (`TrustChain`).
+  - `FederationMetadata::read` takes the final metadata of one Entity Type from a decision's
+    context (`MetadataAbsent`). `FederationMetadata::signing_key` picks the key of its `jwks` by
+    `kid`, with the refusals of the binding above.
+
+  The claim reads through them. engine-core's OpenID4VCI client reads the key of a signed
+  Credential Issuer Metadata through them too (section 10.4), so no second reader exists.
 
 ### 4.5 Rules
 
@@ -7242,7 +7250,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | wmp-core, engine-ports | their own | none |
 | wmp-mls | its own | wmp-core |
 | wmp-member | its own | wmp-core; `mls`: wmp-mls |
-| engine-core | its own | engine-ports, wmp-core |
+| engine-core | its own | engine-ports, wmp-core; siros-federation and siros-openid4vp (`resolve`), for the key a signed Credential Issuer Metadata's `kid` names (section 10.4) |
 | engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
@@ -7666,8 +7674,7 @@ The core path registers siros-x509, siros-did and siros-direct-post, and siros-z
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
-- A federation `kid` that is no DID, and a resolve by URL, fit no request of the server's
-  mapping.
+- A resolve by URL fits no request of the server's mapping.
 - `Pdp::resolve` carries no request context.
 
 **The hold point.** Every reply of the core path waits for an End-User act (OpenID4VP 1.0
@@ -7773,7 +7780,7 @@ and no `siros-*` crate depends on it. `TrustMap::answer` maps one question:
 
 | The question | The port's request |
 | :-- | :-- |
-| `Decide` | `Pdp::evaluate`. `subject`: the subject's id. `resource_type`: the action's name. `key_material`: the resource's key, as JSON: an `x5c` resource's chain, a `jwk` resource's JWK, a `kid` resource's id. Another resource gives none. |
+| `Decide` | `Pdp::evaluate`. `subject`: the subject's id. `resource_type`: the action's name. `key_material`: the resource's key, as JSON: an `x5c` resource's chain, a `jwk` resource's JWK, a `kid` resource's id. Another resource gives none. `mdoc_iacas`: none. |
 | `Decide`'s context | `context`: each member, `dcql_query` under `query`; `client_id_scheme`, a `client_id` subject's prefix; `subject_type` and `resource_type`, the entities' types; `verifier_info`'s registration certificate as `wrprc` and its intended use as `intended_use_id`; `attestation_jwt`'s `iss` as `attestation_issuer`. These are `main`'s keys. |
 | `Resolve` | `Pdp::resolve`. `uri`: the subject's id. `resource_type`: none. The port's request holds no context. |
 
@@ -7826,6 +7833,45 @@ Without `x5c`, `resource.key` is `null`. A trusted answer without `x5c` states t
 `context.jwk`. The deployment's proxy must allow the action `verifier-attestation`. A proxy whose
 rules refuse it answers 403, and every `verifier_attestation` presentation on `main`'s path fails.
 An SDK app's `Pdp` gets the same request through `evaluate`.
+
+**The issuer's key sets.** The OpenID4VCI flow asks the PDP whether it trusts the Credential
+Issuer. engine-core judges each of the issuer's key sets for what it vouches for, one
+`Pdp::evaluate` per set:
+
+- the signer of a signed metadata, always (OpenID4VCI 1.0 §12.2.3);
+- the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+- the JWK Set, when the offer holds a configuration of another format, or when neither the
+  signer nor IACAs apply.
+
+The issuer is trusted when each evaluation trusts it, and the first refusal decides. Without a
+judged set, one evaluation carries no key. The IACAs ride the request's second slot,
+`mdoc_iacas`, with no `key_material`. `BackendProxyPdp` maps each request to one `/v1/evaluate`.
+It sends `mdoc_iacas` as `{ "type": "x5c", "id": <issuer>, "key": [<base64 DER>, ...] }`, as
+go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`). It refuses a
+request that fills both slots.
+
+**The issuer's federation question.** A signed Credential Issuer Metadata may name its key by
+`kid`, with or without a `trust_chain` (OpenID4VCI 1.0 §12.2.3). The engine then asks the PDP
+before it verifies the signature:
+
+- `subject`: the Credential Issuer Identifier;
+- `resource_type`: `credential-issuer`;
+- `key_material`: the `kid`, as a JSON string;
+- `context`: the header's `trust_chain`, when it carries one.
+
+A trusted answer states the issuer's federation metadata at
+`trust_metadata.metadata.openid_credential_issuer` (OpenID Federation for Wallet Architectures,
+draft 06, §6.3). siros-federation's `FederationMetadata` takes the key of its `jwks` that the
+`kid` names, and the signature must verify under it. The PDP verifies the Trust Chain; the engine
+holds no chain verifier. The trust decision then receives that key, under the same
+`trust_chain`. `BackendProxyPdp` sends a key id as `{ "type": "kid", "id": <issuer>, "key":
+[<kid>] }`, a DID URL or not.
+
+A `signed_metadata` member's `kid` without a `trust_chain` takes another path when its document
+names a JWK Set by `jwks` or `jwks_uri`. The `kid` then names one signing key of that set, as
+go-wallet-backend resolves it (`pkg/issuermetadata/resolver.go:672-740`). No trust decision
+established that set, so the engine asks no question first. The signature must verify under the
+key, and the trust decision then judges exactly that key as the signer.
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the

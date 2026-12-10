@@ -72,6 +72,7 @@ impl Asked {
                     request: EvaluationRequest {
                         subject: subject.id.as_str().to_owned(),
                         key_material: key_material(resource)?,
+                        mdoc_iacas: Vec::new(),
                         resource_type: Some(action.name.as_str().to_owned()),
                         context,
                     },

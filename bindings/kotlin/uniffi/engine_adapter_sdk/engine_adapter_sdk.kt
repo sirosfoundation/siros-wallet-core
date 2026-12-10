@@ -3659,6 +3659,12 @@ data class EvaluationRequest (
      */
     var `keyMaterial`: kotlin.ByteArray, 
     /**
+     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+     * empty; every other evaluation leaves them empty.
+     */
+    var `mdocIacas`: List<kotlin.String>, 
+    /**
      * The resource type being resolved, when there is one.
      */
     var `resourceType`: kotlin.String?, 
@@ -3680,6 +3686,7 @@ public object FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer<Evaluati
         return EvaluationRequest(
             FfiConverterString.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
         )
@@ -3688,6 +3695,7 @@ public object FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer<Evaluati
     override fun allocationSize(value: EvaluationRequest) = (
             FfiConverterString.allocationSize(value.`subject`) +
             FfiConverterByteArray.allocationSize(value.`keyMaterial`) +
+            FfiConverterSequenceString.allocationSize(value.`mdocIacas`) +
             FfiConverterOptionalString.allocationSize(value.`resourceType`) +
             FfiConverterString.allocationSize(value.`context`)
     )
@@ -3695,6 +3703,7 @@ public object FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer<Evaluati
     override fun write(value: EvaluationRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`subject`, buf)
             FfiConverterByteArray.write(value.`keyMaterial`, buf)
+            FfiConverterSequenceString.write(value.`mdocIacas`, buf)
             FfiConverterOptionalString.write(value.`resourceType`, buf)
             FfiConverterString.write(value.`context`, buf)
     }

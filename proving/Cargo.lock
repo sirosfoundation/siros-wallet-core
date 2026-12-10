@@ -869,8 +869,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "siros-federation",
+ "siros-openid4vp",
  "thiserror 2.0.21",
  "wmp-core",
+ "x509-cert 0.3.0",
 ]
 
 [[package]]
@@ -2749,6 +2752,18 @@ dependencies = [
  "quote",
  "siros-derive-internals",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "siros-federation"
+version = "0.1.0"
+dependencies = [
+ "fluent-uri",
+ "siros-explain",
+ "siros-i18n",
+ "siros-openid4vp",
+ "siros-syntax",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

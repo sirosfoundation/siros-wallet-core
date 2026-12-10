@@ -342,6 +342,7 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
         &EvaluationRequest {
             subject: text(),
             key_material: vec![1],
+            mdoc_iacas: vec![text()],
             resource_type: Some(text()),
             context: json!({"query": {}}),
         },

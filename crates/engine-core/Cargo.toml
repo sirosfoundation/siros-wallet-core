@@ -22,8 +22,14 @@ jose-rs = { version = "0.13.1", default-features = false }
 kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The Key Attestation's segments (RFC 7515 §2's base64url).
+# The Key Attestation's segments (RFC 7515 §2's base64url), and an IACA certificate's base64.
 base64 = { workspace = true }
+# An IACA certificate parses as DER X.509 (RFC 5280 §4.1) before it reaches the PDP.
+x509-cert = { workspace = true }
+# A signed metadata's `kid` and `trust_chain`: siros-federation's readers of the trust decision,
+# over the core's JSON and its public-JWK rule.
+siros-federation = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 async-trait = "0.1"

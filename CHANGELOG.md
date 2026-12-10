@@ -7,6 +7,17 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
+  `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
+  `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
+- The PDP port's `EvaluationRequest` holds a second key-material slot, `mdoc_iacas`: the IACA
+  certificates of an mdoc issuer, each the standard base64 of one DER certificate. The issuance
+  asks one evaluation per key set, and its IACA evaluation fills this slot with no
+  `key_material`. engine-adapter-server's `BackendProxyPdp` maps each request to one
+  `/v1/evaluate`. It sends the IACAs as `resource`
+  `{"type": "x5c", "id": <issuer>, "key": [<the IACAs>]}`, and refuses a request that fills both
+  slots. The SDK's `EvaluationRequest` record and the page's `EvaluationRequest` gain the member.
+  Design section 10.4 states the mapping.
 - The legacy OpenID4VP flow asks the PDP whether it trusts a Verifier Attestation's issuer, as a
   question of its own (#334). Through the backend's proxy (`/v1/evaluate`) the request holds:
   - `subject`: `{"type": "key", "id": <iss>}`;
@@ -21,6 +32,55 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
+  1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
+  - The engine asks the PDP about the issuer, with the `kid` as the key and the header's
+    `trust_chain` in the context. The PDP verifies the Trust Chain.
+  - The key is the one the `kid` names in the issuer's federation metadata that a trusted answer
+    states (`openid_credential_issuer`, OpenID Federation for Wallet Architectures draft 06
+    §6.3). siros-federation's reader picks it, with the `openid_federation` prefix's refusals.
+  - The signature must verify under that key before the metadata counts. The trust decision
+    then receives the key, under the same chain.
+  - A `trust_chain` without `kid` is refused (Appendix F.1), and so is a stated private key.
+  - A `signed_metadata` member's `kid` without a `trust_chain` resolves in its document's own
+    `jwks`, else its fetched `jwks_uri`, as go-wallet-backend resolves it
+    (`pkg/issuermetadata/resolver.go:672-740`). The `kid` must name one signing key of that set.
+    The signature must verify under it, and the trust decision judges exactly that key as the
+    signer. A PDP that distrusts it refuses the issuer.
+  - A header that names its key by `x5u` or `jku` alone is refused, as before. HAIP 1.0 §4.1
+    requires `x5c`.
+- **The issuer's trust decision judges each key set for what it vouches for**, one PDP
+  evaluation per set:
+  - the signer of a signed metadata, always;
+  - the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+  - the JWK Set, when the offer holds a configuration of another format, or when neither the
+    signer nor IACAs apply.
+
+  The issuer is trusted when each evaluation trusts it. go-wallet-backend's engine judges one set,
+  the first of the IACAs, the signer and the JWK Set.
+- **An mdoc issuance sends the issuer's IACA certificates to the PDP**:
+  - An offer that holds an `mso_mdoc` configuration fetches the issuer's `mdoc_iacas_uri`, under
+    the issuer metadata's 10 MB limit. No published specification defines the member. The
+    engine reads go-wallet-backend's document, `{"iacas": [{"certificate": <base64 DER>}]}`.
+  - Each certificate must decode as base64 and parse as DER X.509. The PDP receives each in
+    standard base64 in `mdoc_iacas`.
+  - The IACAs replace neither the signer of a signed metadata nor the JWK Set of a mixed offer.
+    go-wallet-backend's engine sends them in place of both, so its PDP judges no key that
+    verified the metadata.
+  - A failed fetch, a status other than 200, a body over the limit, a malformed document and an
+    empty list each refuse the flow before the PDP is asked.
+- **The issuer's trust decision reads each key the unsigned metadata publishes**, as
+  go-wallet-backend's engine reads them (`internal/engine/oid4vci.go:1936-1998`):
+  - The JWK Set is the issuer's `jwks`, else its `jwks_uri`, else a configuration's `jwks` or
+    `jwks_uri`.
+  - The engine fetches a `jwks_uri` under the issuer metadata's 10 MB limit. The PDP receives the
+    fetched JWK Set in place of the URI text.
+  - A source that is no JWK Set refuses the flow before the PDP is asked. So does a fetch that
+    fails, answers a status other than 200, exceeds the limit or holds no JWK Set. Go logs such a
+    failure and takes the next source.
+  - The entitlement evaluation receives the signer, else the JWK Set.
+  - engine-adapter-server sends a JWK Set's keys as the AuthZEN resource's key array, as
+    go-wallet-backend's `NormalizeJWKS` flattens one.
 - **siros-mdoc never discloses nym_auth's `bsc` and `psc` (nym_auth rulebook, "Non-disclosure")**:
   - An `mso_mdoc` query that asks for `bsc` or `psc` of `eu.nym_auth.v1` is invalid
     (`invalid_request`, `Undisclosable`). A PID in the item layout carries both beside its other

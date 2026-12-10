@@ -1545,10 +1545,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "siros-federation",
+ "siros-openid4vp",
  "siros-testkit",
  "thiserror 2.0.21",
  "tokio",
  "wmp-core",
+ "x509-cert 0.3.0",
 ]
 
 [[package]]

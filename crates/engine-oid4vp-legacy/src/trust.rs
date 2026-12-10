@@ -358,6 +358,7 @@ pub async fn evaluate_verifier_trust(
             subject: did_mls_verifier_subject(auth_req)
                 .unwrap_or_else(|| auth_req.client_id.clone()),
             key_material,
+            mdoc_iacas: Vec::new(),
             // The subject's role for the evaluator: the verifier side
             // of the presentation. The backend's proxy maps this to
             // the AuthZEN action name (credential-verifier — one of

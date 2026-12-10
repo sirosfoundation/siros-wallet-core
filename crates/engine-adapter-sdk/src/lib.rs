@@ -1155,6 +1155,10 @@ pub struct EvaluationRequest {
     pub subject: String,
     /// The key material, as the engine extracted it.
     pub key_material: Vec<u8>,
+    /// The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+    /// certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+    /// empty; every other evaluation leaves them empty.
+    pub mdoc_iacas: Vec<String>,
     /// The resource type being resolved, when there is one.
     pub resource_type: Option<String>,
     /// The evaluation's context, as JSON text (the client_id scheme,
@@ -1167,6 +1171,7 @@ impl From<engine_ports::EvaluationRequest> for EvaluationRequest {
         Self {
             subject: r.subject,
             key_material: r.key_material,
+            mdoc_iacas: r.mdoc_iacas,
             resource_type: r.resource_type,
             context: r.context.to_string(),
         }

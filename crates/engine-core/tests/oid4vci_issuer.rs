@@ -5,6 +5,25 @@ use engine_core::oid4vci::types::{IssuerMetadataError, MetadataType};
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};
 use siros_testkit::jose::{compact_jws, key_jwk, P256Scalar};
 
+/// The PDP of metadata whose signature names its key in the header: never asked.
+struct NoPdp;
+
+#[async_trait::async_trait]
+impl engine_ports::Pdp for NoPdp {
+    async fn evaluate(
+        &self,
+        request: engine_ports::EvaluationRequest,
+    ) -> Result<engine_ports::EvaluationResponse, engine_ports::PdpError> {
+        panic!("unexpected trust question on {}", request.subject)
+    }
+    async fn resolve(
+        &self,
+        _request: engine_ports::ResolveRequest,
+    ) -> Result<engine_ports::ResolveResponse, engine_ports::PdpError> {
+        Err(engine_ports::PdpError::NotImplemented)
+    }
+}
+
 /// The issuer-metadata response limit of docs/engine-spec.md §OpenID4VCI
 /// issuance.
 const ISSUER_METADATA_LIMIT: usize = 10 * 1024 * 1024;
@@ -58,6 +77,7 @@ async fn resolves_the_literal_form_with_a_trailing_slash() {
     };
     let metadata = resolve_issuer_metadata(
         &http,
+        &NoPdp,
         "https://issuer.example/path/",
         MetadataType::PreferSigned,
         false,
@@ -83,6 +103,7 @@ async fn refuses_a_credential_issuer_mismatch() {
     };
     let err = resolve_issuer_metadata(
         &http,
+        &NoPdp,
         "https://issuer.example",
         MetadataType::PreferSigned,
         false,
@@ -123,7 +144,15 @@ async fn urls_fetched_for(credential_issuer: &str) -> Vec<String> {
         urls: std::sync::Mutex::new(Vec::new()),
     };
     assert!(matches!(
-        resolve_issuer_metadata(&http, credential_issuer, MetadataType::Any, false, NOW).await,
+        resolve_issuer_metadata(
+            &http,
+            &NoPdp,
+            credential_issuer,
+            MetadataType::Any,
+            false,
+            NOW
+        )
+        .await,
         Err(IssuerMetadataError::Status(404))
     ));
     let urls = http.urls.lock().expect("urls").clone();
@@ -167,6 +196,7 @@ async fn resolves_the_unsigned_form() {
     };
     let metadata = resolve_issuer_metadata(
         &http,
+        &NoPdp,
         "https://issuer.example",
         MetadataType::Any,
         false,
@@ -188,6 +218,7 @@ async fn refuses_a_non_200_answer() {
     assert!(matches!(
         resolve_issuer_metadata(
             &http,
+            &NoPdp,
             "https://issuer.example",
             MetadataType::PreferSigned,
             false,
@@ -280,7 +311,8 @@ async fn the_metadata_type_policy_asks_for_and_admits_its_forms() {
             accepts: std::sync::Mutex::new(Vec::new()),
         };
         let resolved =
-            resolve_issuer_metadata(&http, "https://issuer.example", policy, false, NOW).await;
+            resolve_issuer_metadata(&http, &NoPdp, "https://issuer.example", policy, false, NOW)
+                .await;
         match (admitted, resolved) {
             (true, Ok(metadata)) => assert_eq!(metadata.signer.is_some(), signed, "{name}"),
             (false, Err(IssuerMetadataError::FormRefused { signed: served, .. })) => {

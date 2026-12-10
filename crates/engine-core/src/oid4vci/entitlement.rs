@@ -20,7 +20,7 @@ use engine_ports::EntitlementDecision;
 
 use crate::runtime::FlowContext;
 
-use super::trust;
+use super::issuer_keys::IssuerKeys;
 use super::types::IssuerMetadata;
 
 /// Runs the entitlement check for a flow: builds the request from the
@@ -41,6 +41,7 @@ pub async fn check_entitlement(
     ctx: &FlowContext,
     issuer: &str,
     metadata: &IssuerMetadata,
+    keys: &IssuerKeys,
     configuration_ids: &[String],
 ) -> EntitlementDecision {
     // The offers: the configurations the flow is about to request, in
@@ -55,9 +56,9 @@ pub async fn check_entitlement(
         // does not model (the `issuer_info` registration certificate)
         // from it, as the Go evaluator does.
         metadata: metadata.raw.clone(),
-        // The signing chain, as the trust decision received it: the
+        // The key material, as the trust decision received it: the
         // WRPAC the check reads is the chain that signed the document.
-        key_material: trust::extract_key_material(metadata),
+        key_material: keys.key_material(),
         offers,
     };
 

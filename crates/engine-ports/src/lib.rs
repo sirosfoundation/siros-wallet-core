@@ -1199,8 +1199,18 @@ pub struct EvaluationRequest {
     /// The subject whose trust is being evaluated (the issuer or verifier's
     /// identifier).
     pub subject: String,
-    /// The key material from the signed metadata (x5c or jwk).
+    /// The subject's key, as JSON: an `x5c` chain as an array of its entries, a JWK or a JWK
+    /// Set as an object, a `kid` as a string. Empty when the engine holds no key of the subject.
     pub key_material: Vec<u8>,
+    /// The second key-material slot: the IACA certificates an mdoc issuer publishes at its
+    /// `mdoc_iacas_uri`. Each entry is the standard base64 of one DER X.509 certificate, the form
+    /// of an `x5c` entry (RFC 7515 §4.1.6). The IACAs are the trust anchors of the issuer's
+    /// Document Signer certificates (ISO/IEC 18013-5).
+    /// - The issuance judges each key set for what it vouches for, one evaluation per set. Its
+    ///   evaluation of the IACAs fills this slot and leaves `key_material` empty.
+    /// - Every other evaluation leaves it empty.
+    #[serde(default)]
+    pub mdoc_iacas: Vec<String>,
     /// The subject's role for the evaluator: `credential-issuer` on
     /// the issuance side (the subject is the credential's issuer),
     /// `credential-verifier` on the presentation side (the subject is
