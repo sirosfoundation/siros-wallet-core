@@ -8,6 +8,7 @@ struct FakeHttp {
     status: u16,
     body: Vec<u8>,
     calls: std::sync::Mutex<usize>,
+    sent: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 
 impl FakeHttp {
@@ -16,6 +17,7 @@ impl FakeHttp {
             status: 200,
             body: br#"{"credential":"jwt-credential"}"#.to_vec(),
             calls: std::sync::Mutex::new(0),
+            sent: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -24,6 +26,7 @@ impl FakeHttp {
             status: 202,
             body: Vec::new(),
             calls: std::sync::Mutex::new(0),
+            sent: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
@@ -33,6 +36,7 @@ impl HttpClient for FakeHttp {
     async fn send(&self, _r: HttpRequest) -> Result<engine_ports::HttpResponse, HttpError> {
         let _ = self.calls.lock().map(|mut c| *c += 1);
         assert_eq!(_r.purpose, FetchPurpose::Deferred);
+        self.sent.lock().expect("lock").push(_r.body.clone());
         Ok(engine_ports::HttpResponse {
             status: self.status,
             headers: Vec::new(),
@@ -182,6 +186,7 @@ async fn a_non_200_non_202_is_terminal() {
         status: 404,
         body: Vec::new(),
         calls: std::sync::Mutex::new(0),
+        sent: std::sync::Mutex::new(Vec::new()),
     };
     assert!(matches!(
         poll_deferred_credential(
@@ -203,4 +208,52 @@ async fn a_non_200_non_202_is_terminal() {
         .await,
         Err(DeferredError::Status(404))
     ));
+}
+
+/// OpenID4VCI 1.0 §9.1: the Deferred Credential Request names the key its response is encrypted
+/// to. §9.2: a request that names one gets an encrypted response, so a plain one is refused.
+#[tokio::test]
+async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
+    let encryption = engine_core::oid4vci::encryption::negotiate_with_key(
+        &engine_core::oid4vci::encryption::ResponseEncryptionConfig {
+            alg_values: vec!["ECDH-ES".to_owned()],
+            enc_values: vec!["A256GCM".to_owned()],
+            required: false,
+        },
+    )
+    .expect("a pair and a key");
+    let http = FakeHttp::credential_ready();
+    let refused = poll_deferred_credential(
+        &http,
+        &TestHost,
+        &InstantClock,
+        &test_metadata(),
+        &test_token(),
+        None,
+        "tx-4",
+        Some(1),
+        &|_| {},
+        "flow-1",
+        Some(&encryption),
+        "UniversityDegree",
+        RequestEncryptionNeed {
+            response_encrypted: true,
+            ..RequestEncryptionNeed::default()
+        },
+        &[],
+    )
+    .await
+    .expect_err("a plain answer to an offered key");
+    assert!(
+        matches!(refused, DeferredError::PlainAfterKeyOffered),
+        "{refused:?}"
+    );
+    let sent: serde_json::Value =
+        serde_json::from_slice(&http.sent.lock().expect("lock")[0]).expect("a JSON request");
+    assert_eq!(sent["transaction_id"], "tx-4");
+    assert_eq!(
+        &sent["credential_response_encryption"]["jwk"],
+        encryption.key.public_jwk()
+    );
+    assert_eq!(sent["credential_response_encryption"]["enc"], "A256GCM");
 }

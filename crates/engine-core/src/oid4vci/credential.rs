@@ -476,15 +476,9 @@ pub async fn request_credential(
     // wallet's ephemeral public key. When offered, the issuer MUST
     // encrypt the response.
     if let Some(encryption) = encryption {
-        let offer = super::encryption::build_encryption_request(
-            &encryption.negotiated,
-            encryption.key.public_jwk().clone(),
-        );
+        let offer = super::encryption::offer_member(encryption)?;
         if let Some(body) = request_body.as_object_mut() {
-            body.insert(
-                "credential_response_encryption".to_owned(),
-                serde_json::to_value(&offer).unwrap_or(Value::Null),
-            );
+            body.insert("credential_response_encryption".to_owned(), offer);
         }
     }
     if let Some(identifier) = super::auth_params::granted_credential_identifier(

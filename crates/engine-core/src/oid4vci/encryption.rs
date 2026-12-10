@@ -208,6 +208,24 @@ pub fn build_encryption_request(
     }
 }
 
+/// The `credential_response_encryption` member of a Credential Request (OpenID4VCI 1.0 §8.2)
+/// or a Deferred Credential Request (§9.1) that offers `encryption`'s key. The Deferred
+/// Credential Request carries its own member: "this object will be used for encrypting the
+/// response, regardless of what was sent", and without it the issuer encrypts nothing.
+///
+/// # Errors
+///
+/// [`RequestBodyError::NotJson`] when the member does not serialize.
+pub fn offer_member(
+    encryption: &NegotiatedResponseEncryption,
+) -> Result<serde_json::Value, RequestBodyError> {
+    serde_json::to_value(build_encryption_request(
+        &encryption.negotiated,
+        encryption.key.public_jwk().clone(),
+    ))
+    .map_err(|_| RequestBodyError::NotJson)
+}
+
 /// The negotiated response encryption with the wallet's ephemeral key:
 /// everything the credential request needs to offer the key and the
 /// decrypt needs to open the answer.

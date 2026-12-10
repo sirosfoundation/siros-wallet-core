@@ -33,6 +33,10 @@ pub enum DeferredError {
     /// The response carries a secret in plain, or lacks a `to_wallet` entry it lists.
     #[error("{0}")]
     Refused(String),
+    /// The request offered a response key and the issuer answered plain (OpenID4VCI 1.0 §9.2:
+    /// the issuer MUST encrypt the Deferred Credential Response when the request offers a key).
+    #[error("oid4vci: plain deferred response after the encryption key was offered")]
+    PlainAfterKeyOffered,
     /// The polling timed out (the credential never arrived).
     #[error("oid4vci: deferred credential timed out after {0} attempts")]
     Timeout(usize),
@@ -98,7 +102,16 @@ pub async fn poll_deferred_credential(
         });
     let interval_ms = interval_secs.unwrap_or(5).max(1).saturating_mul(1000) as u64;
 
-    let request_body = serde_json::json!({ "transaction_id": transaction_id });
+    let mut request_body = serde_json::json!({ "transaction_id": transaction_id });
+    // §9.1: the Deferred Credential Request offers the response key again. The issuer encrypts
+    // to the key this request names, and to none without it.
+    if let Some(encryption) = encryption {
+        let offer = super::encryption::offer_member(encryption)
+            .map_err(|err| DeferredError::RequestBody(err.to_string()))?;
+        if let Some(body) = request_body.as_object_mut() {
+            body.insert("credential_response_encryption".to_owned(), offer);
+        }
+    }
     // The §11.3 request-body encryption (OID4VCI 1.0 Final §11.3): the
     // DEFERRED Credential Request rides the same encryption as the
     // Credential Request when the issuer publishes
@@ -231,6 +244,10 @@ pub async fn poll_deferred_credential(
                             .map_err(|_| DeferredError::NotJson)?
                     }
                 } else {
+                    // §9.2: a request that offered a key gets an encrypted response.
+                    if encryption.is_some() {
+                        return Err(DeferredError::PlainAfterKeyOffered);
+                    }
                     let value: serde_json::Value = serde_json::from_slice(&response.body)
                         .map_err(|_| DeferredError::NotJson)?;
                     serde_json::from_value(value).map_err(|_| DeferredError::NotJson)?
