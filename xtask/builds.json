@@ -951,12 +951,14 @@
         }
       ],
       "forbid": [
-        "siros-zkp-catalogues/credential"
+        "siros-zkp-catalogues/plugin"
       ],
       "exact": [
         {
           "name": "siros-zkp-catalogues",
-          "features": []
+          "features": [
+            "credential"
+          ]
         }
       ]
     },

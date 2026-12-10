@@ -1549,6 +1549,7 @@ dependencies = [
  "siros-mdoc",
  "siros-openid4vp",
  "siros-testkit",
+ "siros-zkp-catalogues",
  "thiserror 2.0.21",
  "tokio",
  "wmp-core",

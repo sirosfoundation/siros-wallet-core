@@ -4406,7 +4406,9 @@ siros-trust nor zeroize. The row "the zkp_req plug-in" is the wallet's link of t
 compiles `plugin` with `credential` and `request`, and none of siros-testkit and siros-x509.
 
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
-The server and headless hosts take the pins and `Sources` from it, without `credential`.
+The server and headless hosts take the pins and `Sources` from it. engine-core's issuance links
+`credential` for nym_auth's seed locations, whose `aes-128` commitments it recognises (Credential
+Auxiliary Data §4.1.2). The row compiles no `plugin`.
 The row "the mobile SDK's circuit sources and zkp_req plug-in" is engine-adapter-sdk's link. Its
 `circuit_artifact` takes the pins and `Sources`. engine-oid4vp, whose core path the SDK runs,
 registers the plug-in for a host that proves (section 10.4). So the SDK compiles `plugin` with

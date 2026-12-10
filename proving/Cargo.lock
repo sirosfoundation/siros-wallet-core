@@ -871,6 +871,7 @@ dependencies = [
  "siros-federation",
  "siros-mdoc",
  "siros-openid4vp",
+ "siros-zkp-catalogues",
  "thiserror 2.0.21",
  "wmp-core",
  "x509-cert 0.3.0",

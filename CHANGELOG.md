@@ -187,6 +187,10 @@ All notable changes to this workspace. The format follows
     `sha-256` and `aes-128`, `value_digest`, `claim_value`, and the entries in each object of
     `credentials`. engine-ports adds `Host::request_auxiliary_data` for the `to_issuer` values.
     nym_auth's seed reaches the host's `seed` store (G4).
+  - The engine recognises an `aes-128` commitment at nym_auth's seed locations alone: `bsc` and
+    `psc` of `eu.nym_auth.v1` by `path` in a credential of any `docType`, and digests 0 and 1 by
+    `value_digest` in nym_auth's `docType` (Credential Auxiliary Data §4.1.2; nym_auth 0.7,
+    "Issuance of the seeds"). An item-layout PID issues with its seed.
   - The engine creates no `to_issuer` value. The host's `auxiliaryData` ask names every
     announced `to_issuer` entry, whatever its type, and the issuer receives only the entries the
     host answers. An optional entry the host leaves unanswered is omitted, and a `required` one

@@ -29,6 +29,9 @@ siros-openid4vp = { workspace = true, features = ["resolve"] }
 # The RFC 7638 JWK thumbprint of the proof header's `kid` (#350, #351): siros-mdoc's `Thumbprint`,
 # the one implementation the wallet core and its engines call.
 siros-mdoc = { workspace = true }
+# nym_auth's seed locations, whose `aes-128` commitments the wallet recognises (Credential
+# Auxiliary Data §4.1.2): siros-zkp-catalogues' `SeedLocation`.
+siros-zkp-catalogues = { workspace = true, features = ["credential"] }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 async-trait = "0.1"

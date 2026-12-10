@@ -29,6 +29,8 @@
 
 use serde_json::Value;
 
+use siros_zkp_catalogues::attestation::SeedLocation;
+
 use crate::claims_path::{ClaimsPath, ClaimsPathError};
 use crate::oid4vci::types::CredentialFormat;
 
@@ -47,12 +49,6 @@ const AUX_TYPE_COMMITMENT: &str = "commitment";
 /// The current text's claim-value type (§4.2): the wallet's entries carry a
 /// `value` for a claim.
 const AUX_TYPE_CLAIM_VALUE: &str = "claim_value";
-
-/// The credential types whose `aes-128` commitments the wallet opens: it
-/// knows their constant blocks (§4.1.2). nym_auth's `mso_mdoc` form, whose
-/// `bsc` and `psc` are `aes-128` commitments (nym_auth rulebook, "Issuance of
-/// the seeds"); siros-zkp-catalogues' `seed_opens` checks the opening.
-const AES_128_TYPES: &[&str] = &["eu.europa.ec.eudi.nym_auth.1"];
 
 /// The hash functions a `hash_commitment` entry may declare (§4.1).
 const SUPPORTED_ALGS: &[&str] = &["sha-256"];
@@ -203,8 +199,8 @@ pub fn secret_delivery_of(configuration: &Value) -> Result<SecretDelivery, Secre
         ));
     }
     // The format decides how an entry's claims path pointer reads
-    // (OpenID4VCI 1.0 Appendix C), and the type which aes-128 commitments
-    // the wallet opens (§4.1.2).
+    // (OpenID4VCI 1.0 Appendix C), and the type which locations hold
+    // aes-128 commitments the wallet opens (§4.1.2).
     let shape = Shape {
         format: configuration
             .get("format")
@@ -691,7 +687,8 @@ fn hash_commitment(
 /// The current text's `commitment` entry (§4.1): a string `alg`, and
 /// exactly one of `path` and `value_digest`. The wallet recognises it when
 /// it reads the location in the credential's format, and the `alg`:
-/// `sha-256`, or `aes-128` for a type whose constant blocks it knows.
+/// `sha-256`, or `aes-128` at a location whose constant blocks it knows
+/// ([`seed_location`]).
 fn commitment(
     object: &serde_json::Map<String, Value>,
     list: &'static str,
@@ -743,17 +740,35 @@ fn commitment(
     } else {
         match alg {
             "sha-256" => Ok(CommitmentAlg::Sha256),
-            "aes-128"
-                if shape
-                    .credential_type
-                    .is_some_and(|known| AES_128_TYPES.contains(&known)) =>
-            {
-                Ok(CommitmentAlg::Aes128)
-            }
+            "aes-128" if seed_location(&location, shape).is_some() => Ok(CommitmentAlg::Aes128),
             _ => Err(Unrecognised::Alg),
         }
     };
     Ok(EntryKind::Commitment { location, alg })
+}
+
+/// The nym_auth seed location an `aes-128` entry names, in a credential of the configuration's
+/// `doctype`. §4.1.2: "A Wallet recognizes `aes-128` in an entry only when it knows these
+/// constant blocks." The location's specification fixes them (§4.1), and nym_auth fixes them
+/// for `eu.nym_auth.v1` "in every Credential that carries them, whatever its type" (nym_auth
+/// 0.7, "Issuance of the seeds"): the item layout's `bsc` and `psc` in any `docType`, and the
+/// decoy-digest layout's digests in nym_auth's own.
+fn seed_location(location: &Location, shape: &Shape<'_>) -> Option<SeedLocation> {
+    let doc_type = shape.credential_type?;
+    match location {
+        Location::Path(ClaimsPath::Mdoc {
+            namespace,
+            data_element,
+            within,
+        }) if within.is_empty() => {
+            SeedLocation::of_element(doc_type, "aes-128", namespace, data_element)
+        }
+        Location::ValueDigest {
+            namespace,
+            digest_id,
+        } => SeedLocation::of_value_digest(doc_type, "aes-128", namespace, *digest_id),
+        Location::Path(_) => None,
+    }
 }
 
 /// A commitment entry's string `alg`, the entry carrying no `opening` or
