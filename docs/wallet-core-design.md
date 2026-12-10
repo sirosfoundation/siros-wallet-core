@@ -7654,8 +7654,8 @@ not grow.
   (RFC 7516 §5.2), `zip` `DEF` included.
 - The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id.
 
-**engine-ports.** The legacy flow's ports stay. The core path adds four asks, each `Unsupported`
-by default:
+**engine-ports.** The legacy flow's ports stay. The core path adds six asks, each `Unsupported`
+by default, and the host's statement `proves`, `false` by default:
 
 | Ask | The host answers |
 | :-- | :-- |
@@ -7663,6 +7663,12 @@ by default:
 | `request_core_consent(CoreConsentParams)` | the option ids the End-User chose on siros-consent-ui's screens |
 | `request_authentication(AuthenticationParams)` | the factors of an authentication at `Prepared::need`'s strength, and its time |
 | `request_act(ActParams)` | the End-User's act on a held error: `return` or `dismiss` |
+| `request_seed(SeedParams)` | the `secret_seed` of a chosen credential held under `zkp_req`, base64url; a cancelled keystore prompt is `Declined` |
+| `request_proof(ProofParams)` | the prover's answer to the job on siros-zkp-catalogues' wire, base64url: the proof and its pseudonym, or a refusal code |
+
+`proves` states that the host answers `request_seed` and `request_proof`. The core path then
+registers the `zkp_req` format. A host that proves answers both asks, so `Unsupported` there breaks
+its contract and ends the flow with an error.
 
 **The adapters.**
 - engine-adapter-sdk adds the callback interface `PresentationHost` and the constructor

@@ -315,3 +315,45 @@ pub struct ActResult {
     /// The act.
     pub act: Act,
 }
+
+/// The ask for the `secret_seed` of a credential the wallet holds under the `zkp_req` format,
+/// which its issuer delivered (nym_auth 0.7, "Issuance of the seeds"). The engine asks it after
+/// the End-User's consent, once per flow and credential. The wallet opens the commitment again
+/// for each use (privatedata, Section 5A.2).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeedParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The wallet's id of the credential, as `request_wallet` gave it.
+    pub credential_id: String,
+}
+
+/// The seed: its 16 bytes, base64url without padding (RFC 4648 §5). A cancelled keystore
+/// prompt is `HostError::Declined`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeedResult {
+    /// The 16-byte `secret_seed`.
+    pub secret_seed: String,
+}
+
+/// The ask for a `zkp_req` proof: the prover's job, which the presentation core wrote once the
+/// credential's key signed (design decision D2). The job is siros-zkp-catalogues' wire form, a
+/// CBOR map, base64url without padding. It holds the credential's `secret_seed`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProofParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The wallet's id of the credential the proof reads.
+    pub credential_id: String,
+    /// The job on the wire.
+    pub job: String,
+}
+
+/// The prover's answer on siros-zkp-catalogues' wire, base64url without padding: the proof and
+/// its pseudonym, or the prover's refusal code. A cancelled proof is the refusal
+/// `prover_cancelled`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProofResult {
+    /// The answer on the wire.
+    pub answer: String,
+}

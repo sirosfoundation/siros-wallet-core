@@ -37,8 +37,8 @@ pub use presentation::{
     Act, ActParams, ActResult, AttackDetectionReport, AuthenticationFactor, AuthenticationParams,
     AuthenticationResult, AuthenticationStrength, CoreConsentParams, CoreConsentResult,
     HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder, KnowledgeMethod, PasoState,
-    Recipient, RegisteredCredential, RegisteredDocument, SignalMeasurement, SignalReading,
-    WalletParams, WalletResult, Wording,
+    ProofParams, ProofResult, Recipient, RegisteredCredential, RegisteredDocument, SeedParams,
+    SeedResult, SignalMeasurement, SignalReading, WalletParams, WalletResult, Wording,
 };
 
 // ─── HttpRequest / HttpResponse ──────────────────────────────────────────
@@ -1006,6 +1006,28 @@ pub trait Host: Send + Sync {
     /// dismiss (OpenID4VP 1.0 §15.4.1, §15.9.2). The default answers
     /// [`HostError::Unsupported`].
     async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Whether the host answers [`Host::request_seed`] and [`Host::request_proof`]: it proves
+    /// the presentations of the `zkp_req` format on the presentation core's path (design §10.4).
+    /// The default answers `false`. The core path then registers no `zkp_req` format, and a
+    /// request that holds a `zkp_req` query runs `main`'s path, whose `request_vp` the host
+    /// answers.
+    fn proves(&self) -> bool {
+        false
+    }
+
+    /// Asks the host for the `secret_seed` of a credential it holds under the `zkp_req`
+    /// format. A cancelled keystore prompt is [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_seed(&self, _params: SeedParams) -> Result<SeedResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host's prover for a `zkp_req` proof of the job on the wire. The host answers
+    /// at once or later. The default answers [`HostError::Unsupported`].
+    async fn request_proof(&self, _params: ProofParams) -> Result<ProofResult, HostError> {
         Err(HostError::Unsupported)
     }
 
