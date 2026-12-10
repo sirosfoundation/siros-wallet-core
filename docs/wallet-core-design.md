@@ -7700,6 +7700,11 @@ its contract and ends the flow with an error.
   the `to_issuer` Credential Auxiliary Data entries. The completion relays each credential's
   `auxiliary_data`, and the page checks each opening before it stores the seed (the proving
   module's `seedCommits`). The page's `seed` callback then answers that stored seed.
+- engine-adapter-wasm's `sign` callback signs a client assertion (RFC 7523) when the ask's key id
+  is the flow start's `client_key_kid`, or `client-auth` without one. The page picks that signer
+  per tenant: its backend's signing endpoint, or its WSCD (the web plan's decision D2). The ask
+  names the running flow, and its input's payload names the `client_id` and the authorization
+  server. The PAR, the token and the refresh requests ask the same way.
 - engine-adapter-wasm's optional `credentialSelection` callback answers
   `request_credential_selection`: the End-User's subset of the offered configurations under the
   `user_selects` policy. A page without it fails such an offer closed.
