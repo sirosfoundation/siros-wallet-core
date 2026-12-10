@@ -36,6 +36,27 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
+  - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
+    engine: `metadataType`, `requireAuthorizationResponseIssuer`,
+    `opportunisticRequestEncryption`, `consentCheck`, `registrationPolicy` and
+    `issuanceSelection`. engine-core's `Ports` carries the three it lacked, and a `require-*`
+    metadata policy refuses the other form (G8).
+  - Its optional `credentialSelection` callback answers the End-User's choice among the offered
+    configurations (G7), and `pdp.resolve` resolves a DID-identified Verifier (G2).
+  - It keeps each WMP session's record in the page's `kv`. After a page reload,
+    `wmp.session.resume` restores the session, and its authorization-code flow resumes. The
+    code exchange deletes the flow's stash (G12).
+  - An `attestation` key proof sends the host's Key Attestation, when the flow start's
+    `proof_types` prefers it (OpenID4VCI 1.0 Appendix F.3). engine-ports adds
+    `Host::request_key_attestation`, and engine-adapter-wasm the `keyAttestation` callback (G3).
+  - Credential Auxiliary Data follows the nym_auth rulebook's current text: `commitment` with
+    `sha-256` and `aes-128`, `value_digest`, `claim_value`, and the entries in each object of
+    `credentials`. engine-ports adds `Host::request_auxiliary_data` for the `to_issuer` values.
+    nym_auth's seed reaches the host's `seed` store (G4).
+  - The Go engine's `org.siros.secret_seed` and `org.siros.holder_commitments` with `psc` carry
+    over, with the `PSC_CONFLICT` relay. engine-ports adds `Host::request_holder_commitment`
+    (G4).
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
@@ -1033,6 +1054,10 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- engine-core reads the issuer's `auxiliary_data_conflict` on the 400 error response (Credential
+  Auxiliary Data §6.5). It read it on a 200 before.
+- A plain Credential Response or Deferred Credential Response that carries auxiliary data or a
+  secret seed is refused. The deferred response missed the check before.
 - The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
   It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
   wasm's check.
