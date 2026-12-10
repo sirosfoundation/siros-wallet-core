@@ -110,6 +110,11 @@ All notable changes to this workspace. The format follows
     `sha-256` and `aes-128`, `value_digest`, `claim_value`, and the entries in each object of
     `credentials`. engine-ports adds `Host::request_auxiliary_data` for the `to_issuer` values.
     nym_auth's seed reaches the host's `seed` store (G4).
+  - The engine creates no `to_issuer` value. The host's `auxiliaryData` ask names every
+    announced `to_issuer` entry, whatever its type, and the issuer receives only the entries the
+    host answers. An optional entry the host leaves unanswered is omitted, and a `required` one
+    fails the request (Credential Auxiliary Data §3: "A Wallet MUST ignore entries of an
+    unrecognized `type`").
   - The Go engine's `org.siros.secret_seed` and `org.siros.holder_commitments` with `psc` carry
     over, with the `PSC_CONFLICT` relay. engine-ports adds `Host::request_holder_commitment`
     (G4).
@@ -1084,9 +1089,8 @@ All notable changes to this workspace. The format follows
     exchange (RFC 9207). `require_authorization_response_issuer` makes it
     required. The browser page forwards the callback's `iss` and refuses two.
   - An auxiliary-data claims path reads by OpenID4VCI 1.0 Appendix C for the
-    credential's format. An unrecognised `to_wallet` or required `to_issuer`
-    entry refuses the credential. An unrecognised optional `to_issuer` entry
-    is left out.
+    credential's format. An unrecognised `to_wallet` entry refuses the
+    credential.
   - The flow issues every configuration of the selected set, under one token.
   - `credential_response_encryption` reads at the issuer level (§12.2.4). A
     configuration's member overrides it. An auxiliary-data delivery forces

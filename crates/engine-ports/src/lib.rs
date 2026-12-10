@@ -334,8 +334,9 @@ pub struct HolderCommitmentResult {
 
 /// The auxiliary-data ask: the values of the `to_issuer` Credential Auxiliary Data entries the
 /// wallet sends (Credential Auxiliary Data §6): a `commitment` entry's commitment, a
-/// `claim_value` entry's value. The host computes each from what it holds; a secret behind a
-/// commitment never leaves it.
+/// `claim_value` entry's value, or another type's members. The host computes each from what it
+/// holds; a secret behind a commitment never leaves it. The engine creates no value, and sends
+/// the issuer only the entries the host answers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuxiliaryDataParams {
     /// The flow the ask belongs to.
@@ -346,7 +347,8 @@ pub struct AuxiliaryDataParams {
     pub credential_issuer: String,
     /// The configuration's `vct`, else its `doctype`.
     pub credential_type: String,
-    /// The advertised `to_issuer` entries the wallet recognises, verbatim.
+    /// Every advertised `to_issuer` entry, verbatim, whatever its type. The host answers those it
+    /// recognises (Credential Auxiliary Data §3).
     pub entries: Vec<serde_json::Value>,
 }
 
@@ -364,7 +366,8 @@ pub struct AuxiliaryDataValue {
     /// The asked entry, verbatim.
     pub entry: serde_json::Value,
     /// Its value: a `commitment` entry's base64url commitment, or a `claim_value` entry's
-    /// value.
+    /// value. For an entry of another type, an object of the members its type defines for the
+    /// Wallet's entry: the engine adds them to the entry, which must lack each of them.
     pub value: serde_json::Value,
 }
 

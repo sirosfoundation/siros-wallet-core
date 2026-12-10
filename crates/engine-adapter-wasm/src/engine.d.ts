@@ -609,7 +609,7 @@ export interface AuxiliaryDataParams {
   credential_configuration_id: string;
   credential_issuer: string;
   credential_type: string;
-  /** The advertised `to_issuer` entries, as the issuer wrote them. */
+  /** Every advertised `to_issuer` entry, as the issuer wrote it. The page answers those it knows. */
   entries: JsonValue[];
 }
 
@@ -620,6 +620,10 @@ export interface AuxiliaryDataResult {
 export interface AuxiliaryDataValue {
   /** The asked entry, as the ask holds it. */
   entry: JsonValue;
+  /**
+   * A `commitment` entry's base64url commitment, a `claim_value` entry's value, or, for another
+   * type, an object of the members its type adds to the entry.
+   */
   value: JsonValue;
 }
 

@@ -60,7 +60,7 @@ fn a_to_wallet_hash_commitment_requires_encryption() {
     .expect("the advertisement parses");
     assert!(delivery.require_encryption);
     assert_eq!(delivery.to_wallet.len(), 1);
-    assert!(!delivery.to_issuer_recognised);
+    assert!(delivery.issuer_values.is_empty());
     assert!(delivery.unusable.is_none());
 }
 
@@ -98,18 +98,23 @@ fn an_unsupported_to_wallet_encoding_makes_the_configuration_unusable() {
 
 #[test]
 fn a_required_to_issuer_entry_the_wallet_can_send_is_carried() {
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{
-            "type": "hash_commitment",
-            "alg": "sha-256",
-            "path": ["family_name"],
-            "required": true,
-        }],
-    }));
+    let entry = serde_json::json!({
+        "type": "hash_commitment",
+        "alg": "sha-256",
+        "path": ["family_name"],
+        "required": true,
+    });
+    let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
     let delivery = secret_delivery_of(&config).expect("parses");
-    // The entry is sendable, so it rides the proof ask.
-    assert_eq!(delivery.to_issuer.len(), 1);
-    assert!(delivery.to_issuer_recognised);
+    // v0.1 §7.1: "commitment: REQUIRED from the Wallet": the host's sha-256 commitment.
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry,
+            kind: ValueKind::Commitment(CommitmentAlg::Sha256),
+            required: true,
+        }]
+    );
     assert!(delivery.required_to_issuer);
     // The config declares a jwt proof, so the verdict passes.
     assert!(usable(&delivery, &config).is_ok());
@@ -137,41 +142,27 @@ fn a_required_to_issuer_entry_without_a_carrier_proof_type_refuses() {
     );
 }
 
+/// §3: "A Wallet MUST ignore entries of an unrecognized `type`." The host is the part of the
+/// wallet that recognises a type: the engine asks it for the entry, optional or required, and
+/// refuses no credential for it. Nothing goes to the issuer without the host's answer.
 #[test]
-fn a_required_to_issuer_entry_of_an_unrecognised_type_refuses() {
-    // §3 + §5: an unrecognised type is ignored — but a required one
-    // cannot be sent, so the credential is not requested.
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{
-            "type": "future_scheme",
-            "required": true,
-        }],
-    }));
-    let delivery = secret_delivery_of(&config).expect("parses");
-    assert_eq!(
-        usable(&delivery, &config).map_err(|refusal| refusal.reason),
-        Err(UnsupportedReason::RequiredToIssuerOfOtherType),
-        "a required entry of an unrecognised type"
-    );
-    // And it is not carried.
-    assert!(delivery.to_issuer.is_empty());
-}
-
-#[test]
-fn an_unrequired_unrecognised_entry_is_ignored() {
-    // §3: the recipient ignores an entry of an unrecognised type.
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{"type": "future_scheme"}],
-    }));
-    let delivery = secret_delivery_of(&config).expect("parses");
-    assert!(delivery.unusable.is_none());
-    // Carried verbatim (the Go behaviour): the wallet places what it
-    // can and ignores the type it cannot — the engine drops nothing
-    // it did not refuse.
-    assert_eq!(delivery.to_issuer.len(), 1);
-    // But nothing of a type the engine knows is in it.
-    assert!(!delivery.to_issuer_recognised);
-    assert!(!delivery.required_to_issuer);
+fn an_entry_of_an_unrecognised_type_is_asked_of_the_host() {
+    for required in [false, true] {
+        let entry = serde_json::json!({"type": "future_scheme", "required": required});
+        let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
+        let delivery = secret_delivery_of(&config).expect("parses");
+        assert_eq!(usable(&delivery, &config), Ok(()), "required {required}");
+        assert_eq!(
+            delivery.issuer_values,
+            [IssuerValue {
+                entry,
+                kind: ValueKind::Other,
+                required,
+            }],
+            "required {required}"
+        );
+        assert_eq!(delivery.required_to_issuer, required);
+    }
 }
 
 #[test]
@@ -266,7 +257,7 @@ fn an_absent_advertisement_is_the_zero_delivery() {
     });
     let delivery = secret_delivery_of(&config).expect("absent is zero");
     assert!(!delivery.require_encryption);
-    assert!(delivery.to_issuer.is_empty());
+    assert!(delivery.issuer_values.is_empty());
     assert!(delivery.to_wallet.is_empty());
     assert!(delivery.unusable.is_none());
     assert!(usable(&delivery, &config).is_ok());
@@ -479,9 +470,9 @@ fn a_path_follows_appendix_c_for_its_format() {
 
 /// A `hash_commitment` path reads by its credential's format (OpenID4VCI
 /// 1.0 Appendix C), and Appendix A defines the formats: in any other
-/// format, the wallet does not recognise the entry. It refuses the
-/// credential for a `to_wallet` entry, and leaves an optional `to_issuer`
-/// entry out (§4.1).
+/// format, the engine does not recognise the entry. It refuses the
+/// credential for a `to_wallet` entry, and asks the host for a `to_issuer`
+/// entry as one of another type (§3, §4.1).
 #[test]
 fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
     let entry = hash_commitment("sha-256", path(r#"["p"]"#));
@@ -498,11 +489,17 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
 
     let config = config_of(
         "example_format",
-        serde_json::json!({ "to_issuer": [entry] }),
+        serde_json::json!({ "to_issuer": [entry.clone()] }),
     );
     let delivery = secret_delivery_of(&config).expect("parses");
-    assert!(delivery.to_issuer.is_empty(), "{delivery:?}");
-    assert_eq!(delivery.to_issuer_left_out, [Unrecognised::Format]);
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry,
+            kind: ValueKind::Other,
+            required: false,
+        }]
+    );
     assert_eq!(usable(&delivery, &config), Ok(()));
 }
 
@@ -565,8 +562,15 @@ fn an_aes_128_commitment_of_an_unknown_type_is_unrecognised() {
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Alg))
     );
-    // Optional in to_issuer, it is left out (§3).
-    assert!(delivery.issuer_values.is_empty());
+    // In to_issuer, the host answers it as an entry of another type (§3).
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry: rulebook_announcement()["to_issuer"][0].clone(),
+            kind: ValueKind::Other,
+            required: false,
+        }]
+    );
 }
 
 #[test]
@@ -619,6 +623,7 @@ fn the_sent_entries_carry_the_hosts_values() {
     let commitment = serde_json::json!({"type": "commitment", "alg": "aes-128",
         "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 1}, "required": true});
     let claim = serde_json::json!({"type": "claim_value", "path": ["eu.nym_auth.v1", "member_id"]});
+    let future = serde_json::json!({"type": "future_scheme", "purpose": "x"});
     let asked = [
         IssuerValue {
             entry: commitment.clone(),
@@ -628,6 +633,11 @@ fn the_sent_entries_carry_the_hosts_values() {
         IssuerValue {
             entry: claim.clone(),
             kind: ValueKind::ClaimValue,
+            required: false,
+        },
+        IssuerValue {
+            entry: future.clone(),
+            kind: ValueKind::Other,
             required: false,
         },
     ];
@@ -670,6 +680,15 @@ fn the_sent_entries_carry_the_hosts_values() {
         (
             vec![value(&commitment, serde_json::json!(format!("{psc}=")))],
             AuxValueError::Commitment,
+        ),
+        // §6.5, step 3: the issuer matches the advertised parameters, so the host adds members
+        // and changes none.
+        (
+            vec![
+                value(&commitment, serde_json::json!(psc)),
+                value(&future, serde_json::json!({"purpose": "y"})),
+            ],
+            AuxValueError::OtherMembers,
         ),
     ];
     for (values, refusal) in rows {

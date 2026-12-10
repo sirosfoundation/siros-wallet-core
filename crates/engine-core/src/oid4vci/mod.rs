@@ -1375,7 +1375,7 @@ struct DeliverParams<'a> {
 struct HolderSends {
     /// The `psc` every `jwt` proof carries.
     psc: Option<privatedata::Psc>,
-    /// The `to_issuer` entries: v0.1's, verbatim, and the current text's, with their values.
+    /// The `to_issuer` entries the host answered, each with its value.
     to_issuer: Vec<serde_json::Value>,
     /// The proofs must be `jwt` proofs.
     jwt_only: bool,
@@ -1438,7 +1438,10 @@ async fn holder_sends(
     } else {
         None
     };
-    let mut to_issuer = delivery.to_issuer.clone();
+    // Credential Auxiliary Data §3: "A Wallet MUST ignore entries of an unrecognized `type`."
+    // The host recognises an entry by answering it, so it receives every announced entry, and
+    // the issuer receives only the entries it answers.
+    let mut to_issuer = Vec::new();
     if !delivery.issuer_values.is_empty() {
         let answer = ctx
             .host()

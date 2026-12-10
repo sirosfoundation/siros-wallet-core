@@ -9,6 +9,9 @@
 //!   (go-wallet-backend `oid4vci.go:3640-3730`).
 //!
 //! The oracle is the rulebook's 0.7 vector: its `holder_openings.secret_seed` and `psc`.
+//!
+//! Credential Auxiliary Data §3 decides which `to_issuer` entries reach the issuer: "A Wallet
+//! MUST ignore entries of an unrecognized `type`." The host recognises an entry by answering it.
 
 mod common;
 
@@ -53,7 +56,10 @@ struct NymIssuer {
     vector_data: String,
     seed: [u8; 16],
     delivery: Delivery,
-    sent_entries: Mutex<Option<Value>>,
+    /// The `to_issuer` entries the issuer announces beside the rulebook's.
+    announced: Vec<Value>,
+    /// The `auxiliary_data` of each Credential Request's proof.
+    sent_entries: Mutex<Vec<Option<Value>>>,
 }
 
 fn json_reply(body: &Value) -> HttpResponse {
@@ -81,6 +87,11 @@ impl NymIssuer {
                     "to_issuer": [ { "type": "commitment", "alg": "aes-128",
                                      "value_digest": { "namespace": NAMESPACE, "digest_id": 1 } } ]
                 });
+                if let Some(to_issuer) =
+                    configuration["auxiliary_data_supported"]["to_issuer"].as_array_mut()
+                {
+                    to_issuer.extend(self.announced.iter().cloned());
+                }
             }
             Delivery::SecretSeed => {
                 configuration["credential_metadata"] =
@@ -102,7 +113,10 @@ impl NymIssuer {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(Value::Null);
-        *self.sent_entries.lock().expect("sent") = payload.get("auxiliary_data").cloned();
+        self.sent_entries
+            .lock()
+            .expect("sent")
+            .push(payload.get("auxiliary_data").cloned());
 
         let mut credential = json!({"credential": self.vector_data});
         let mut response = json!({});
@@ -176,6 +190,20 @@ impl HttpClient for NymIssuer {
 /// The wallet at issuance: it signs, and gives the `psc` commitment its private seed opens.
 struct Issuing {
     psc: String,
+    /// The entries of another type it recognises, each with the members it adds.
+    recognised: Vec<(Value, Value)>,
+    /// The entries each auxiliary-data ask names.
+    asked: Mutex<Vec<Value>>,
+}
+
+impl Issuing {
+    fn new(psc: String, recognised: Vec<(Value, Value)>) -> Self {
+        Self {
+            psc,
+            recognised,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -189,13 +217,24 @@ impl Host for Issuing {
         &self,
         params: AuxiliaryDataParams,
     ) -> Result<AuxiliaryDataResult, HostError> {
+        self.asked
+            .lock()
+            .expect("asked")
+            .extend(params.entries.iter().cloned());
         Ok(AuxiliaryDataResult {
             values: params
                 .entries
                 .into_iter()
-                .map(|entry| AuxiliaryDataValue {
-                    entry,
-                    value: json!(self.psc),
+                .filter_map(|entry| {
+                    let value = if entry["type"] == json!("commitment") {
+                        json!(self.psc)
+                    } else {
+                        self.recognised
+                            .iter()
+                            .find(|(known, _)| *known == entry)
+                            .map(|(_, members)| members.clone())?
+                    };
+                    Some(AuxiliaryDataValue { entry, value })
                 })
                 .collect(),
         })
@@ -323,11 +362,12 @@ async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
             vector_data: vector.data(),
             seed: vector.secret_seed(),
             delivery,
-            sent_entries: Mutex::new(None),
+            announced: Vec::new(),
+            sent_entries: Mutex::new(Vec::new()),
         });
         let sink = Arc::new(Sink::default());
         let ctx = issuance(
-            Arc::new(Issuing { psc: psc.clone() }),
+            Arc::new(Issuing::new(psc.clone(), Vec::new())),
             Arc::clone(&issuer),
             Arc::clone(&sink),
         );
@@ -349,9 +389,9 @@ async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
         if let Delivery::Rulebook = delivery {
             assert_eq!(
                 *issuer.sent_entries.lock().expect("sent"),
-                Some(json!([{ "type": "commitment", "alg": "aes-128",
+                [Some(json!([{ "type": "commitment", "alg": "aes-128",
                     "value_digest": { "namespace": NAMESPACE, "digest_id": 1 },
-                    "commitment": psc }])),
+                    "commitment": psc }]))],
                 "the wallet's psc rides its proof"
             );
         }
@@ -361,5 +401,90 @@ async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
             asks.contains(&format!("ask seed {NYM}")),
             "{delivery:?}: {asks:?}"
         );
+    }
+}
+
+/// Credential Auxiliary Data §3: "A Wallet MUST ignore entries of an unrecognized `type`." The
+/// engine asks the host for every announced `to_issuer` entry, and the issuer receives only the
+/// entries the host answers, each with the host's value. A `required` entry the host leaves
+/// unanswered fails the request, before it is sent.
+#[tokio::test]
+async fn an_announced_entry_reaches_the_issuer_only_with_the_hosts_answer() {
+    let vector = &vectors()[0];
+    let psc = URL_SAFE_NO_PAD.encode(unhex(
+        vector.json["commitments"]["psc"]
+            .as_str()
+            .unwrap_or_default(),
+    ));
+    let psc_entry = json!({ "type": "commitment", "alg": "aes-128",
+        "value_digest": { "namespace": NAMESPACE, "digest_id": 1 }, "commitment": psc });
+    let optional = json!({"type": "org.example.future", "purpose": "membership"});
+    let required = json!({"type": "org.example.future", "purpose": "membership", "required": true});
+    let members = json!({"token": "T-1"});
+    let refusal = format!(
+        "auxiliary_data_unsupported: {}",
+        engine_core::oid4vci::auxiliary::AuxValueError::RequiredMissing
+    );
+    // (the announced entry, whether the host answers it, the entries the issuer receives, or
+    // the refusal of the request).
+    let rows: [(&Value, bool, Result<Value, &str>); 3] = [
+        (
+            &optional,
+            true,
+            Ok(
+                json!([psc_entry, {"type": "org.example.future", "purpose": "membership",
+                "token": "T-1"}]),
+            ),
+        ),
+        (&optional, false, Ok(json!([psc_entry]))),
+        (&required, false, Err(refusal.as_str())),
+    ];
+    for (announced, answers, expected) in rows {
+        let issuer = Arc::new(NymIssuer {
+            vector_data: vector.data(),
+            seed: vector.secret_seed(),
+            delivery: Delivery::Rulebook,
+            announced: vec![announced.clone()],
+            sent_entries: Mutex::new(Vec::new()),
+        });
+        let recognised = if answers {
+            vec![(announced.clone(), members.clone())]
+        } else {
+            Vec::new()
+        };
+        let host = Arc::new(Issuing::new(psc.clone(), recognised));
+        let sink = Arc::new(Sink::default());
+        let ctx = issuance(
+            Arc::clone(&host) as Arc<dyn Host>,
+            Arc::clone(&issuer),
+            Arc::clone(&sink),
+        );
+        let start = common::start(json!({
+            "credential_issuer": ISSUER,
+            "credential_configuration_ids": ["nym"],
+            "grants": {"urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                "pre-authorized_code": "pre-nym"
+            }}
+        }));
+        let outcome = Oid4vciFlow.start_flow(&ctx, &start).await;
+        let row = format!("{announced} answered {answers}");
+        assert!(
+            host.asked.lock().expect("asked").contains(announced),
+            "{row}: the host is asked for the entry"
+        );
+        let sent = issuer.sent_entries.lock().expect("sent").clone();
+        match (expected, outcome) {
+            (Ok(entries), Ok(_)) => assert_eq!(sent, [Some(entries)], "{row}"),
+            (Err(reason), Err(wmp_core::handler::HandlerError::Rpc(error))) => {
+                let data: Value = error
+                    .data
+                    .as_ref()
+                    .and_then(|data| serde_json::from_str(data.get()).ok())
+                    .unwrap_or(Value::Null);
+                assert_eq!(data["reason"], json!(reason), "{row}");
+                assert!(sent.is_empty(), "{row}: no request reaches the issuer");
+            }
+            (expected, outcome) => panic!("{row}: expected {expected:?}, got {outcome:?}"),
+        }
     }
 }

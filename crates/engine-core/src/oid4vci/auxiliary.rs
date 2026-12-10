@@ -20,6 +20,12 @@
 //! of `credentials` (§7), and the wallet sends a `to_issuer` entry with its
 //! value (§6). The host gives each value, and checks each opening it receives
 //! (§7.1) before it stores the credential.
+//!
+//! The engine creates no `to_issuer` value. It asks the host for every
+//! announced `to_issuer` entry, whatever its type, and sends the issuer only
+//! the entries the host answers. §3 states: "A Wallet MUST ignore entries of an
+//! unrecognized `type`." The host is the part of the wallet that recognises a
+//! type: an entry it leaves unanswered is not sent.
 
 use serde_json::Value;
 
@@ -64,17 +70,6 @@ pub struct SecretDelivery {
     /// `hash_commitment`), so the credential response MUST be encrypted
     /// (§7.1).
     pub require_encryption: bool,
-    /// The advertised `to_issuer` entries the wallet sends, verbatim, for
-    /// the host to place in its key proofs: each `hash_commitment` entry
-    /// it recognises, and each optional entry of another type.
-    pub to_issuer: Vec<Value>,
-    /// Why the wallet does not recognise each optional `to_issuer`
-    /// `hash_commitment` entry it leaves out of `to_issuer`: it MUST NOT
-    /// send them (§4.1).
-    pub to_issuer_left_out: Vec<Unrecognised>,
-    /// At least one `to_issuer` entry is of a type the engine knows, so
-    /// the wallet needs the credential type to derive a commitment from.
-    pub to_issuer_recognised: bool,
     /// The advertised `to_wallet` entries, verbatim, so the client can
     /// check what it receives and refuse a response that lacks one
     /// (§7.2).
@@ -85,8 +80,9 @@ pub struct SecretDelivery {
     /// A `to_issuer` entry is `required`, so a key proof that can carry
     /// auxiliary data is needed.
     pub required_to_issuer: bool,
-    /// The current text's `to_issuer` entries the wallet recognises: it sends
-    /// each with the value the host gives (§6).
+    /// Every advertised `to_issuer` entry, in the advertisement's order: the
+    /// host's `auxiliaryData` ask names each, and the wallet sends each with
+    /// the value the host gives (§6).
     pub issuer_values: Vec<IssuerValue>,
     /// The current text's `to_wallet` `commitment` entries the wallet
     /// recognises, verbatim: each response object of `credentials` must
@@ -109,11 +105,17 @@ pub struct IssuerValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueKind {
     /// A `commitment` entry's `commitment` (§4.1), base64url: 32 bytes for
-    /// `sha-256`, whole 16-byte blocks for `aes-128`.
+    /// `sha-256`, whole 16-byte blocks for `aes-128`. v0.1's `hash_commitment`
+    /// entry carries a `sha-256` one under the same name.
     Commitment(CommitmentAlg),
     /// A `claim_value` entry's `value` (§4.2). It MUST NOT travel in a Key
     /// Attestation.
     ClaimValue,
+    /// An entry the engine does not read: of another type (§3), or a
+    /// commitment whose `alg`, encoding or format it does not recognise
+    /// (§4.1). The host's value is an object of the members the type defines
+    /// for the Wallet's entry, which the engine adds to the entry.
+    Other,
 }
 
 /// A commitment function the wallet recognises (§4.1.1, §4.1.2).
@@ -253,68 +255,28 @@ pub fn secret_delivery_of(configuration: &Value) -> Result<SecretDelivery, Secre
 
     if let Some(to_issuer) = to_issuer {
         for entry in parse_aux_entries(to_issuer, "to_issuer", &shape)? {
-            let refusal = match (&entry.kind, entry.required) {
-                // The wallet sends it, and needs the credential type to
-                // derive its commitment.
-                (EntryKind::HashCommitment { recognition, .. }, required) => {
-                    match (recognition.reason(), required) {
-                        (None, required) => {
-                            delivery.to_issuer_recognised = true;
-                            delivery.required_to_issuer = delivery.required_to_issuer || required;
-                            delivery.to_issuer.push(entry.value.clone());
-                            None
-                        }
-                        // §4.1: MUST NOT be sent; required, the credential MUST NOT
-                        // be requested either.
-                        (Some(why), true) => Some(UnsupportedReason::RequiredToIssuer(why)),
-                        (Some(why), false) => {
-                            delivery.to_issuer_left_out.push(why);
-                            None
-                        }
-                    }
+            // §6: the wallet sends the entry with the value the host gives. The engine reads the
+            // value of a type it knows, and passes on the host's members for any other.
+            let kind = match &entry.kind {
+                EntryKind::HashCommitment {
+                    recognition: Recognition::Recognised,
+                    ..
+                } => ValueKind::Commitment(CommitmentAlg::Sha256),
+                EntryKind::Commitment { alg: Ok(alg), .. } => ValueKind::Commitment(*alg),
+                EntryKind::ClaimValue => ValueKind::ClaimValue,
+                EntryKind::HashCommitment {
+                    recognition: Recognition::Unrecognised(_),
+                    ..
                 }
-                // §6: the wallet sends the entry with the commitment the host
-                // computes, or with the claim's value.
-                (EntryKind::Commitment { alg: Ok(alg), .. }, required) => {
-                    delivery.to_issuer_recognised = true;
-                    delivery.required_to_issuer = delivery.required_to_issuer || required;
-                    delivery.issuer_values.push(IssuerValue {
-                        entry: entry.value.clone(),
-                        kind: ValueKind::Commitment(*alg),
-                        required,
-                    });
-                    None
-                }
-                (EntryKind::Commitment { alg: Err(why), .. }, true) => {
-                    Some(UnsupportedReason::RequiredToIssuer(*why))
-                }
-                (EntryKind::Commitment { alg: Err(why), .. }, false) => {
-                    delivery.to_issuer_left_out.push(*why);
-                    None
-                }
-                (EntryKind::ClaimValue, required) => {
-                    delivery.to_issuer_recognised = true;
-                    delivery.required_to_issuer = delivery.required_to_issuer || required;
-                    delivery.issuer_values.push(IssuerValue {
-                        entry: entry.value.clone(),
-                        kind: ValueKind::ClaimValue,
-                        required,
-                    });
-                    None
-                }
-                // §5: the wallet MUST recognise a required entry's type
-                // before it requests the credential.
-                (EntryKind::OtherType, true) => {
-                    Some(UnsupportedReason::RequiredToIssuerOfOtherType)
-                }
-                // §3: the wallet ignores it; it rides verbatim, for the
-                // host.
-                (EntryKind::OtherType, false) => {
-                    delivery.to_issuer.push(entry.value.clone());
-                    None
-                }
+                | EntryKind::Commitment { alg: Err(_), .. }
+                | EntryKind::OtherType => ValueKind::Other,
             };
-            delivery.unusable = delivery.unusable.or(refusal);
+            delivery.required_to_issuer = delivery.required_to_issuer || entry.required;
+            delivery.issuer_values.push(IssuerValue {
+                entry: entry.value.clone(),
+                kind,
+                required: entry.required,
+            });
         }
     }
 
@@ -323,10 +285,12 @@ pub fn secret_delivery_of(configuration: &Value) -> Result<SecretDelivery, Secre
 
 /// Whether the wallet may request the credential (the `usable` verdict,
 /// §§4.1, 5): every `to_wallet` `hash_commitment` entry and every
-/// `required` `to_issuer` entry is one it recognises, and a `required`
+/// `required` `to_wallet` entry is one it recognises, and a `required`
 /// `to_issuer` entry has a key proof type to ride (the configuration
 /// must declare a `jwt` or `attestation` proof — the two the engine can
-/// inspect for auxiliary data).
+/// inspect for auxiliary data). The host recognises a `to_issuer` entry by
+/// answering it; a `required` one it leaves unanswered fails the request
+/// ([`AuxValueError::RequiredMissing`]).
 pub fn usable(delivery: &SecretDelivery, configuration: &Value) -> Result<(), AuxUnsupported> {
     if let Some(reason) = delivery.unusable {
         return Err(AuxUnsupported { reason });
@@ -357,14 +321,6 @@ pub enum UnsupportedReason {
     /// recognise, so it cannot check the entry it receives (§4.1).
     #[error("a to_wallet entry has {0}")]
     ToWallet(Unrecognised),
-    /// A required `to_issuer` `hash_commitment` entry the wallet does not
-    /// recognise (§§4.1, 5).
-    #[error("a required to_issuer entry has {0}")]
-    RequiredToIssuer(Unrecognised),
-    /// A required `to_issuer` entry of a type the wallet does not
-    /// recognise (§5).
-    #[error("a required to_issuer entry is of a type this wallet does not recognise")]
-    RequiredToIssuerOfOtherType,
     /// A required `to_wallet` entry of a type the wallet does not
     /// recognise (§5).
     #[error("a required to_wallet entry is of a type this wallet does not recognise")]
@@ -429,17 +385,26 @@ pub enum AuxValueError {
     /// (§4.1).
     #[error("a to_issuer commitment is no base64url commitment of its alg's length")]
     Commitment,
+    /// The value of an entry the engine does not read is no object of members
+    /// the entry lacks. The issuer matches an entry on each advertised
+    /// parameter but `required` (§6.5, step 3), so the host adds members and
+    /// changes none.
+    #[error("a to_issuer value of another type is no object of members the entry lacks")]
+    OtherMembers,
 }
 
 /// The `to_issuer` entries the wallet sends (§6): each advertised entry the
-/// host gave a value, without its `required`, with its `commitment` or its
-/// `value` (§4.1, §4.2), in the advertisement's order. The issuer accepts an
-/// entry that matches an advertised one in every other parameter (§6.5).
+/// host gave a value, without its `required`, in the advertisement's order.
+/// It carries its `commitment` or its `value` (§4.1, §4.2), or, for an entry
+/// the engine does not read, the host's members. The issuer accepts an entry
+/// that matches an advertised one in every other parameter (§6.5). An
+/// optional entry without a value is not sent.
 ///
 /// # Errors
 ///
 /// [`AuxValueError`] for a value of no asked entry, two values of one, a
-/// required entry without one, or a malformed commitment.
+/// required entry without one, a malformed commitment, or members that are no
+/// new object members.
 pub fn sent_entries(
     asked: &[IssuerValue],
     values: &[engine_ports::AuxiliaryDataValue],
@@ -464,14 +429,29 @@ pub fn sent_entries(
             }
             continue;
         };
-        let (member, value) = match asked.kind {
-            ValueKind::Commitment(alg) => ("commitment", commitment_value(alg, &value.value)?),
-            ValueKind::ClaimValue => ("value", value.value.clone()),
-        };
         let mut entry = asked.entry.clone();
         if let Some(object) = entry.as_object_mut() {
             object.remove("required");
-            object.insert(member.to_owned(), value);
+            match asked.kind {
+                ValueKind::Commitment(alg) => {
+                    object.insert(
+                        "commitment".to_owned(),
+                        commitment_value(alg, &value.value)?,
+                    );
+                }
+                ValueKind::ClaimValue => {
+                    object.insert("value".to_owned(), value.value.clone());
+                }
+                ValueKind::Other => {
+                    let members = value.value.as_object().ok_or(AuxValueError::OtherMembers)?;
+                    for (name, member) in members {
+                        if name == "required" || object.contains_key(name) {
+                            return Err(AuxValueError::OtherMembers);
+                        }
+                        object.insert(name.clone(), member.clone());
+                    }
+                }
+            }
         }
         sent.push(entry);
     }
