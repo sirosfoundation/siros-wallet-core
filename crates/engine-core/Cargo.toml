@@ -33,6 +33,9 @@ base64 = "0.23"
 # cross-check computes the verifier's expected digests by the verifier's
 # own implementation, not the wallet's kryptering path.
 sha2 = "0.11"
+# The signed metadata's issuer: test certificates and ES256 signatures by
+# p256, independent of the jose-rs path that verifies them.
+siros-testkit = { workspace = true }
 
 [lints]
 workspace = true

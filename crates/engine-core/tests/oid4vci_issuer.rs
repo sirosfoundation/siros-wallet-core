@@ -8,6 +8,9 @@ use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};
 /// issuance.
 const ISSUER_METADATA_LIMIT: usize = 10 * 1024 * 1024;
 
+/// The Clock port's time.
+const NOW: i64 = 1_800_000_000;
+
 struct FakeHttp {
     body: Vec<u8>,
     status: u16,
@@ -57,11 +60,12 @@ async fn resolves_the_literal_form_with_a_trailing_slash() {
         "https://issuer.example/path/",
         MetadataType::PreferSigned,
         false,
+        NOW,
     )
     .await
     .expect("resolve");
     assert_eq!(metadata.credential_issuer, "https://issuer.example/path/");
-    assert!(!metadata.is_signed);
+    assert!(metadata.signer.is_none());
 }
 
 #[tokio::test]
@@ -81,6 +85,7 @@ async fn refuses_a_credential_issuer_mismatch() {
         "https://issuer.example",
         MetadataType::PreferSigned,
         false,
+        NOW,
     )
     .await
     .expect_err("mismatch refuses");
@@ -117,7 +122,7 @@ async fn urls_fetched_for(credential_issuer: &str) -> Vec<String> {
         urls: std::sync::Mutex::new(Vec::new()),
     };
     assert!(matches!(
-        resolve_issuer_metadata(&http, credential_issuer, MetadataType::Any, false).await,
+        resolve_issuer_metadata(&http, credential_issuer, MetadataType::Any, false, NOW).await,
         Err(IssuerMetadataError::Status(404))
     ));
     let urls = http.urls.lock().expect("urls").clone();
@@ -159,12 +164,17 @@ async fn resolves_the_unsigned_form() {
         status: 200,
         content_type: "application/json".to_owned(),
     };
-    let metadata =
-        resolve_issuer_metadata(&http, "https://issuer.example", MetadataType::Any, false)
-            .await
-            .expect("resolve");
+    let metadata = resolve_issuer_metadata(
+        &http,
+        "https://issuer.example",
+        MetadataType::Any,
+        false,
+        NOW,
+    )
+    .await
+    .expect("resolve");
     assert_eq!(metadata.credential_issuer, "https://issuer.example");
-    assert!(!metadata.is_signed);
+    assert!(metadata.signer.is_none());
 }
 
 #[tokio::test]
@@ -179,7 +189,8 @@ async fn refuses_a_non_200_answer() {
             &http,
             "https://issuer.example",
             MetadataType::PreferSigned,
-            false
+            false,
+            NOW,
         )
         .await,
         Err(IssuerMetadataError::Status(500))

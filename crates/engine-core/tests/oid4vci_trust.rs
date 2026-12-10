@@ -51,11 +51,9 @@ fn test_metadata() -> IssuerMetadata {
                 "jwks": { "keys": [{"kty":"EC","crv":"P-256"}] }
             }
         }),
-        signed_metadata: None,
-        is_signed: false,
+        signer: None,
         raw: Vec::new(),
         batch_credential_issuance: None,
-        envelope_key_material: None,
     }
 }
 
@@ -139,16 +137,6 @@ async fn key_material_of(metadata: &IssuerMetadata) -> Vec<u8> {
         .expect("trusted");
     let material = pdp.key_material.lock().expect("key material").take();
     material.expect("the evaluation calls the PDP")
-}
-
-#[tokio::test]
-async fn the_signed_metadata_is_the_key_material() {
-    let metadata = IssuerMetadata {
-        signed_metadata: Some("eyJhbGciOiJFUzI1NiJ9.payload.sig".to_owned()),
-        ..test_metadata()
-    };
-    let material = key_material_of(&metadata).await;
-    assert!(!material.is_empty());
 }
 
 #[tokio::test]

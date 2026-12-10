@@ -330,6 +330,7 @@ async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
         "https://issuer.example",
         MetadataType::PreferSigned,
         false,
+        FakeClock.now_unix(),
     )
     .await
     .expect("the issuer metadata resolves")
