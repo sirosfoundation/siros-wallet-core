@@ -116,9 +116,24 @@ async fn a_notification_answers_empty() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_method_answers_32601() {
     let server = test_server();
+    // The caller's own session (core 3.2's no-session rule, spec #80,
+    // and the engine's own ownership gate): the start names one.
     let (status, body) = post_wmp(
         &server,
-        r#"{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{"wmp":{"version":"0.1"},"flow_type":"oid4vci","flow_id":"flow-1"}}"#,
+        r#"{"jsonrpc":"2.0","id":"req-s","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"security":{"mode":"tls"}}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let created: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+    let session = created
+        .pointer("/result/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .expect("the session id");
+    let (status, body) = post_wmp(
+        &server,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session}"}},"flow_type":"oid4vci","flow_id":"flow-1"}}}}"#
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -592,7 +607,10 @@ async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec
             "id": "req-resolve",
             "method": "wmp.resolve",
             "params": {
-                "wmp": { "version": "0.1" },
+                // Core 3.2's no-session rule (spec #80): a resolve names
+                // its session on the binding. The vctm resolver never
+                // reads it — the routing rule demands it.
+                "wmp": { "version": "0.1", "session_id": "ses-resolve" },
                 "type": "vctm",
                 "uri": uri,
             }
@@ -974,7 +992,12 @@ async fn post_flow_start(
                 "id": "req-flow",
                 "method": "wmp.flow.start",
                 "params": {
-                    "wmp": { "version": "0.1" },
+                    // Core 3.2's no-session rule (spec #80): the start
+                    // names its session. The engine's principal gate
+                    // (#319) fires before the ownership gate, so the
+                    // anonymous refusal this helper drives is unchanged
+                    // by the named id.
+                    "wmp": { "version": "0.1", "session_id": "ses-flow-gate" },
                     "flow_id": "flow-gate-1",
                     "flow_type": flow_type,
                     "params": {},

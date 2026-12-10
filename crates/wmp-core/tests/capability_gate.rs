@@ -292,19 +292,25 @@ fn a_start_on_a_live_session_without_the_capability_answers_31005() {
     );
 }
 
-/// A start that names no session at all (the peer's own) keeps the
-/// fail-closed `-31005`: nothing counts as negotiated there (core §10.3),
-/// and the client lost no session it could re-create.
+/// A start that names no session at all is refused before anything runs
+/// (core §3.2's no-session rule, spec #80, PR #100): the responder does
+/// not choose a session for it — not even when the principal owns
+/// exactly one — so the fail-closed `-31005` the capability gate kept
+/// for the peer's own sessionless starts is never reached by a request.
 #[test]
-fn a_start_that_names_no_session_fails_closed_with_31005() {
+fn a_start_that_names_no_session_refuses_before_the_capability_gate() {
     let (peer, _store, profile) = gated_peer();
     let ctx = ctx();
 
     let answer = start_flow(&peer, &ctx, "").expect_err("the start refuses");
 
     assert_eq!(
-        answer["error"]["code"], -31005,
-        "the peer-own start fails closed, unchanged"
+        answer["error"]["code"], -32602,
+        "a session-scoped request that names no session is invalid params"
+    );
+    assert_eq!(
+        answer["error"]["data"]["reason"], "session id required",
+        "the refusal names the rule"
     );
     assert_eq!(profile.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

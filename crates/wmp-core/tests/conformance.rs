@@ -338,6 +338,36 @@ impl Authorizer for StaticAuthorizer {
     }
 }
 
+/// Adds a session_id to a vector input that predates WMP Core §3.2's
+/// no-session rule (spec #80): the live interop.json still holds entries
+/// whose requests name no session, which a conforming responder now
+/// refuses with `-32602` and does not run. The rule post-dates those
+/// vectors; this names a session for them until the spec checkout
+/// catches up — and is a no-op the day it does (a vector that carries
+/// its own session id is left untouched), at which point it can be
+/// deleted. The substitution is logged so the drift stays visible in
+/// every run, not silent.
+fn name_session_for_vector(vector_id: &str, input: &Value) -> Value {
+    if input
+        .pointer("/params/wmp/session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return input.clone();
+    }
+    eprintln!(
+        "vector {vector_id} predates core 3.2's no-session rule: naming a session for it (spec #80 vs interop.json)"
+    );
+    let mut named = input.clone();
+    if let Some(wmp) = named
+        .pointer_mut("/params/wmp")
+        .and_then(Value::as_object_mut)
+    {
+        wmp.insert("session_id".to_owned(), json!("ses-interop"));
+    }
+    named
+}
+
 #[test]
 fn interop_vectors() {
     for vector in load_vectors("interop.json") {
@@ -354,7 +384,8 @@ fn interop_vectors() {
             }
         }
         let peer = builder.build();
-        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let input = name_session_for_vector(&vector.id, &vector.input);
+        let data = serde_json::to_vec(&input).expect("serialize input");
         let response = peer
             .handle_request_sync(&RequestContext::default(), &data)
             .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id));
@@ -1100,4 +1131,182 @@ fn session_create_result_has_capabilities() {
             .unwrap_or_else(|| panic!("capabilities missing: {actual}"));
         assert!(capabilities.is_object(), "capabilities must be an object");
     }
+}
+
+/// The sender/flows vectors of errors.json (WMP Core §5.1 and §6.1, spec
+/// #74 and #83), the mirror of go-wmp #86's harness:
+///
+/// - a deliver whose `wmp.sender` is not the participant identifier of
+///   the authenticated principal the session is bound to (§8.7.1) is
+///   refused `-31002` and neither stored nor forwarded;
+/// - a `wmp.flow.start` whose flow_id the session already used — live or
+///   ended — is refused `-31006`
+///   `{"reason": "flow_id_in_use", "retryable": false}` and the flow
+///   that holds the id is untouched.
+#[test]
+fn sender_and_flow_id_vectors() {
+    /// A profile that starts any flow and keeps it live, recording the
+    /// starts it was asked.
+    struct LiveFlowProfile {
+        starts: std::sync::atomic::AtomicUsize,
+    }
+    impl wmp_core::profile::Profile for LiveFlowProfile {
+        fn name(&self) -> String {
+            "live-flows".to_owned()
+        }
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn init(
+            &self,
+            _ctx: std::sync::Arc<dyn wmp_core::profile::PeerContext>,
+        ) -> Result<(), HandlerError> {
+            Ok(())
+        }
+        fn flow_types(&self) -> Vec<String> {
+            vec!["oid4vp".to_owned()]
+        }
+        fn start_flow(
+            &self,
+            _ctx: &RequestContext,
+            ps: &FlowStartParams,
+        ) -> Result<FlowStartResult, HandlerError> {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(FlowStartResult {
+                wmp: wmp_core::types::Metadata {
+                    version: wmp_core::version::VERSION.to_string(),
+                    session_id: ps.wmp.session_id.clone(),
+                    ..wmp_core::types::Metadata::default()
+                },
+                flow_id: ps.flow_id.clone(),
+                flow_type: ps.flow_type.clone(),
+            })
+        }
+    }
+
+    let mut ran = 0;
+    for vector in load_vectors("errors.json") {
+        if !vector.id.starts_with("error-deliver-sender-")
+            && !vector.id.starts_with("error-flow-start-id-")
+        {
+            continue;
+        }
+        let expected = vector
+            .expected_error
+            .as_ref()
+            .and_then(|expected| expected.get("error"))
+            .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
+        ran += 1;
+        let session_id = vector
+            .input
+            .pointer("/params/wmp/session_id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: the vector names no session", vector.id))
+            .to_owned();
+
+        // Session ses-a1b2c3d4 of the vector's notes (core §8.7.1): the
+        // principal it is bound to is alice, and bob is its other
+        // participant.
+        let (peer, store) = service_peer();
+        store
+            .create(Session {
+                id: session_id.clone(),
+                // The vector's notes: the session is BOUND to alice
+                // (core 8.7.1) — the ownership key the deliver's sender
+                // check reads the session by.
+                owner: Principal::new("x509:san:dns:alice.example.com", "").key(),
+                participants: vec![
+                    "x509:san:dns:alice.example.com".to_owned(),
+                    "x509:san:dns:bob.example.com".to_owned(),
+                ],
+                capabilities: serde_json::from_value(serde_json::json!({
+                    "messaging": {"max_size": 65536},
+                }))
+                .expect("the messaging capability parses"),
+                security: serde_json::from_value(serde_json::json!({"mode": "tls"}))
+                    .expect("the tls mode parses"),
+                ..Session::default()
+            })
+            .expect("the vector's session seeds");
+        let ctx = RequestContext {
+            principal: Some(Principal::new("x509:san:dns:alice.example.com", "")),
+            ..RequestContext::default()
+        };
+
+        if vector.id.starts_with("error-flow-start-id-") {
+            // flow-1 is live in the session: the profile starts any
+            // oid4vp flow and stays live.
+            let profile = Arc::new(LiveFlowProfile {
+                starts: std::sync::atomic::AtomicUsize::new(0),
+            });
+            peer.use_profile(profile.clone())
+                .expect("the profile registers");
+            let first = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "flow-1-first",
+                "method": METHOD_FLOW_START,
+                "params": {
+                    "wmp": {
+                        "version": "0.1",
+                        "session_id": session_id,
+                        "sender": "x509:san:dns:alice.example.com",
+                    },
+                    "flow_type": "oid4vp",
+                    "flow_id": "flow-1",
+                },
+            });
+            let data = serde_json::to_vec(&first).expect("serialize the first start");
+            let _ = peer
+                .handle_request_sync(&ctx, &data)
+                .expect("the first start answers");
+            let data = serde_json::to_vec(&vector.input).expect("serialize input");
+            let response = peer
+                .handle_request_sync(&ctx, &data)
+                .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+                .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+            let actual: Value =
+                serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+            let error = actual
+                .get("error")
+                .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+            for member in ["code", "data"] {
+                assert_eq!(
+                    error.get(member),
+                    expected.get(member),
+                    "{}: error {member}",
+                    vector.id
+                );
+            }
+            assert_eq!(
+                profile.starts.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{}: the refused restart touched the flow",
+                vector.id
+            );
+            continue;
+        }
+
+        // error-deliver-sender-not-principal: the deliver of a sender the
+        // session's principal is not (core §5.1, spec #74).
+        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let response = peer
+            .handle_request_sync(&ctx, &data)
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+            .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+        let actual: Value =
+            serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+        let error = actual
+            .get("error")
+            .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+        for member in ["code", "data"] {
+            assert_eq!(
+                error.get(member),
+                expected.get(member),
+                "{}: error {member}",
+                vector.id
+            );
+        }
+    }
+    assert!(ran >= 2, "errors.json holds no sender or flow-id vector");
 }

@@ -289,13 +289,16 @@ async fn the_acknowledged_release_drops_entries_at_their_ack_time() {
         &["msg-1".to_owned(), "msg-2".to_owned()],
         ACK_RECEIVED,
     );
-    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 3);
+    // wmp-core §5.3.1: the two acknowledged entries are never
+    // redelivered — the poll (the redelivery surface) answers the
+    // unacknowledged one alone, their payloads freed at the ack.
+    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 1);
 
     // #269: an acknowledged entry releases at its own ack time — the
     // retention clock starts at the first ack, and `before` bounds it.
     // Before the ack: nothing releases.
     assert_eq!(handler.retention().release_acknowledged(session, 99), 0);
-    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 3);
+    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 1);
     // At the ack: the two acknowledged entries release; the
     // unacknowledged third stays.
     assert_eq!(handler.retention().release_acknowledged(session, 100), 2);

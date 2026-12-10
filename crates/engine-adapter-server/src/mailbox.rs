@@ -10,10 +10,12 @@
 //! wallet pulls it.
 //!
 //! The ack model: the recipient marks entries by id (`received`/`read`/
-//! `processed`/`failed`, the ack statuses). The mailbox keeps the status;
-//! `poll` answers only undelivered-but-live entries (the poll is a pull
-//! for a wallet without the SSE stream — the same messages the stream
-//! already carried).
+//! `processed`/`failed`/`rejected`, the ack statuses). An entry
+//! acknowledged `received`, `read` or `processed` is never redelivered
+//! (wmp-core §5.3.1): its payload is freed at the ack, its id and status
+//! stay as a marker so a repeated deliver with the same id is still one
+//! delivery, and `poll` skips it. One acknowledged `failed` or
+//! `rejected` stays queued for its retry.
 //!
 //! **The retention model (#269, #282):** wmp-core §5.3 defines the ack
 //! statuses and says nothing about when the server may drop an entry —
@@ -82,6 +84,16 @@ impl Mailbox {
             .iter()
             .filter(|to| !to.is_empty())
             .map(|to| {
+                let box_entries = boxes.entry((*to).clone()).or_default();
+                // A repeated deliver with the same id has the effect of
+                // one delivery (wmp-core §5.3.1): an id the box still
+                // holds — an entry, or the marker of an acknowledged one —
+                // is not enqueued again. The answer names the entry the
+                // id already has, so the push and the replay stay keyed
+                // to one delivery.
+                if let Some(entry) = box_entries.iter().find(|entry| entry.id == message_id) {
+                    return ((*to).clone(), entry.clone());
+                }
                 let entry = MailboxEntry {
                     id: message_id.to_owned(),
                     message: message.to_vec(),
@@ -89,8 +101,8 @@ impl Mailbox {
                     ack: String::new(),
                     acked_at: 0,
                 };
-                boxes.entry(to.clone()).or_default().push(entry.clone());
-                (to.clone(), entry)
+                box_entries.push(entry.clone());
+                ((*to).clone(), entry)
             })
             .collect())
     }
@@ -122,6 +134,12 @@ impl Mailbox {
         };
         Ok(entries
             .iter()
+            // An entry acknowledged received, read or processed is never
+            // redelivered (wmp-core 5.3.1) — the poll is the redelivery
+            // surface of a wallet without the SSE stream. One
+            // acknowledged failed or rejected stays queued: its retry is
+            // this poll's own business.
+            .filter(|entry| !frees_entry(&entry.ack))
             .skip(after)
             .take(limit.map_or(usize::MAX, |limit| limit.max(0) as usize))
             .cloned()
@@ -154,6 +172,15 @@ impl Mailbox {
                     entry.acked_at = now;
                 }
                 entry.ack = status.to_owned();
+                if frees_entry(status) {
+                    // The entry is never redelivered: the payload is
+                    // freed at the ack (wmp-core 5.3.1 — the freeing is
+                    // the server's to do by the entry's expiry at the
+                    // latest); the id, the status and the retention
+                    // clock stay as the marker that keeps a repeated
+                    // deliver to one delivery.
+                    entry.message = Vec::new();
+                }
             })
             .count();
         Ok(marked)
@@ -194,4 +221,16 @@ impl Mailbox {
         let boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
         boxes.keys().cloned().collect()
     }
+}
+
+/// Whether an acknowledgment status ends the entry's redelivery
+/// (wmp-core §5.3.1): `received`, `read` and `processed` do; `failed` and
+/// `rejected` leave the entry queued for its retry.
+fn frees_entry(status: &str) -> bool {
+    matches!(
+        status,
+        wmp_core::methods::ACK_RECEIVED
+            | wmp_core::methods::ACK_READ
+            | wmp_core::methods::ACK_PROCESSED
+    )
 }

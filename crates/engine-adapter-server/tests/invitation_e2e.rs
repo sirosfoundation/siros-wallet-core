@@ -225,6 +225,27 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .to_owned();
     assert!(!session_a_id.is_empty());
 
+    // The W2W pairing's registration (core 5.1, spec #74: a deliver's
+    // recipients are participant identifiers of the session it rides —
+    // never bare session ids): each session's participants name its
+    // counterparty. The pairing is the deployment's own registration —
+    // here the store the test owns carries it, as the group registry
+    // carries the group fan-out's.
+    for (session, counterparty) in [
+        (&session_a_id, &session_b_id),
+        (&session_b_id, &session_a_id),
+    ] {
+        let mut record = server
+            .store
+            .get(session)
+            .expect("the store answers")
+            .expect("the pairing session lives");
+        if !record.participants.iter().any(|p| p == counterparty) {
+            record.participants.push(counterparty.clone());
+            server.store.update(record).expect("the pairing registers");
+        }
+    }
+
     // A's deliver to B: a notification (204), the mailbox + the outbox.
     let (deliver_status, _) = post_wmp(
         &app,

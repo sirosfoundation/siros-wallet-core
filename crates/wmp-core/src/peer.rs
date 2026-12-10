@@ -18,6 +18,7 @@ use crate::jsonrpc::{
     decode_message, new_error_response, new_response, DecodeOptions, Request, Response,
 };
 use crate::methods::*;
+use crate::principal::Principal;
 use crate::profile::{ChainStep, DispatchResult, Middleware, Profile};
 use crate::registry::{DeferKind, Registry, StartOutcome};
 use crate::session::{Session, SessionStore, StoreError};
@@ -40,6 +41,10 @@ pub trait Authorizer: Send + Sync {
     /// Whether the request is allowed.
     fn authorize(&self, ctx: &RequestContext, method: &str, params: &serde_json::Value) -> bool;
 }
+
+/// Maps an authenticated principal to the WMP participant identifier it
+/// presents (core §7.4) — the identifier `wmp.sender` carries.
+pub type PrincipalIdentifier = Arc<dyn Fn(&crate::principal::Principal) -> String + Send + Sync>;
 
 /// An observer of the inbound `wmp.message.*` methods an orchestrator peer
 /// intercepts. Must not block.
@@ -81,6 +86,10 @@ pub struct Peer {
     authorizer: Option<Arc<dyn Authorizer>>,
     identity: Option<SessionIdentity>,
     orchestrator: Option<OrchestratorMessageOptions>,
+    /// Maps an authenticated principal to the WMP participant identifier
+    /// it presents (core §7.4) — the identifier `wmp.sender` MUST carry
+    /// (§5.1, §8.7.1). `None` means the principal's subject.
+    principal_identifier: Option<PrincipalIdentifier>,
     max_message_size: usize,
     entropy: Option<crate::sessionservice::EntropyFn>,
     /// The clock the session-expiry check at the flow-start capability
@@ -103,6 +112,7 @@ pub struct PeerBuilder {
     sessions: Option<Arc<dyn SessionStore>>,
     identity: Option<SessionIdentity>,
     orchestrator: Option<OrchestratorMessageOptions>,
+    principal_identifier: Option<PrincipalIdentifier>,
     max_message_size: usize,
     entropy: Option<crate::sessionservice::EntropyFn>,
     clock: Option<crate::sessionservice::Clock>,
@@ -120,6 +130,7 @@ impl PeerBuilder {
             sessions: None,
             identity: None,
             orchestrator: None,
+            principal_identifier: None,
             max_message_size: crate::jsonrpc::DEFAULT_MAX_MESSAGE_SIZE,
             entropy: None,
             clock: None,
@@ -205,6 +216,17 @@ impl PeerBuilder {
         self
     }
 
+    /// Sets how an authenticated principal names itself as a WMP
+    /// participant identifier (core §7.4) — the identifier `wmp.sender`
+    /// MUST carry on a message it sends (§5.1, §8.7.1, spec #74). The
+    /// default is the principal's subject; an embedding whose transport
+    /// authenticates by an internal subject shape supplies the mapping
+    /// to the identifier its principals present.
+    pub fn principal_identifier(mut self, id: PrincipalIdentifier) -> Self {
+        self.principal_identifier = Some(id);
+        self
+    }
+
     /// Registers a profile with the peer, initialising it immediately.
     pub fn profile(self, profile: Arc<dyn Profile>) -> Result<Self, HandlerError> {
         self.registry.register(profile)?;
@@ -232,6 +254,7 @@ impl PeerBuilder {
             authorizer: self.authorizer,
             identity: self.identity,
             orchestrator: self.orchestrator,
+            principal_identifier: self.principal_identifier,
             max_message_size: self.max_message_size,
             entropy: self.entropy,
             clock: self.clock,
@@ -674,6 +697,127 @@ impl Peer {
         }
     }
 
+    /// The requests that are not session-scoped, or that select their
+    /// session or sessions by a method parameter (wmp-core §3.2,
+    /// wmp-transport §4.5): a session-scoped request other than these
+    /// names its session by the binding's carrier — this metadata member,
+    /// and on HTTPS also the `Wmp-Session-Id` header or the `session_id`
+    /// query parameter.
+    fn session_exempt(method: &str) -> bool {
+        matches!(
+            method,
+            METHOD_SESSION_CREATE
+                | METHOD_SESSION_RESUME
+                | crate::mls::METHOD_MESSAGE_FETCH
+                | METHOD_RELAY_REGISTER
+        )
+    }
+
+    /// Enforces the no-session rule on every binding (wmp-core §3.2,
+    /// spec #80): a session-scoped request that names no session in its
+    /// `wmp` metadata is refused with `-32602` and is not run. A method
+    /// this responder does not know is not refused here — the dispatch
+    /// answers it `-32601` — and the rule presumes a session-scoped
+    /// method that exists.
+    fn require_session(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<(), HandlerError> {
+        if Self::session_exempt(method) {
+            return Ok(());
+        }
+        let names_session = params
+            .get("wmp")
+            .and_then(|wmp| wmp.get("session_id"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty());
+        if names_session {
+            return Ok(());
+        }
+        const CORE_SESSION_SCOPED: &[&str] = &[
+            METHOD_SESSION_CLOSE,
+            METHOD_SESSION_AUTHENTICATE,
+            METHOD_MESSAGE_DELIVER,
+            METHOD_MESSAGE_ACK,
+            METHOD_MESSAGE_STATUS,
+            METHOD_MESSAGE_POLL,
+            METHOD_CAPABILITY_UPDATE,
+            METHOD_CAPABILITY_LIST,
+            METHOD_FLOW_START,
+            METHOD_FLOW_PROGRESS,
+            METHOD_FLOW_ACTION,
+            METHOD_FLOW_COMPLETE,
+            METHOD_FLOW_ERROR,
+            METHOD_FLOW_CANCEL,
+            METHOD_RESOLVE,
+            METHOD_CREDENTIAL_NOTIFICATION,
+        ];
+        if !CORE_SESSION_SCOPED.contains(&method) && self.registry.lookup_method(method).is_none() {
+            // Not a method this responder has: nothing session-scoped to
+            // refuse the request for, and the dispatch answers -32601.
+            return Ok(());
+        }
+        Err(RpcError::new(
+            ERR_INVALID_PARAMS,
+            Some(serde_json::json!({ "reason": "session id required" })),
+        )
+        .into())
+    }
+
+    /// Enforces core §5.1's sender and recipients rules (spec #74) on an
+    /// inbound `wmp.message.deliver`:
+    ///
+    /// - `wmp.sender`, when the deliver carries one (§3.2 makes it
+    ///   OPTIONAL), MUST equal the participant identifier of the
+    ///   authenticated principal the session is bound to (§8.7.1). A
+    ///   deliver whose sender differs is refused with `-31002` and is
+    ///   neither stored nor forwarded.
+    /// - `to` holds participant identifiers, never session identifiers,
+    ///   and each MUST name a participant of the session. One that does
+    ///   not is refused with `-31008`, and no recipient receives the
+    ///   message.
+    ///
+    /// The checks need the session record and the authenticated
+    /// principal; a peer that cannot see the session, or a deliver that
+    /// arrives unauthenticated, exposes neither, and the transport's
+    /// own authentication posture (core §4.4) is what refuses those.
+    fn check_deliver(
+        &self,
+        ctx: &RequestContext,
+        ps: &MessageDeliverParams,
+    ) -> Result<(), HandlerError> {
+        let (Some(session), Some(principal)) = (
+            ctx.session.as_ref(),
+            ctx.principal.as_ref().filter(|p| p.is_authenticated()),
+        ) else {
+            return Ok(());
+        };
+        if !ps.wmp.sender.is_empty() && ps.wmp.sender != self.participant_identifier(principal) {
+            return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
+        }
+        for to in &ps.to {
+            if !session
+                .participants
+                .iter()
+                .any(|participant| participant == to)
+            {
+                return Err(RpcError::code(ERR_PARTICIPANT_NOT_FOUND).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The participant identifier the principal presents (core §7.4):
+    /// its subject by default, [`PeerBuilder::principal_identifier`]'s
+    /// mapping when one is set.
+    fn participant_identifier(&self, principal: &Principal) -> String {
+        match &self.principal_identifier {
+            Some(identifier) => identifier(principal),
+            None => principal.subject.clone(),
+        }
+    }
+
     /// Handles an inbound `wmp.message.*` for an orchestrator peer.
     /// Reports `handled` false when the option is off.
     fn intercept_message(&self, ctx: &RequestContext, method: &str) -> Result<bool, HandlerError> {
@@ -726,6 +870,11 @@ impl Peer {
                 serde_json::from_value::<$t>(params.clone()).map_err(invalid_params)?
             };
         }
+        // A session-scoped request names its session on every binding
+        // (core §3.2, spec #80): one that names none is refused and not
+        // run — the responder does not choose a session for it, not even
+        // when the principal owns exactly one.
+        self.require_session(method, params)?;
         macro_rules! value_of {
             ($result:expr) => {
                 serde_json::to_value($result).map_err(internal)?
@@ -745,6 +894,9 @@ impl Peer {
                 self.run_session_close_hooks(ctx, &ps);
                 self.handler.session_close(ctx, &ps);
                 self.forget_version(&ps.wmp.session_id);
+                // The session's flow ids are gone with it (core 6.1: an
+                // id is scoped to its session).
+                self.registry.forget_flows(&ps.wmp.session_id);
                 Ok(None)
             }
             METHOD_SESSION_AUTHENTICATE => {
@@ -758,6 +910,7 @@ impl Peer {
                 if self.intercept_message(ctx, METHOD_MESSAGE_DELIVER)? {
                     return Ok(None);
                 }
+                self.check_deliver(ctx, &ps)?;
                 self.handler.message_deliver(ctx, &ps);
                 Ok(None)
             }
@@ -1084,9 +1237,15 @@ impl Peer {
         let start_id = start_identity(ps);
         match self.registry.begin_start(&ps.flow_id, &session, start_id) {
             StartOutcome::Refused => {
+                // The flow_id was already used in the session, live or
+                // ended (wmp-core 6.1, spec #83): the existing flow is
+                // untouched.
                 return Err(RpcError::new(
                     ERR_FLOW_ERROR,
-                    Some(serde_json::json!({ "reason": "flow_id in use" })),
+                    Some(serde_json::json!({
+                        "reason": "flow_id_in_use",
+                        "retryable": false,
+                    })),
                 )
                 .into());
             }

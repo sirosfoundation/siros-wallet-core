@@ -164,6 +164,21 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
     let session_a = create_session(&app, "req-a", 1).await;
     let session_b = create_session(&app, "req-b", 7200).await;
     assert!(!session_a.is_empty() && !session_b.is_empty());
+    // The W2W pairing's registration (core 5.1, spec #74: a deliver's
+    // recipients are participants of the session it rides): each
+    // session's participants name its counterparty — the pairing is the
+    // deployment's own registration, seeded here as the group registry
+    // carries the group fan-out's.
+    for (session, counterparty) in [(&session_a, &session_b), (&session_b, &session_a)] {
+        let mut record = store
+            .get(session)
+            .expect("the store answers")
+            .expect("the pairing session lives");
+        if !record.participants.iter().any(|p| p == counterparty) {
+            record.participants.push(counterparty.clone());
+            store.update(record).expect("the pairing registers");
+        }
+    }
     // Both hold state: boxes, outbox logs, and B's membership in the
     // group A's session names (the group entry keyed on A).
     deliver(&app, &session_a, &session_b).await;

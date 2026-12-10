@@ -816,6 +816,26 @@ fn poisoned() -> HandlerError {
 }
 
 impl OpenMlsProvider {
+    /// The group's members, by the identity their MLS credentials carry
+    /// (spec 3.8.0's sender-membership question): a basic credential's
+    /// identity is the member's own string (the `identity` the provider
+    /// was built with), an X.509 credential's is its DER certificate.
+    /// The [`crate::engine::EngineMlsHandler`] answers the
+    /// [`wmp_core::mls::GroupDirectory`] with it: whether a sender is a
+    /// member of the group is the ratchet tree's truth, never a guess.
+    fn group_members(&self, group_id: &str) -> Result<Vec<String>, HandlerError> {
+        let groups = self.locked_groups()?;
+        let Some(group) = groups.get(group_id) else {
+            return Err(no_group(group_id));
+        };
+        Ok(group
+            .members()
+            .map(|member| {
+                String::from_utf8_lossy(member.credential.serialized_content()).to_string()
+            })
+            .collect())
+    }
+
     /// The groups map under its lock; a poisoned lock answers `-32603`
     /// (#296), never the state a panic left.
     fn locked_groups(

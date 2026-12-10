@@ -992,9 +992,15 @@ async fn invitation_route(
             rng.fill(bytes)
         })
     };
+    // The invitation's `sender` is the inviter's PARTICIPANT IDENTIFIER
+    // — the identity the invitee's wallet renders and any later
+    // challenge-response keys on (wmp-invitation §2.1; PR #100: never an
+    // internal key such as `tenant/subject` — the raw-bearer deployment's
+    // presented subject, the tenant mode's pseudonym, not the ownership
+    // key `principal.key()` which in tenant mode is the tenant string).
     let mut invitation = match new_invitation(
         &server.config.public_url,
-        &principal.key(),
+        &principal.subject,
         ttl_secs,
         now,
         &entropy,
@@ -1069,7 +1075,29 @@ async fn invitation_route(
         // anti-enumeration MUST answers both with the one refusal
         // above, byte for byte.
         match wmp_core::session::owned_session(&*server.store, &principal, &session_id) {
-            Ok(Some(_)) => {}
+            Ok(Some(mut group_session)) => {
+                // The group becomes a PARTICIPANT of its own session
+                // (core §5.1, spec #74): a delivery addressed to the
+                // group names a participant identifier of the session it
+                // rides — `to` holds participant identifiers, never
+                // anything else — and the group id is the one the
+                // fan-out is keyed on. Idempotent: a re-mint of the
+                // same group's invitation adds nothing.
+                if !group_session
+                    .participants
+                    .iter()
+                    .any(|participant| participant == &session_id)
+                {
+                    group_session.participants.push(session_id.clone());
+                    if let Err(err) = server.store.update(group_session) {
+                        return error_response(
+                            wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                            &format!("the group session does not update: {err}"),
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                        );
+                    }
+                }
+            }
             Ok(None) => {
                 return error_response(
                     wmp_core::error::ERR_INVALID_PARAMS as i64,

@@ -213,12 +213,16 @@ async fn an_ack_marks_only_for_the_owning_principal() {
         .expect("one entry");
     assert!(ack.is_empty(), "the non-owner's ack marked nothing");
 
-    // The owner's ack marks.
+    // The owner's ack marks — and under wmp-core §5.3.1 the mark is the
+    // entry leaving the poll (the redelivery surface): an entry
+    // acknowledged `received` is never redelivered, its payload freed at
+    // the ack. Only the owner's ack can do that — the non-owner's, proven
+    // above, left the entry polling.
     handler.message_ack(&ctx_of("alice"), &ack_params("ses-alice"));
-    let [(.., ack)] = box_state(&mailbox, "ses-alice")
-        .try_into()
-        .expect("one entry");
-    assert_eq!(ack, "received", "the owner's ack marked the entry");
+    assert!(
+        box_state(&mailbox, "ses-alice").is_empty(),
+        "the owner's ack ends the entry's redelivery (§5.3.1)"
+    );
 }
 
 /// The poll's ownership gate (#275) with its indistinguishability: a
