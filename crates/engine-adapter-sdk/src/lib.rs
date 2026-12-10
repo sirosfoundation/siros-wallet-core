@@ -677,6 +677,15 @@ impl std::fmt::Display for SdkError {
     }
 }
 
+/// An exception an app's callback raised outside `SdkException`: the host could not answer, for
+/// the exception's text. UniFFI's callback trampoline hands every other exception to this
+/// conversion; without it the engine panics.
+impl From<uniffi::UnexpectedUniFFICallbackError> for SdkError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Cannot(e.reason)
+    }
+}
+
 impl From<engine_ports::HttpError> for SdkError {
     fn from(err: engine_ports::HttpError) -> Self {
         match err {
