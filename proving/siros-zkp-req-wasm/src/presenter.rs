@@ -469,8 +469,8 @@ pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> Result<JsValue, JsVa
     let seed = <[u8; 16]>::try_from(seed).map_err(|_| host("seed_not_16"))?;
     let mdoc = StoredMdoc::parse(credential_b64).map_err(|e| host(e.code()))?;
     let seed = SecretSeed::new(Zeroizing::new(seed));
-    let commits = siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed)
-        .map_err(|e| host(e.code()))?;
+    let commits =
+        siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed).map_err(|e| host(e.code()))?;
     serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits })
         .map_err(|_| host("answer_not_serialized"))
 }
