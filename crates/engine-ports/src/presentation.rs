@@ -348,18 +348,26 @@ pub struct SeedParams {
 }
 
 /// The seed: its 16 bytes, base64url without padding (RFC 4648 §5). A cancelled keystore
-/// prompt is `HostError::Declined`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// prompt is `HostError::Declined`. Its `Debug` writes [`crate::Redacted`] for the seed.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SeedResult {
     /// The 16-byte `secret_seed`.
     pub secret_seed: String,
 }
 
+impl std::fmt::Debug for SeedResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeedResult")
+            .field("secret_seed", &crate::Redacted)
+            .finish()
+    }
+}
+
 /// The ask for a `zkp_req` proof: the prover's job, which the presentation core wrote once the
 /// credential's key signed (design decision D2). The job is siros-zkp-catalogues' wire form, a
 /// CBOR map, base64url without padding. It holds the credential's `secret_seed`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProofParams {
     /// The flow the ask belongs to.
     pub flow_id: String,
@@ -367,6 +375,17 @@ pub struct ProofParams {
     pub credential_id: String,
     /// The job on the wire.
     pub job: String,
+}
+
+/// The job holds the credential's `secret_seed`: `Debug` writes [`crate::Redacted`] for it.
+impl std::fmt::Debug for ProofParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProofParams")
+            .field("flow_id", &self.flow_id)
+            .field("credential_id", &self.credential_id)
+            .field("job", &crate::Redacted)
+            .finish()
+    }
 }
 
 /// The prover's answer on siros-zkp-catalogues' wire, base64url without padding: the proof and

@@ -441,12 +441,33 @@ pub struct DecryptCredentialResponseParams {
 
 /// The decrypt answer: the plaintext credential response, as JSON —
 /// the host parsed nothing, it decrypted and returned the bytes as
-/// JSON (the engine parses the response shape itself).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// JSON (the engine parses the response shape itself). Its `Debug`
+/// writes [`Redacted`] for the response, which may deliver a seed
+/// (privatedata-spec 5A.2).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DecryptCredentialResponseResult {
     /// The decrypted credential response.
     #[serde(default)]
     pub response: serde_json::Value,
+}
+
+impl std::fmt::Debug for DecryptCredentialResponseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecryptCredentialResponseResult")
+            .field("response", &Redacted)
+            .finish()
+    }
+}
+
+/// What a `Debug` text writes in place of a secret: a seed, an opening, or a message that
+/// may carry one (privatedata-spec 5A.2: a Secret Value is never logged).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 /// The client_id scheme, inferred from the `client_id` prefix — a

@@ -1990,3 +1990,25 @@ async fn the_credential_request_follows_the_deployments_policy() {
     let sent = String::from_utf8_lossy(&http.last_sent()).into_owned();
     assert!(sent.starts_with('{'), "the plain body is JSON: {sent}");
 }
+
+/// privatedata-spec 5A.2: a Secret Value is never logged. A response's `Debug` text holds none of
+/// the seeds it delivers, in each member a seed arrives in.
+#[test]
+fn a_credential_responses_debug_text_holds_no_delivered_seed() {
+    const SEED: &str = "c2VjcmV0LXNlZWQtb3BlbmluZw";
+    let opening = serde_json::json!([{
+        "type": "commitment",
+        "path": ["eu.nym_auth.v1", "bsc"],
+        "opening": SEED,
+    }]);
+    let response: CredentialResponse = serde_json::from_value(serde_json::json!({
+        "credential": "credential",
+        "auxiliary_data": opening,
+        "credentials": [{"credential": "credential", "auxiliary_data": opening}],
+        "credential_metadata": {"org.siros.secret_seed": SEED, "auxiliary_data": opening},
+    }))
+    .expect("a credential response");
+    let text = format!("{response:?}");
+    assert!(!text.contains(SEED), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}

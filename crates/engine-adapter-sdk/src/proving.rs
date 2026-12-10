@@ -15,8 +15,9 @@ use siros_zkp_req::ZkProof;
 
 /// A prover's job, each value rebuilt and checked as the wallet's chain builds it (system
 /// rulebooks, Section 7, step 1): the credential holds at `proof_time`, the seed opens its
-/// commitment, and the device signature verifies under the MSO's device key.
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+/// commitment, and the device signature verifies under the MSO's device key. Its `Debug` writes
+/// `<redacted>` for the `secret_seed` and for the `birth_date`, the proof's private inputs.
+#[derive(uniffi::Record, Clone, PartialEq, Eq)]
 pub struct ProofJob {
     /// The system's identifier (zkp_req, Section 4.3): the circuits the proof proves.
     pub system_id: String,
@@ -45,6 +46,29 @@ pub struct ProofJob {
     pub birth_date: Option<Vec<u8>>,
     /// The device key's ES256 signature on the data to sign, `r ‖ s`.
     pub device_signature: Vec<u8>,
+}
+
+impl fmt::Debug for ProofJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProofJob")
+            .field("system_id", &self.system_id)
+            .field("proof_backend", &self.proof_backend)
+            .field("issuer_certificate", &self.issuer_certificate)
+            .field("proof_time", &self.proof_time)
+            .field("earliest", &self.earliest)
+            .field("cutoff", &self.cutoff)
+            .field("verifier_input", &self.verifier_input)
+            .field("session_transcript", &self.session_transcript)
+            .field("challenge_digest", &self.challenge_digest)
+            .field("issuer_signed", &self.issuer_signed)
+            .field("secret_seed", &engine_ports::Redacted)
+            .field(
+                "birth_date",
+                &self.birth_date.as_ref().map(|_| engine_ports::Redacted),
+            )
+            .field("device_signature", &self.device_signature)
+            .finish()
+    }
 }
 
 /// Why a prover made no proof: the codes of `zkp_req`, Section 5, and of the system rulebooks'

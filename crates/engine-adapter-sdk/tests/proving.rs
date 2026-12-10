@@ -39,6 +39,12 @@ fn the_vectors_job_and_answer_cross_the_exports_as_the_wire_holds_them() {
                 vector.secret_seed(),
                 "{row}: the vector's seed"
             );
+            // privatedata-spec 5A.2: a Secret Value is never logged.
+            let text = format!("{exported:?}");
+            assert!(
+                !text.contains(&format!("{:?}", exported.secret_seed)),
+                "{row}: the Debug text holds no seed"
+            );
             assert_eq!(
                 exported.issuer_signed,
                 URL_SAFE_NO_PAD.decode(vector.data()).expect("base64url"),

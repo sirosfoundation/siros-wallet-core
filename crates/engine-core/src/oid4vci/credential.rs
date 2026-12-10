@@ -1,7 +1,9 @@
 //! The credential request: the key proofs through the Host, the credential
 //! endpoint POST, and the response — S2's second step.
 
-use engine_ports::{FetchPurpose, Host, HttpClient, HttpError, HttpRequest, RedirectPolicy};
+use engine_ports::{
+    FetchPurpose, Host, HttpClient, HttpError, HttpRequest, Redacted, RedirectPolicy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,8 +14,9 @@ use super::types::IssuerMetadata;
 /// are larger than the plain form).
 const MAX_CREDENTIAL_BYTES: usize = 4 << 20;
 
-/// One entry of a batch `credentials[]` credential response (OID4VCI §7.5).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One entry of a batch `credentials[]` credential response (OID4VCI §7.5). Its `Debug` writes
+/// [`Redacted`] for the auxiliary data, whose `opening` is a Secret Value.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialEntry {
     /// The credential itself (the JWT / SD-JWT string).
     #[serde(default)]
@@ -31,8 +34,24 @@ pub struct CredentialEntry {
     pub auxiliary_data: Option<Value>,
 }
 
-/// The parsed credential response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for CredentialEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialEntry")
+            .field("credential", &self.credential)
+            .field("format", &self.format)
+            .field("notification_id", &self.notification_id)
+            .field(
+                "auxiliary_data",
+                &self.auxiliary_data.as_ref().map(|_| Redacted),
+            )
+            .finish()
+    }
+}
+
+/// The parsed credential response. Its `Debug` writes [`Redacted`] for the members a delivered
+/// secret arrives in (privatedata-spec 5A.2): `credential_metadata`, `auxiliary_data` and each
+/// entry's.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialResponse {
     /// The credential, when the issuer answered directly (the plain form
     /// or the format-specific member).
@@ -99,6 +118,30 @@ pub struct CredentialResponse {
     /// response — set by the fetch paths.
     #[serde(skip, default)]
     pub encrypted: bool,
+}
+
+impl std::fmt::Debug for CredentialResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialResponse")
+            .field("credential", &self.credential)
+            .field("format", &self.format)
+            .field("credentials", &self.credentials)
+            .field("format_specific", &self.format_specific)
+            .field("transaction_id", &self.transaction_id)
+            .field("interval", &self.interval)
+            .field("nonce", &self.nonce)
+            .field("notification_id", &self.notification_id)
+            .field(
+                "credential_metadata",
+                &self.credential_metadata.as_ref().map(|_| Redacted),
+            )
+            .field(
+                "auxiliary_data",
+                &self.auxiliary_data.as_ref().map(|_| Redacted),
+            )
+            .field("encrypted", &self.encrypted)
+            .finish()
+    }
 }
 
 /// Why the credential request refused.
