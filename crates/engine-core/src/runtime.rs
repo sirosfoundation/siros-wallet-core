@@ -252,14 +252,13 @@ fn flow_registry_key(key: &FlowKey) -> String {
     flow_scoped_key("runtime:flow", &key.session, &key.flow)
 }
 
-/// Reads the flow's registry record from the KV port. The callers are
-/// the async handler dispatches, so the port's own asynchrony is
-/// native — no bridging, no runtime dependency.
-async fn registry_entry(
-    kv: &Arc<dyn engine_ports::KeyValue>,
-    key: &FlowKey,
-) -> Option<engine_ports::KeyValueEntry> {
-    kv.get(&flow_registry_key(key)).await
+/// The `-32603` of a store the runtime could not read or write: `reason` names the operation and
+/// the store's failure.
+fn store_failed(reason: String) -> HandlerError {
+    HandlerError::Rpc(RpcError::new(
+        wmp_core::error::ERR_INTERNAL_ERROR,
+        Some(serde_json::json!({ "reason": reason })),
+    ))
 }
 
 /// The flow runtime: the registry that dispatches flow starts to the
@@ -367,7 +366,32 @@ impl FlowRuntime {
 
         let key = FlowKey::of(ctx, &params.flow_id);
         let flow_ctx = self.context(ctx, &key, params.flow_type.clone());
-        let result = handler.start_flow(&flow_ctx, params).await?;
+
+        // The KV registry records the flow before it runs, so a later action on a fresh runtime
+        // — the page reloaded between the handoff and the redirect — resolves the family from
+        // the persisted flow type (the stateless resume). A store that fails refuses the start
+        // before the family runs.
+        let record = serde_json::to_vec(&serde_json::json!({ "flow_type": params.flow_type }))
+            .map_err(|err| store_failed(format!("the flow registry record: {err}")))?;
+        self.ports
+            .kv
+            .put(
+                &flow_registry_key(&key),
+                engine_ports::KeyValueEntry {
+                    value: record,
+                    ttl_secs: Some(600),
+                },
+            )
+            .await
+            .map_err(|err| store_failed(format!("the flow registry's write: {err}")))?;
+        let result = match handler.start_flow(&flow_ctx, params).await {
+            Ok(result) => result,
+            Err(refused) => {
+                // A start the family refused leaves no record; the refusal stays the answer.
+                self.unregister(&key).await;
+                return Err(refused);
+            }
+        };
 
         // The flow is in flight: the action, progress, complete and
         // cancel calls of its session resolve the family through this
@@ -379,25 +403,6 @@ impl FlowRuntime {
         self.flows
             .write()
             .insert(key.clone(), (handler.clone(), params.flow_type.clone()));
-
-        // And in the KV registry, so a later action on a fresh runtime
-        // — the page reloaded between the handoff and the redirect —
-        // resolves the family from the persisted flow type, exactly as
-        // the stash design promises (the stateless resume).
-        if let Ok(entry) = serde_json::to_vec(&serde_json::json!({
-            "flow_type": params.flow_type,
-        })) {
-            self.ports
-                .kv
-                .put(
-                    &flow_registry_key(&key),
-                    engine_ports::KeyValueEntry {
-                        value: entry,
-                        ttl_secs: Some(600),
-                    },
-                )
-                .await;
-        }
 
         Ok(result)
     }
@@ -413,11 +418,11 @@ impl FlowRuntime {
         // opened, while the stash (the code verifier, the state) lives
         // with the issuance flow that did. The answer's state
         // correlates it to the owner; route the action there first.
-        let routed = self.route_to_authorization_owner(ctx, params).await;
+        let routed = self.route_to_authorization_owner(ctx, params).await?;
         let params = routed.as_ref();
         let key = FlowKey::of(ctx, &params.flow_id);
         let flow_ctx = self.context_of(ctx, &key);
-        let handler = self.handler_of_flow(&key).await.ok_or_else(|| {
+        let handler = self.handler_of_flow(&key).await?.ok_or_else(|| {
             HandlerError::Rpc(RpcError::new(
                 wmp_core::error::ERR_FLOW_ERROR,
                 Some(
@@ -428,39 +433,70 @@ impl FlowRuntime {
         handler.handle_action(&flow_ctx, params).await
     }
 
-    /// Handles a `wmp.flow.progress`.
+    /// Handles a `wmp.flow.progress`. A notification answers nothing, so a registry the
+    /// runtime cannot read goes to the telemetry port ([`FlowRuntime::notify_failure`]).
     pub async fn handle_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
         let key = FlowKey::of(ctx, &params.flow_id);
-        if let Some(handler) = self.handler_of_flow(&key).await {
-            let flow_ctx = self.context_of(ctx, &key);
-            handler.handle_progress(&flow_ctx, params).await;
+        match self.handler_of_flow(&key).await {
+            Ok(Some(handler)) => {
+                let flow_ctx = self.context_of(ctx, &key);
+                handler.handle_progress(&flow_ctx, params).await;
+            }
+            Ok(None) => {}
+            Err(_) => self.notify_failure(&key, "the flow registry's read"),
         }
     }
 
     /// Handles a `wmp.flow.complete`.
     pub async fn handle_complete(&self, ctx: &RequestContext, params: &FlowCompleteParams) {
         let key = FlowKey::of(ctx, &params.flow_id);
-        if let Some(handler) = self.handler_of_flow(&key).await {
-            let flow_ctx = self.context_of(ctx, &key);
-            handler.handle_complete(&flow_ctx, params).await;
-            // The flow is done: unregister it — in memory and in the KV
-            // registry, or a later action would resurrect it.
-            self.flows.write().remove(&key);
-            self.ports.kv.delete(&flow_registry_key(&key)).await;
+        match self.handler_of_flow(&key).await {
+            Ok(Some(handler)) => {
+                let flow_ctx = self.context_of(ctx, &key);
+                handler.handle_complete(&flow_ctx, params).await;
+                // The flow is done: unregister it — in memory and in the KV
+                // registry, or a later action would resurrect it.
+                self.unregister(&key).await;
+            }
+            Ok(None) => {}
+            Err(_) => self.notify_failure(&key, "the flow registry's read"),
         }
     }
 
     /// Handles a `wmp.flow.error`.
     pub async fn handle_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
         let key = FlowKey::of(ctx, &params.flow_id);
-        if let Some(handler) = self.handler_of_flow(&key).await {
-            let flow_ctx = self.context_of(ctx, &key);
-            handler.handle_error(&flow_ctx, params).await;
-            // The flow is dead: unregister it — in memory and in the KV
-            // registry.
-            self.flows.write().remove(&key);
-            self.ports.kv.delete(&flow_registry_key(&key)).await;
+        match self.handler_of_flow(&key).await {
+            Ok(Some(handler)) => {
+                let flow_ctx = self.context_of(ctx, &key);
+                handler.handle_error(&flow_ctx, params).await;
+                // The flow is dead: unregister it — in memory and in the KV
+                // registry.
+                self.unregister(&key).await;
+            }
+            Ok(None) => {}
+            Err(_) => self.notify_failure(&key, "the flow registry's read"),
         }
+    }
+
+    /// Unregisters the flow `key`: in memory, and in the KV registry. A notification answers
+    /// nothing, so a removal the store refuses goes to the telemetry port.
+    async fn unregister(&self, key: &FlowKey) {
+        self.flows.write().remove(key);
+        if self.ports.kv.delete(&flow_registry_key(key)).await.is_err() {
+            self.notify_failure(key, "the flow registry's removal");
+        }
+    }
+
+    /// Reports a store failure that no answer can carry, on the telemetry port: the event
+    /// `kv_failure` with the flow and the operation. The store's reason stays out, as the
+    /// port's allow-list requires.
+    fn notify_failure(&self, key: &FlowKey, operation: &str) {
+        self.ports.telemetry.event(engine_ports::TelemetryEvent {
+            name: "kv_failure".to_owned(),
+            flow_id: Some(key.flow.clone()),
+            fields: vec![("operation".to_owned(), operation.to_owned())],
+        });
     }
 
     /// Handles a `wmp.flow.cancel`.
@@ -470,7 +506,7 @@ impl FlowRuntime {
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
         let key = FlowKey::of(ctx, &params.flow_id);
-        let Some(handler) = self.handler_of_flow(&key).await else {
+        let Some(handler) = self.handler_of_flow(&key).await? else {
             return Err(HandlerError::Rpc(RpcError::new(
                 wmp_core::error::ERR_FLOW_ERROR,
                 Some(
@@ -484,7 +520,11 @@ impl FlowRuntime {
             // The flow is cancelled: unregister it — in memory and in
             // the KV registry.
             self.flows.write().remove(&key);
-            self.ports.kv.delete(&flow_registry_key(&key)).await;
+            self.ports
+                .kv
+                .delete(&flow_registry_key(&key))
+                .await
+                .map_err(|err| store_failed(format!("the flow registry's removal: {err}")))?;
         }
         Ok(FlowCancelResult {
             wmp: wmp_core::types::Metadata::default(),
@@ -512,7 +552,7 @@ impl FlowRuntime {
         &self,
         ctx: &RequestContext,
         params: &'p FlowActionParams,
-    ) -> std::borrow::Cow<'p, FlowActionParams> {
+    ) -> Result<std::borrow::Cow<'p, FlowActionParams>, HandlerError> {
         use std::borrow::Cow;
         // The translated engine name (the adapter translates the
         // client's `authorize` before this) and the raw client name
@@ -521,7 +561,7 @@ impl FlowRuntime {
             params.action.as_str(),
             "authorization_complete" | "authorize"
         ) {
-            return Cow::Borrowed(params);
+            return Ok(Cow::Borrowed(params));
         }
         // The state, read exactly as the resume reads the answer's
         // params — an answer without one has nothing to correlate.
@@ -532,19 +572,20 @@ impl FlowRuntime {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
             .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(str::to_owned))
         else {
-            return Cow::Borrowed(params);
+            return Ok(Cow::Borrowed(params));
         };
         let Some(entry) = self
             .ports
             .kv
             .get(&crate::oid4vci::authorization_state_key(&state))
             .await
+            .map_err(|err| store_failed(format!("the authorization state index's read: {err}")))?
         else {
-            return Cow::Borrowed(params);
+            return Ok(Cow::Borrowed(params));
         };
         let owner = String::from_utf8_lossy(&entry.value).trim().to_owned();
         if owner.is_empty() || owner == params.flow_id {
-            return Cow::Borrowed(params);
+            return Ok(Cow::Borrowed(params));
         }
         // The owner must resolve in the action's session — an index
         // outliving its flow (the grant completed, errored or was
@@ -552,29 +593,48 @@ impl FlowRuntime {
         // route; the action keeps its own target and its own answer.
         if self
             .handler_of_flow(&FlowKey::of(ctx, &owner))
-            .await
+            .await?
             .is_none()
         {
-            return Cow::Borrowed(params);
+            return Ok(Cow::Borrowed(params));
         }
         let mut routed = params.clone();
         routed.flow_id = owner;
-        Cow::Owned(routed)
+        Ok(Cow::Owned(routed))
     }
 
     /// The family of the flow `key` names, in this runtime's memory or in
-    /// the KV registry.
-    async fn handler_of_flow(&self, key: &FlowKey) -> Option<Arc<dyn FlowHandler>> {
+    /// the KV registry; `None` for a flow neither holds.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails, or holds a record that names no flow type.
+    async fn handler_of_flow(
+        &self,
+        key: &FlowKey,
+    ) -> Result<Option<Arc<dyn FlowHandler>>, HandlerError> {
         if let Some((handler, _)) = self.flows.read().get(key) {
-            return Some(handler.clone());
+            return Ok(Some(handler.clone()));
         }
         // Not in this runtime's memory: the stateless resume — the flow
         // started on another instance (the page reloaded) and left its
         // type in the KV registry. Resolve the family from it.
-        let entry = registry_entry(&self.ports.kv, key).await?;
-        let record: serde_json::Value = serde_json::from_slice(&entry.value).ok()?;
-        let flow_type = record.get("flow_type")?.as_str()?.to_owned();
-        self.lookup(&flow_type)
+        let Some(entry) = self
+            .ports
+            .kv
+            .get(&flow_registry_key(key))
+            .await
+            .map_err(|err| store_failed(format!("the flow registry's read: {err}")))?
+        else {
+            return Ok(None);
+        };
+        let flow_type = serde_json::from_slice::<serde_json::Value>(&entry.value)
+            .ok()
+            .and_then(|record| record.get("flow_type")?.as_str().map(str::to_owned))
+            .ok_or_else(|| {
+                store_failed("the flow registry holds a record of no flow type".to_owned())
+            })?;
+        Ok(self.lookup(&flow_type))
     }
 
     /// The context of the in-flight flow `key` names.

@@ -841,28 +841,36 @@ pub struct InMemoryKv {
 
 #[async_trait::async_trait]
 impl KeyValue for InMemoryKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
         let entries = self.entries.read();
-        let (entry, expires) = entries.get(key)?;
+        let Some((entry, expires)) = entries.get(key) else {
+            return Ok(None);
+        };
         if let Some(expires) = expires {
             if std::time::Instant::now() > *expires {
-                return None;
+                return Ok(None);
             }
         }
-        Some(entry.clone())
+        Ok(Some(entry.clone()))
     }
 
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         let expires = entry
             .ttl_secs
             .map(|ttl| std::time::Instant::now() + std::time::Duration::from_secs(ttl));
         self.entries
             .write()
             .insert(key.to_owned(), (entry, expires));
+        Ok(())
     }
 
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         self.entries.write().remove(key);
+        Ok(())
     }
 }
 

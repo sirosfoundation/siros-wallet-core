@@ -818,13 +818,24 @@ impl engine_ports::Rng for Fixed {
 
 #[async_trait::async_trait]
 impl engine_ports::KeyValue for Fixed {
-    async fn get(&self, _key: &str) -> Option<engine_ports::KeyValueEntry> {
-        None
+    async fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(None)
     }
 
-    async fn put(&self, _key: &str, _entry: engine_ports::KeyValueEntry) {}
+    async fn put(
+        &self,
+        _key: &str,
+        _entry: engine_ports::KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
 
-    async fn delete(&self, _key: &str) {}
+    async fn delete(&self, _key: &str) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
 }
 
 impl engine_ports::Telemetry for Fixed {

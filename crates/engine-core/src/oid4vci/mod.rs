@@ -955,15 +955,19 @@ async fn start_authorization_code(
         // check between the start and the resume (the #551 rule).
         as_iss_supported: as_metadata.authorization_response_iss_supported,
     };
+    // A stash that cannot be written cannot resume: the handoff fails before the End-User leaves.
+    let stashed = serde_json::to_vec(&stash)
+        .map_err(|err| flow_error(format!("the authorization stash: {err}")))?;
     ctx.kv()
         .put(
             &stash_key(ctx.session_id(), flow_id),
             engine_ports::KeyValueEntry {
-                value: serde_json::to_vec(&stash).unwrap_or_default(),
+                value: stashed,
                 ttl_secs: Some(600),
             },
         )
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization stash's write: {err}")))?;
 
     // The state→flow index (#105): the redirect's answer may arrive on
     // ANOTHER flow than this one — the openid4vp login flow the AS's
@@ -983,7 +987,8 @@ async fn start_authorization_code(
                 ttl_secs: Some(600),
             },
         )
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization state index's write: {err}")))?;
 
     Ok(AuthorizationHandoff {
         url,
@@ -1014,6 +1019,7 @@ async fn resume_authorization_code(
         .kv()
         .get(&stash_key(ctx.session_id(), &params.flow_id))
         .await
+        .map_err(|err| flow_error(format!("the authorization stash's read: {err}")))?
         .ok_or_else(|| flow_error("no authorization in progress for this flow".to_owned()))?;
     let stash: AuthorizationStash = serde_json::from_slice(&entry.value)
         .map_err(|_| flow_error("the authorization stash is corrupt".to_owned()))?;
@@ -1232,10 +1238,12 @@ async fn resume_authorization_code(
     // the stash and its state index, the PKCE verifier included, go with it.
     ctx.kv()
         .delete(&stash_key(ctx.session_id(), &params.flow_id))
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization stash's removal: {err}")))?;
     ctx.kv()
         .delete(&authorization_state_key(&stash.state))
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization state index's removal: {err}")))?;
     let token = exchanged.map_err(|err| flow_error(err.to_string()))?;
 
     let _ = ctx

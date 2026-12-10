@@ -827,7 +827,8 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
             ttl_secs: Some(600),
         },
     )
-    .await;
+    .await
+    .expect("the page stores it");
     kv.put(
         "stays",
         KeyValueEntry {
@@ -835,7 +836,8 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
             ttl_secs: None,
         },
     )
-    .await;
+    .await
+    .expect("the page stores it");
     assert_eq!(recorded("__kv_ttls"), ["lives=600", "stays=undefined"]);
 }
 
@@ -1156,4 +1158,44 @@ fn a_member_that_is_no_function_is_refused() {
             .is_some_and(|reason| reason.contains("\"wallet\"")),
         "{refused:?}"
     );
+}
+
+/// A page `kv` that fails to store the session's record: the session create answers `-32603`.
+/// The record lets `wmp.session.resume` restore the session after a reload, so a write the page
+/// refused would otherwise leave a session that cannot resume, unannounced.
+#[wasm_bindgen_test]
+async fn a_kv_that_fails_to_store_answers_an_internal_error() {
+    let config = config();
+    let kv = js_sys::Object::new();
+    for (name, body) in [
+        ("get", "return Promise.resolve(null);"),
+        ("put", "return Promise.reject(new Error('quota exceeded'));"),
+        ("del", "return Promise.resolve();"),
+    ] {
+        js_sys::Reflect::set(
+            &kv,
+            &JsValue::from_str(name),
+            &js_sys::Function::new_with_args("", body),
+        )
+        .expect("set the kv callback");
+    }
+    js_sys::Reflect::set(&config, &JsValue::from_str("kv"), &kv).expect("set the kv");
+    let engine = WasmEngine::new(config.into()).expect("the engine builds");
+    let refused = call(
+        &engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect_err("the request fails");
+    let code = js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+        .expect("a JSON-RPC error")
+        .as_f64();
+    assert_eq!(code, Some(-32603.0), "{refused:?}");
 }

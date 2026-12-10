@@ -163,6 +163,13 @@ All notable changes to this workspace. The format follows
   interface `IssuanceHost` answers `request_key_attestation`, `request_holder_commitment` and
   `request_auxiliary_data`, each JSON text in engine-ports' shape. Each constructor takes it as
   `issuance`, which defaults to none; an engine without it answers each ask `Unsupported`.
+- engine-ports' `KeyValue` answers `KeyValueError` when the store fails. The page's `kv` callbacks
+  that throw or reject, and an in-memory store whose lock is poisoned, answer it:
+  - the issuance's authorization-code stash and its state index fail the flow;
+  - the runtime's flow registry answers `-32603` to `wmp.flow.start`, `wmp.flow.action` and
+    `wmp.flow.cancel`, and records the flow before its family runs. A notification reports the
+    failure on the telemetry port as `kv_failure`;
+  - the browser engine's session records answer `-32603` to the session method.
 - engine-adapter-sdk raises each failure where it detects it:
   - `create_engine`, `create_engine_with_presentation` and `create_engine_with_proofs` throw
     `SdkException.Cannot` when the engine cannot be built. The fallback engine, which answered

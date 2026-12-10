@@ -1847,17 +1847,35 @@ pub struct KeyValueEntry {
     pub ttl_secs: Option<u64>,
 }
 
-/// The optional persistence port.
+/// Why the persistence port failed: the store's reason. It names no entry's value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the key-value store failed: {0}")]
+pub struct KeyValueError(pub String);
+
+/// The optional persistence port. A store that fails answers [`KeyValueError`], which the caller
+/// raises; a read that finds nothing answers `Ok(None)`.
 #[async_trait::async_trait]
 pub trait KeyValue: Send + Sync {
-    /// Reads the entry with the given key.
-    async fn get(&self, key: &str) -> Option<KeyValueEntry>;
+    /// Reads the entry with the given key: `None` when the store holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to answer.
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError>;
 
     /// Writes the entry with the given key.
-    async fn put(&self, key: &str, entry: KeyValueEntry);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to write it.
+    async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError>;
 
     /// Removes the entry with the given key.
-    async fn delete(&self, key: &str);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to remove it.
+    async fn delete(&self, key: &str) -> Result<(), KeyValueError>;
 }
 
 // ─── Telemetry ──────────────────────────────────────────────────────────

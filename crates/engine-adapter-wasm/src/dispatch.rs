@@ -249,13 +249,20 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// `-32603` when the store fails to answer.
+    /// `-32603` when the store or the page's kv fails to answer.
     async fn save(&self, id: &str) -> Result<(), DispatchError> {
         let key = session_key(id);
         let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
+        let stored = |result: Result<(), engine_ports::KeyValueError>| {
+            result.map_err(|err| {
+                DispatchError::from(HandlerError::Rpc(RpcError::new(
+                    wmp_core::error::ERR_INTERNAL_ERROR,
+                    Some(serde_json::json!({ "reason": err.to_string() })),
+                )))
+            })
+        };
         let Some(session) = self.store.get(id).map_err(|_| internal())? else {
-            self.kv.delete(&key).await;
-            return Ok(());
+            return stored(self.kv.delete(&key).await);
         };
         let now = self.now.load(Ordering::SeqCst);
         let ttl_secs = match session.expires_at {
@@ -263,17 +270,15 @@ impl Dispatcher {
             Some(expires) => match u64::try_from(expires.saturating_sub(now)) {
                 Ok(left) if left > 0 => Some(left),
                 // An expired session keeps no record.
-                _ => {
-                    self.kv.delete(&key).await;
-                    return Ok(());
-                }
+                _ => return stored(self.kv.delete(&key).await),
             },
         };
         let value = serde_json::to_vec(&session).map_err(|_| internal())?;
-        self.kv
-            .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
-            .await;
-        Ok(())
+        stored(
+            self.kv
+                .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
+                .await,
+        )
     }
 
     /// Puts the record of session `id` from the page's kv back into the store, when the store
@@ -282,13 +287,19 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// `-32603` when the store fails to answer, or the record is no session.
+    /// `-32603` when the store or the page's kv fails to answer, or the record is no session.
     async fn restore(&self, id: &str) -> Result<(), DispatchError> {
         let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
         if id.is_empty() || self.store.get(id).map_err(|_| internal())?.is_some() {
             return Ok(());
         }
-        let Some(record) = self.kv.get(&session_key(id)).await else {
+        let Some(record) = self.kv.get(&session_key(id)).await.map_err(|err| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": err.to_string() })),
+            ))
+        })?
+        else {
             return Ok(());
         };
         let session: wmp_core::session::Session =

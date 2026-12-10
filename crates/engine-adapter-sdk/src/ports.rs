@@ -638,30 +638,42 @@ impl Default for InMemoryKv {
 
 #[async_trait::async_trait]
 impl engine_ports::KeyValue for InMemoryKv {
-    async fn get(&self, key: &str) -> Option<engine_ports::KeyValueEntry> {
-        self.0
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(self
+            .0
             .lock()
-            .ok()?
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
             .get(key)
             .map(|(value, _)| engine_ports::KeyValueEntry {
                 value: value.clone(),
                 ttl_secs: None,
-            })
+            }))
     }
 
-    async fn put(&self, key: &str, entry: engine_ports::KeyValueEntry) {
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(
+    async fn put(
+        &self,
+        key: &str,
+        entry: engine_ports::KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        self.0
+            .lock()
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
+            .insert(
                 key.to_owned(),
                 (entry.value, entry.ttl_secs.map(|secs| secs as i64)),
             );
-        }
+        Ok(())
     }
 
-    async fn delete(&self, key: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.remove(key);
-        }
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
+        self.0
+            .lock()
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
+            .remove(key);
+        Ok(())
     }
 }
 
