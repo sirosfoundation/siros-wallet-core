@@ -49,20 +49,6 @@ struct Configured {
     issuance_selection: Option<String>,
 }
 
-/// The names of `registrationPolicy`: the backend proxy's registration policy values.
-const REGISTRATION_POLICY: [(&str, RegistrationPolicyMode); 3] = [
-    ("off", RegistrationPolicyMode::Off),
-    ("notify", RegistrationPolicyMode::Notify),
-    ("enforce", RegistrationPolicyMode::Enforce),
-];
-
-/// The names of `issuanceSelection`: the Go engine's `server.engine_issuance_selection_policy`
-/// values.
-const ISSUANCE_SELECTION: [(&str, SelectionPolicy); 2] = [
-    ("issue_all", SelectionPolicy::IssueAll),
-    ("user_selects", SelectionPolicy::UserSelects),
-];
-
 /// Why the page's `policy` object is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyError {
@@ -112,13 +98,13 @@ impl Policy {
             registration_policy: named(
                 "registrationPolicy",
                 configured.registration_policy,
-                &REGISTRATION_POLICY,
+                &RegistrationPolicyMode::NAMES,
                 defaults.registration_policy,
             )?,
             issuance_selection: named(
                 "issuanceSelection",
                 configured.issuance_selection,
-                &ISSUANCE_SELECTION,
+                &SelectionPolicy::NAMES,
                 defaults.issuance_selection,
             )?,
         })

@@ -64,16 +64,22 @@ pub enum SelectionPolicy {
 }
 
 impl SelectionPolicy {
-    /// Parses the flow start's `issuance_selection_policy` member: an
-    /// unrecognized value becomes the issue_all default rather than a
-    /// refusal, so a typo cannot break a flow the user already chose
-    /// nothing in — the offer's own semantics decide.
+    /// Each policy with its configured name: the Go engine's
+    /// `server.engine_issuance_selection_policy` values.
+    pub const NAMES: [(&'static str, Self); 2] = [
+        ("issue_all", Self::IssueAll),
+        ("user_selects", Self::UserSelects),
+    ];
+
+    /// Parses the flow start's `issuance_selection_policy` member in
+    /// [`Self::NAMES`]: an unrecognized value becomes the issue_all
+    /// default rather than a refusal, so a typo cannot break a flow the
+    /// user already chose nothing in — the offer's own semantics decide.
     #[must_use]
     pub fn parse(configured: Option<&str>) -> Self {
-        match configured {
-            Some("user_selects") => Self::UserSelects,
-            _ => Self::IssueAll,
-        }
+        configured
+            .and_then(|configured| Self::NAMES.iter().find(|(name, _)| *name == configured))
+            .map_or(Self::IssueAll, |(_, policy)| *policy)
     }
 }
 

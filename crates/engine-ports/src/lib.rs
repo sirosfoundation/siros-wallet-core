@@ -1427,16 +1427,22 @@ pub enum RegistrationPolicyMode {
 }
 
 impl RegistrationPolicyMode {
-    /// Parses a configured mode name, defaulting to notify — an empty
-    /// or unrecognised value is notify, never off, so a typo cannot
-    /// silently disable the policy.
+    /// Each mode with its configured name: the backend proxy's registration policy values.
+    pub const NAMES: [(&'static str, Self); 3] = [
+        ("off", Self::Off),
+        ("notify", Self::Notify),
+        ("enforce", Self::Enforce),
+    ];
+
+    /// Parses a backend-supplied tenant mode name in [`Self::NAMES`], defaulting to notify — an
+    /// empty or unrecognised value is notify, never off, so a typo cannot silently disable the
+    /// policy. The stricter of the deployment's mode and this one wins.
     #[must_use]
     pub fn parse(configured: &str) -> Self {
-        match configured {
-            "off" => Self::Off,
-            "enforce" => Self::Enforce,
-            _ => Self::Notify,
-        }
+        Self::NAMES
+            .iter()
+            .find(|(name, _)| *name == configured)
+            .map_or(Self::Notify, |(_, mode)| *mode)
     }
 
     /// The mode's configured name.

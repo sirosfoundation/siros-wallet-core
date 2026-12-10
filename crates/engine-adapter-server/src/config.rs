@@ -209,24 +209,33 @@ impl Default for Config {
 
 impl Config {
     /// The configuration from the environment (`ENGINE_*`), over the
-    /// defaults — the container's form: `ENGINE_ADDR`,
-    /// `ENGINE_MAX_MESSAGE_SIZE`, `ENGINE_DEFAULT_SESSION_TTL_SECS`,
-    /// `ENGINE_AS_EXTERNAL_URL`, `ENGINE_PDP_URL`,
-    /// `ENGINE_ALLOW_PLAINTEXT`, `ENGINE_METADATA_TYPE`,
-    /// `ENGINE_MAX_CONCURRENT_FLOWS`. An unset variable is the
-    /// default; an empty `ENGINE_ADDR`-style string is the default
-    /// too (the container's `ENV ENGINE_LISTEN_ADDR=` form), and an
-    /// unparseable one is the default rather than a refusal — a
-    /// misconfigured scaler's pod still starts and serves its
-    /// probes, exactly as the Go engine's config treats its
-    /// environment. `ENGINE_METADATA_TYPE` is the exception: a name it
-    /// does not define would run a weaker issuer metadata policy, so it
-    /// refuses, as the Go engine refuses an unknown policy value.
+    /// defaults — the container's form. An unset variable is the default,
+    /// and so is an empty one (the container's `ENV ENGINE_LISTEN_ADDR=`
+    /// form).
+    ///
+    /// The engine's own settings refuse a value they do not define, as the
+    /// Go engine refuses an unknown policy value at startup, and name the
+    /// accepted values:
+    /// - `ENGINE_METADATA_TYPE`: a misspelt name would run a weaker issuer
+    ///   metadata policy;
+    /// - `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` and
+    ///   `ENGINE_ALLOW_PLAINTEXT`: `true`, `yes`, `on`, `1`, `false`, `no`,
+    ///   `off` or `0`, in any case. A misspelt `true` would run without the
+    ///   RFC 9207 check, or a misspelt `false` would fetch over plain http.
+    ///
+    /// The WMP variables keep `main`'s rule, an unparseable value being the
+    /// default, so a misconfigured scaler's pod still starts and serves its
+    /// probes: `ENGINE_MAX_MESSAGE_SIZE`, `ENGINE_DEFAULT_SESSION_TTL_SECS`,
+    /// `ENGINE_MAX_CONCURRENT_FLOWS`, `ENGINE_PRINCIPAL_MODE`,
+    /// `ENGINE_PKCS11_SLOT`, `ENGINE_INVITATION_TTL_SECS`,
+    /// `ENGINE_INVITATION_MINT_LIMIT`, `ENGINE_RELAY_MODE`,
+    /// `ENGINE_DEV_NO_AS_TRUST_RAW_BEARER` and `ENGINE_MCP_TOOLS`. The
+    /// other variables are texts, which every value parses as.
     ///
     /// # Errors
     ///
-    /// [`engine_core::setting::UnknownSetting`] for an
-    /// `ENGINE_METADATA_TYPE` that names no policy.
+    /// [`engine_core::setting::UnknownSetting`] for a value of an engine
+    /// setting that names none of its values.
     ///
     /// A `ENGINE_CONFIG`-named JSON file remains the full-fidelity
     /// form (`main_entry` reads it); the variables are the container
@@ -273,13 +282,12 @@ impl Config {
                 .map(str::to_owned)
                 .collect();
         }
-        // bool: any of true/yes/on/1 (case-insensitive) is true; the Go
-        // viper form's rule.
         if let Some(value) = text("ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER") {
-            config.require_authorization_response_issuer = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "yes" | "on" | "1"
-            );
+            config.require_authorization_response_issuer =
+                engine_core::setting::UnknownSetting::flag(
+                    "ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER",
+                    &value,
+                )?;
         }
         if let Some(value) = text("ENGINE_PDP_URL") {
             config.pdp_url = value;
@@ -364,11 +372,8 @@ impl Config {
             config.pdp_token = value;
         }
         if let Some(value) = text("ENGINE_ALLOW_PLAINTEXT") {
-            // The truthy forms a compose file or a chart writes.
-            config.allow_plaintext = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            );
+            config.allow_plaintext =
+                engine_core::setting::UnknownSetting::flag("ENGINE_ALLOW_PLAINTEXT", &value)?;
         }
         if let Some(value) = text("ENGINE_METADATA_TYPE") {
             config.metadata_type = engine_core::oid4vci::types::MetadataType::parse(&value)

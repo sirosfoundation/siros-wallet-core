@@ -245,3 +245,34 @@ fn an_unknown_metadata_type_refuses_the_start() {
     file["metadata_type"] = serde_json::json!("require_signed");
     assert!(serde_json::from_value::<Config>(file).is_err());
 }
+
+/// A misspelt yes-or-no engine setting would run the other way: without the RFC 9207 `iss` check,
+/// or with plain http fetches. The start refuses it and names the accepted values, in any case.
+#[test]
+fn an_unknown_flag_refuses_the_start() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let accepted = vec!["true", "yes", "on", "1", "false", "no", "off", "0"];
+    for setting in [
+        "ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER",
+        "ENGINE_ALLOW_PLAINTEXT",
+    ] {
+        clear(&[setting]);
+        std::env::set_var(setting, "ture");
+        let refused = Config::from_env().map(|_| ());
+        std::env::set_var(setting, "Off");
+        let off = Config::from_env()
+            .map(|config| config.require_authorization_response_issuer || config.allow_plaintext);
+        clear(&[setting]);
+        assert_eq!(
+            refused,
+            Err(UnknownSetting {
+                setting,
+                value: "ture".to_owned(),
+                accepted: accepted.clone(),
+            })
+        );
+        assert_eq!(off, Ok(false), "{setting}=Off");
+    }
+}
