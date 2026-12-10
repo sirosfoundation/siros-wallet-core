@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Downloads the circuit artifacts the system rulebooks pin (Section 8) from their reference copies
-# in readdit-demo at the commit of Section 10, and checks them against the pins.
+# Downloads the circuit artifacts the system rulebooks pin (Section 8) from their reference copies,
+# and checks them against the pins.
 #
-#   proving/scripts/fetch-artifacts.sh    # writes proving/artifacts/{longfellow,vega,longfellow-v07}/
+#   proving/scripts/fetch-artifacts.sh
+#   # writes proving/artifacts/{longfellow,vega,longfellow-v07,longfellow-v07-item}/
 set -eu
 cd "$(dirname "$0")/.."
 readdit=https://raw.githubusercontent.com/AltmannPeter/readdit-demo
@@ -25,3 +26,10 @@ fetch vega shapes.zst "$v1/vega/circuits/mdoc/shapes.zst" \
 v07=$readdit/ee003eebbf9b49e475a697290cbd9798bf250dc7/native/longfellow/nym-auth-zk-v07
 fetch longfellow-v07 nym_auth_mdoc_v07.lfa2.zst "$v07/circuits/nym_auth_mdoc_v07.lfa2.zst" \
     218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd
+# systems/longfellow-nym_auth-0.7-item.md, Section 8: the rulebook holds the artifact, at the
+# commit of its pull request #12 on the fork's branch zkp-req-split. The source moves to
+# sirosfoundation/nym_auth_rulebook when #12 merges.
+item=https://raw.githubusercontent.com/Wicpar/nym_auth_rulebook/f65ebd82e88d484c6f24eff7fdb88b3aa61c26cf
+fetch longfellow-v07-item nym_auth_mdoc_v07_item.lfa2.zst \
+    "$item/artifacts/nym_auth_mdoc_v07_item.lfa2.zst" \
+    8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173

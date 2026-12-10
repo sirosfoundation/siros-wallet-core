@@ -63,6 +63,65 @@ pub struct CircuitArtifact {
     pub content: ArtifactPin,
 }
 
+/// The field of an LFC2 circuit (`longfellow-libzk-v1`, "Field contexts").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CircuitField {
+    /// P-256's base field.
+    P256,
+    /// GF(2^128).
+    Gf2_128,
+}
+
+impl CircuitField {
+    /// The field id an LFC2 header states: 1 for P-256's base field, 4 for GF(2^128).
+    #[must_use]
+    pub fn lfc2_id(self) -> u64 {
+        match self {
+            Self::P256 => 1,
+            Self::Gf2_128 => 4,
+        }
+    }
+}
+
+/// The LFA2 archive a system rulebook pins: its header and its entries, as Section 8's tables
+/// give them. A Wallet and a Verifier read both circuits from the archive, and match each
+/// circuit's recomputed id against the table (`systems/longfellow-nym_auth-0.7-item.md`,
+/// Section 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArchivePin {
+    /// The creation time.
+    pub created_at: &'static str,
+    /// The author.
+    pub author: &'static str,
+    /// The generator.
+    pub generator: &'static str,
+    /// The SHA-256 of the entries' circuit ids, in order.
+    pub combined_id: [u8; 32],
+    /// The entries, in archive order: `hash`, then `sig`.
+    pub entries: [EntryPin; 2],
+}
+
+/// One entry of an archive's table: where its circuit lies, and what the circuit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryPin {
+    /// The offset of the LFC2 circuit in the decompressed archive.
+    pub offset: usize,
+    /// The circuit's field.
+    pub field: CircuitField,
+    /// The circuit id.
+    pub circuit_id: [u8; 32],
+    /// The LFC2 circuit: its entry name, length and SHA-256.
+    pub lfc2: ArtifactPin,
+    /// The inputs, the constant 1 included.
+    pub inputs: u64,
+    /// The public inputs, the constant 1 included.
+    pub public_inputs: u64,
+    /// The subfield boundary.
+    pub subfield_boundary: u64,
+    /// The layers.
+    pub layers: u64,
+}
+
 /// Bytes whose length and SHA-256 equal a pin.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pinned {
