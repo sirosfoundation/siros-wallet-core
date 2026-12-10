@@ -122,11 +122,6 @@ pub enum Unpaired {
     #[error("the credential holds no nym_auth attestation")]
     #[explain(id = "unpaired.no_layout")]
     NoLayout,
-    /// No system of the wallet reads the credential's layout: `credential_form` (system
-    /// rulebooks, Section 9).
-    #[error("no system of the wallet reads the credential's layout")]
-    #[explain(id = "unpaired.credential_form")]
-    CredentialForm,
     /// The Verifier lists no system that reads the credential's layout on a listed proof
     /// backend.
     #[error("the Verifier lists no system that reads the credential's layout")]
@@ -138,9 +133,7 @@ impl Exclusion for Unpaired {
     fn clause(&self) -> Clause {
         match self {
             Self::OtherType => Clause::cited("zkp_req §1.3"),
-            Self::NoLayout | Self::CredentialForm | Self::NotListed => {
-                Clause::cited("nym_auth 0.7 Systems")
-            }
+            Self::NoLayout | Self::NotListed => Clause::cited("nym_auth 0.7 Systems"),
         }
     }
 }

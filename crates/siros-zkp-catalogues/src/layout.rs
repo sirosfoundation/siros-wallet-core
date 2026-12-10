@@ -77,9 +77,7 @@ impl Layout {
         match self {
             Self::V1Items => &[NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1],
             Self::DecoyDigest => &[NymAuthSystem::LongfellowV07],
-            // `systems/longfellow-nym_auth-0.7-item.md` publishes no artifact yet (its
-            // Section 8): no system reads the item layout until its pin exists.
-            Self::Item => &[],
+            Self::Item => &[NymAuthSystem::LongfellowV07Item],
         }
     }
 }
@@ -88,19 +86,15 @@ impl Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{}", self.code())]
 pub enum Selection {
-    /// No registered system reads the attestation's layout: `credential_form` (the system
-    /// rulebooks, Section 9).
-    NoSystem,
     /// The Verifier lists no system that reads the layout on a listed proof backend.
     NotListed,
 }
 
 impl Selection {
-    /// A stable identifier: `credential_form`, or `system_not_listed`.
+    /// A stable identifier: `system_not_listed`.
     #[must_use]
     pub fn code(self) -> &'static str {
         match self {
-            Self::NoSystem => "credential_form",
             Self::NotListed => "system_not_listed",
         }
     }
@@ -113,12 +107,9 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`Selection`]: no system reads the layout, or the Verifier lists none that does.
+    /// [`Selection`]: the Verifier lists no system that reads the layout.
     pub fn select(self, formats: &siros_zkp_req::ZkpFormats) -> Result<NymAuthSystem, Selection> {
         let systems = self.systems();
-        if systems.is_empty() {
-            return Err(Selection::NoSystem);
-        }
         formats
             .systems()
             .iter()

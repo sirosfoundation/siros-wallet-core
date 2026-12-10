@@ -25,6 +25,10 @@ use crate::verifier_id::{Intermediary, VerifierId};
 pub const SYSTEM_ID: &str =
     "urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd";
 
+/// The system identifier of `systems/longfellow-nym_auth-0.7-item.md`.
+pub const ITEM_SYSTEM_ID: &str =
+    "urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173";
+
 /// One vector file.
 pub struct Vector {
     /// The file's name.
