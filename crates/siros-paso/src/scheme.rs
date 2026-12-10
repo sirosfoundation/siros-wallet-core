@@ -1,14 +1,20 @@
-//! A transaction data scheme rendered by PaSO's engine: the types under the scheme's own prefix,
-//! each declared by a credential's registration document as PaSO metadata, the way a PaSO
-//! credential declares its `transaction_data_types` (Proof Metadata §3), and rendered by View's
-//! generic renderer (View §2-4). [`SchemeProfile`] is its profile. The [`Scheme`] a wallet registers
-//! it with states what the scheme sets beyond PaSO's own rules: its prefix, its document key, its
-//! label limits, its response members, its request rules ([`Rule`]) and the types it presents as
-//! payments ([`SchemePayment`]).
+//! A transaction data scheme rendered by PaSO's engine: the types it serves, each declared as
+//! PaSO metadata the way a PaSO credential declares its `transaction_data_types` (Proof Metadata
+//! §3), and rendered by View's generic renderer (View §2-4). [`SchemeProfile`] is its profile.
+//! The [`Scheme`] a wallet registers it with states what the scheme sets beyond PaSO's own rules:
+//! the types it serves, where their metadata comes from, its label limits, its response members,
+//! its request rules ([`Rule`]) and the payload requirements PaSO's metadata cannot state
+//! ([`Requirement`]).
 //!
-//! The document a credential's registration holds under [`Scheme::document`]:
-//! `{"transaction_data_types": {type: metadata}}`, each metadata in PaSO's form. The wallet writes
-//! it for each credential that supports the scheme; the matcher reads it as written.
+//! The metadata document, `{"transaction_data_types": {type: metadata}}`, each metadata in PaSO's
+//! form, comes from one of two places ([`Source`]):
+//! - the credential's registration, which the wallet writes for each credential that supports the
+//!   scheme, and the matcher reads as written;
+//! - the deployment, which states it for every credential an entry names.
+//!
+//! A type's metadata may hold a `payment` parameter (Proof Metadata §3: "Additional parameters MAY
+//! be defined"), `{"counterparty": path, "amount": path, "required": [path]}`: the type then
+//! presents as PaSO's Payment rulebook presents one, with these claims.
 //!
 //! PaSO's request rules over its entries hold for the scheme's (Core §3, §7.1, §7.4.1), its
 //! entries' members being OpenID4VP's `type`, `credential_ids` and `transaction_data_hashes_alg`
@@ -17,9 +23,10 @@
 
 use siros_explain::Explain;
 use siros_i18n::Context;
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::detail;
 use siros_openid4vp::hash::{self, HashesAlgRule};
-use siros_openid4vp::ids::{InvalidId, QueryId, TypePrefix};
+use siros_openid4vp::ids::{InvalidId, QueryId, TransactionType, TypePrefix};
 use siros_openid4vp::json::{Node, Object};
 #[cfg(feature = "resolve")]
 use siros_openid4vp::plugins::{Answered, FetchedRecord};
@@ -38,9 +45,10 @@ use crate::entry::{self, Payload};
 #[cfg(feature = "resolve")]
 use crate::fault;
 use crate::labels::LabelLimits;
-use crate::outcome::{Outcome, Unsupported};
+use crate::outcome::{NotCompatible, Outcome, Unsupported};
+use crate::path::{at, concrete_text};
 use crate::render::{ItemBound, TransactionView, Typed};
-use crate::rulebook::{Family, PasoType, PaymentClaims};
+use crate::rulebook::{Family, PasoType};
 use crate::rules::{BindExcluded, EntryPosition};
 use crate::{Fetch, KnownResources, PasoFinding, caused, first_match, view};
 
@@ -64,18 +72,78 @@ pub enum Rule {
     OneCredential,
     /// The queries an entry names take one presentation: their `multiple` is not `true`.
     OnePresentation,
-    /// A credential whose registration holds the scheme's document answers only a query an
-    /// entry of the scheme names.
+    /// A credential that holds the scheme's metadata answers only a query an entry of the scheme
+    /// names: one whose registration holds the document, or every credential for a deployment's
+    /// document.
     Reserves,
+}
+
+/// The type identifiers a scheme serves, which the registry routes to its profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Types {
+    /// Every identifier under the prefix.
+    Prefix(&'static str),
+    /// The one identifier.
+    Exact(&'static str),
+}
+
+impl Types {
+    /// Whether the scheme serves the type identifier.
+    fn serve(self, kind: &str) -> bool {
+        match self {
+            Self::Prefix(prefix) => kind.starts_with(prefix),
+            Self::Exact(exact) => kind == exact,
+        }
+    }
+
+    /// Registers a profile of the scheme under its prefix, or for its one type identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidId`]: the prefix or the identifier is none.
+    pub fn register<H, P>(
+        self,
+        builder: &mut RegistryBuilder<H>,
+        profile: P,
+    ) -> Result<ProfileHandle, InvalidId>
+    where
+        H: Build,
+        P: HostedProfile<H>,
+    {
+        match self {
+            Self::Prefix(prefix) => {
+                let prefix = TypePrefix::parse(prefix)?;
+                let handle = builder.profile(profile);
+                builder.prefix(prefix, handle);
+                Ok(handle)
+            }
+            Self::Exact(kind) => {
+                let kind = TransactionType::parse(kind)?;
+                let handle = builder.profile(profile);
+                builder.exact(kind, handle);
+                Ok(handle)
+            }
+        }
+    }
+}
+
+/// Where a scheme's metadata document comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The credential's registration holds it under this key; a credential without it supports
+    /// none of the scheme's types.
+    Registration(&'static str),
+    /// The deployment states it, as JSON text, for every credential an entry names.
+    Deployment(&'static str),
 }
 
 /// What a scheme sets beyond PaSO's own rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scheme {
-    /// The prefix of the scheme's type identifiers, under which the registry routes its entries.
-    pub prefix: &'static str,
-    /// The key of the document a credential's registration holds for the scheme.
-    pub document: &'static str,
+    /// The type identifiers it serves.
+    pub types: Types,
+    /// Where its metadata document comes from.
+    pub source: Source,
     /// The maximum lengths of the labels its metadata writes.
     pub limits: LabelLimits,
     /// The response members of a proof placing members as Key Binding JWT claims; `None` when the
@@ -86,18 +154,68 @@ pub struct Scheme {
     pub elements: Option<&'static [Member]>,
     /// The rules beyond PaSO's.
     pub rules: &'static [Rule],
-    /// The types that present as a payment, rendered by PaSO's Payment rulebook; every other type
-    /// by View's generic renderer.
-    pub payments: &'static [SchemePayment],
+    /// The payload requirements its metadata cannot state.
+    pub requirements: &'static [Requirement],
 }
 
-/// A scheme's type that presents as a payment, with its claims.
+/// A requirement over a type's payload that PaSO's metadata cannot state: its `mandatory` holds
+/// unconditionally (Proof Metadata §3.1), and this claim is required only while another claim is
+/// present, or absent. A payload that breaks it leaves its entry not compatible (Core §7.4.2
+/// step 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SchemePayment {
+pub struct Requirement {
     /// The type identifier.
     pub kind: &'static str,
-    /// Its counterparty, its amount, and the claims its payload holds.
-    pub claims: PaymentClaims,
+    /// The claim required, by its member names.
+    pub claim: &'static [&'static str],
+    /// When the claim is required.
+    pub when: Condition,
+    /// The clause that states it.
+    pub cited: &'static str,
+}
+
+/// When a [`Requirement`] holds: while the claim at these member names is present, or absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition {
+    /// While the claim is present.
+    Present(&'static [&'static str]),
+    /// While the claim is absent.
+    Absent(&'static [&'static str]),
+}
+
+/// The concrete path of member names.
+fn concrete(keys: &'static [&'static str]) -> Vec<Concrete<'static>> {
+    keys.iter()
+        .map(|key| Concrete::Key((*key).into()))
+        .collect()
+}
+
+impl Requirement {
+    /// The requirement checked over a payload.
+    ///
+    /// # Errors
+    ///
+    /// [`NotCompatible::Required`] for a claim absent while the condition holds;
+    /// [`NotCompatible::Mismatch`] for a path that reads a member in a non-object.
+    fn check(&self, payload: &Node<'_>) -> Result<(), NotCompatible> {
+        let (keys, present) = match self.when {
+            Condition::Present(keys) => (keys, true),
+            Condition::Absent(keys) => (keys, false),
+        };
+        if at(payload, &concrete(keys))?.is_some() != present {
+            return Ok(());
+        }
+        let claim = concrete(self.claim);
+        if at(payload, &claim)?.is_some() {
+            return Ok(());
+        }
+        Err(NotCompatible::Required {
+            claim: concrete_text(&claim),
+            condition: concrete_text(&concrete(keys)),
+            present,
+            cited: self.cited,
+        })
+    }
 }
 
 impl Scheme {
@@ -106,15 +224,10 @@ impl Scheme {
         self.rules.contains(&rule)
     }
 
-    /// The type identifier with the rulebook that renders it: Payment for a type of
-    /// [`Scheme::payments`], else View.
-    fn rendered<'k>(&self, kind: &'k str) -> PasoType<'k> {
-        let family = self
-            .payments
-            .iter()
-            .find(|payment| payment.kind == kind)
-            .map_or(Family::View, |payment| Family::Payment(payment.claims));
-        PasoType::rendered_by(kind, family)
+    /// The type identifier with the rulebook that renders it: View, or Payment for a type whose
+    /// metadata holds a `payment` parameter ([`Typed::scheme`]).
+    fn rendered<'k>(kind: &'k str) -> PasoType<'k> {
+        PasoType::rendered_by(kind, Family::View)
     }
 
     /// The scheme's rules a request breaks over its entries, in entry order: for each entry its
@@ -268,26 +381,27 @@ impl SchemeProfile {
         &self.scheme
     }
 
-    /// Registers the profile under the scheme's prefix.
+    /// Registers the profile under the scheme's prefix, or for its one type identifier.
     ///
     /// # Errors
     ///
-    /// [`InvalidId`]: the prefix is none.
+    /// [`InvalidId`]: the prefix or the identifier is none.
     pub fn register<H>(self, builder: &mut RegistryBuilder<H>) -> Result<ProfileHandle, InvalidId>
     where
         H: Build,
         Self: HostedProfile<H>,
     {
-        let prefix = TypePrefix::parse(self.scheme.prefix)?;
-        let handle = builder.profile(self);
-        builder.prefix(prefix, handle);
-        Ok(handle)
+        self.scheme.types.register(builder, self)
     }
 
-    /// The credential's document, `None` for a credential without one.
+    /// The metadata document for the credential: its registration's, or the deployment's; `None`
+    /// for a credential whose registration holds none.
     fn document<'c>(&self, credential: &'c Credential<'_>) -> Result<Option<Node<'c>>, Fault> {
-        credential
-            .document(self.scheme.document)
+        let bytes = match self.scheme.source {
+            Source::Registration(key) => credential.document(key),
+            Source::Deployment(text) => Some(text.as_bytes()),
+        };
+        bytes
             .map(|bytes| {
                 PasoDocument::json(bytes).map_err(|e| caused(detail!("a scheme's document"), e))
             })
@@ -315,14 +429,32 @@ impl SchemeProfile {
         types: &'d Object<'d>,
         kind: &'d str,
     ) -> Option<Result<Typed<'d>, Outcome>> {
-        let given = types
-            .get(kind)
-            .filter(|_| kind.starts_with(self.scheme.prefix))?;
+        let given = types.get(kind).filter(|_| self.scheme.types.serve(kind))?;
         Some(Typed::scheme(
-            &self.scheme.rendered(kind),
+            &Scheme::rendered(kind),
             given,
             self.scheme.limits,
         ))
+    }
+
+    /// One entry rendered for a credential with the metadata the scheme's document lists for its
+    /// type, the scheme's requirements checked first: the view, or the outcome that keeps the
+    /// entry from rendering. The outer error is the wallet's own failure: a document it cannot
+    /// read, a text its context does not word.
+    ///
+    /// # Errors
+    ///
+    /// A [`Fault`]: the document does not read.
+    pub fn rendered(
+        &self,
+        entry: &Entry<'_>,
+        credential: &Credential<'_>,
+        env: &Env,
+        context: &Context,
+    ) -> Result<Result<TransactionView, Outcome>, Fault> {
+        let node = self.document(credential)?;
+        let types = node.as_ref().map(Self::types).transpose()?;
+        self.render(entry, types, env, context)
     }
 
     /// One entry rendered with the metadata its credential's document lists for its type.
@@ -340,16 +472,29 @@ impl SchemeProfile {
             return Ok(Err(crate::outcome::NotCompatible::PayloadNotObject.into()));
         };
         let kind = entry.kind().as_str();
-        match self.typed(types, kind) {
-            Some(Ok(typed)) => view(&typed, payload, env, context, self.bound, &|url: &str| {
-                self.resources.resolution(url)
-            }),
-            Some(Err(outcome)) => Ok(Err(outcome)),
-            None => Ok(Err(Unsupported::NotListed {
-                kind: self.scheme.rendered(kind).to_owned_type(),
+        let typed = match self.typed(types, kind) {
+            Some(Ok(typed)) => typed,
+            Some(Err(outcome)) => return Ok(Err(outcome)),
+            None => {
+                return Ok(Err(Unsupported::NotListed {
+                    kind: Scheme::rendered(kind).to_owned_type(),
+                }
+                .into()));
             }
-            .into())),
+        };
+        for requirement in self
+            .scheme
+            .requirements
+            .iter()
+            .filter(|requirement| requirement.kind == kind)
+        {
+            if let Err(broken) = requirement.check(payload.node()) {
+                return Ok(Err(broken.into()));
+            }
         }
+        view(&typed, payload, env, context, self.bound, &|url: &str| {
+            self.resources.resolution(url)
+        })
     }
 }
 
@@ -391,13 +536,17 @@ impl Profile for SchemeProfile {
         })
     }
 
-    /// [`Rule::Reserves`]: a credential whose registration holds the scheme's document.
+    /// [`Rule::Reserves`]: a credential that holds the scheme's metadata.
     fn reserves(
         &self,
         credential: &Credential<'_>,
         _additions: &dyn ViewAdditions,
     ) -> Result<bool, Fault> {
-        Ok(self.scheme.sets(Rule::Reserves) && credential.document(self.scheme.document).is_some())
+        let holds = match self.scheme.source {
+            Source::Registration(key) => credential.document(key).is_some(),
+            Source::Deployment(_) => true,
+        };
+        Ok(self.scheme.sets(Rule::Reserves) && holds)
     }
 }
 

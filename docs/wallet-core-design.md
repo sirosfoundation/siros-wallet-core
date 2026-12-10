@@ -298,7 +298,7 @@ plays `FromRef`.
 | siros-mdoc, siros-sdjwt | Read the session's binding facts; their `vp_formats_supported` members and their placement of a profile's members (`Format::placement`). siros-mdoc owns B.2.6's handover, the RFC 7638 thumbprint, ISO/IEC 18013-5's `SessionTranscript` and the `DeviceMac` module, with the core's `cbor`. siros-mdoc holds nym_auth's "Non-disclosure": a query for `bsc` or `psc` of `eu.nym_auth.v1` is invalid (`Undisclosable`), and no query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`. siros-sdjwt matches `vct_values` against the credential type's `extends` chain. |
 | siros-zkp-catalogues (`plugin`) | The `zkp_req` format: a nym_auth credential's registration under `zkp_req`, the query's rules (`zkp_req` §1, §2, the function catalogue, nym_auth's policy), the system the credential's layout selects, the card, nym_auth's `verifier_id` from the authenticated Verifier, the revalidation at the platform's clock, and the `ZkpPresentation` of the proof the host's prover makes, with its host module `NymSecrets`. The presentation waits on the device key's `SignAsk`, then on a `FormatAsk` that carries the prover's job on the wire (D2). |
 | siros-paso, siros-qes | Revalidate from resources the caller fetched; place their response members by the format's placement. siros-paso defines the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules, verifies an ad-hoc metadata JWT (Proof Metadata §5.3) with siros-x509's `x5c` chain behind its `resolve` feature, classifies an inherence factor as `bio_strong` or `bio_weak` (Risk Signal Registry §2.8), seals signals with `CoseEncrypt` and the core's `cbor` behind its `sealed-signals` feature, and renders another scheme's entries under that scheme's settings (`scheme`, section 4.10.3). |
-| siros-ts12 (new) | TS12's `payment` and `login_risk_transaction` under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, TS12's Key Binding JWT claims (section 4.10.2). |
+| siros-ts12 (new) | TS12 §4.3's four types under `urn:eudi:sca:`, each a PaSO metadata base document, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, the TS12 requirements PaSO's metadata cannot state, TS12's Key Binding JWT claims (section 4.10.2). |
 | siros-credman (new) | Android Credential Manager's sets over the core's consent plans, and their Standard and Payment entries (`AddEntryToSet`, `AddPaymentEntryToSetV2`) mapped from each drawn card and its transaction, for the matcher. |
 | siros-webuild (new) | WE BUILD's deployment rules beside its profile: CS-02 §8.2's Request Object claims (`Cs02Claims`, an `ObjectRule`) and CS-02 §8.3's error answer from the Response URI (`Cs02ErrorAnswer`, an `AnswerReader`). |
 | siros-testkit | The core's test doubles: a test prefix, a test response type, test response parameters, a test mode, a test hash algorithm, a test scope query, a test POST contribution, a test answer reader, a test Request Object rule, a test trust service, the core's modules, and `test_host!`, which assembles a host from module doubles. |
@@ -3879,18 +3879,35 @@ A TS12 entry renders with siros-paso's engine as the entry of a scheme equivalen
 (section 4.10.3). The wallet writes each served type's display definitions as PaSO metadata at
 registration. The matcher reads the Verifier's TS12 payload through that metadata's claim paths,
 as it reads a PaSO payload, and links no siros-ts12. PaSO's rules decide each entry. siros-ts12
-serves the two types of CS-12 §7.1 item 1, `urn:eudi:sca:payment:1` and
-`urn:eudi:sca:login_risk_transaction:1`, over SD-JWT VC credentials (TS12 §1.2).
+serves TS12 §4.3's four types over SD-JWT VC credentials (TS12 §1.2): `urn:eudi:sca:payment:1`,
+`urn:eudi:sca:login_risk_transaction:1`, `urn:eudi:sca:account_access:1` and
+`urn:eudi:sca:emandate:1`.
+
+**Base documents** (`types/*.json`, read by `base`). The owner, on 2026-12-10: transaction data
+types "are supposed to be soft coded using paso metadata". Each type is one PaSO metadata
+document, `{"transaction_data_types": {type: metadata}}`. Each claim names its path below
+`payload`, its PaSO `value_type`, and two parameters of the wallet (Proof Metadata §3:
+"Additional parameters MAY be defined"):
+- `shown`: `always` displays the field at every level and requires its labels; `declared` writes
+  it internal when the issuer's claims metadata omits it; absent, the field is left out then.
+- `value_template`: siros-paso's value template (section 4.10.3), each placeholder `{a.b}` naming
+  a field by its dotted path. The writer turns each into the position of that field's claim.
+
+A claim of `value_type` `label_only` is an object. The payment's document holds siros-paso's
+`payment` parameter (section 4.10.3). A base document that breaks this form is the build's
+defect: `compose` refuses with `ComposeError::Base`.
 
 **Registration** (`compose`). At issuance the caller fetches what TS12 §4.1.1 has the wallet
 retrieve: the credential's type metadata, and the documents its `claims_uri` and `ui_labels_uri`
-name. `compose(own, types, configured, fetched)` writes the registration document `ts12` when the
-metadata's `category` is `urn:eu:europa:ec:eudi:sua:sca` (TS12 §3, §3.2 step 1) and a configured
-attestation type is among the credential's `types` (reading 26); the WE BUILD build configures the
-three base types (CS-12 §7.1 item 2). Any other credential gets no document. The document is
+name. `compose(own, types, served, fetched)` writes the registration document `ts12` when the
+metadata's `category` is `urn:eu:europa:ec:eudi:sua:sca` (TS12 §3, §3.2 step 1) and the wallet
+serves the credential (`Served`): `Every` SCA attestation (TS12 §3), or those whose `types` name a
+configured attestation type (`Types`, reading 26). The WE BUILD build configures the three base
+types (CS-12 §7.1 item 2). Any other credential gets no document. The document is
 `{"transaction_data_types": {type: metadata}}`, one member per served type the credential's own
 metadata lists: its `claims` and `ui_labels`, each `*_uri` member replaced by the document
-fetched, written as PaSO's Proof Metadata under the display table below. TS12 defines no
+fetched, written as PaSO's Proof Metadata over the type's base document under the display table
+below, with the base document's `payment` parameter. TS12 defines no
 inheritance for either member, so a type that `extends` another contributes its own alone. Nothing
 is fetched at presentation (PaSO Proof Metadata §5).
 
@@ -3903,7 +3920,7 @@ holding the `MetadataError`) or whose `transaction_data_types` breaks TS12 §4.1
 | `ui_labels` without `affirmative_action_label` | `Affirmative` | §3.3.3 REQUIRED; §3.3.1: cease |
 | A payment's `amount` or `payee.name`, an action's `action`, or a claim at level 1 to 3 or none, without a `display` array | `Labels` | §3.3.1: cease without the labels |
 | `claims` no array; `ui_labels` no object | `ClaimsForm`; `CatalogueForm` | §3.3.2; §3.3.3 |
-| A claim without `path`; a path TS12's field tables do not list | `NoClaimPath`; `ClaimPath` | §3.3.2; §4.3 |
+| A claim without `path`; a path the type's base document does not list | `NoClaimPath`; `ClaimPath` | §3.3.2; §4.3 |
 | A level outside 1 to 4 | `Level` | §3.3.1 |
 | A `display` entry without `lang` and `label`; a UI label without `lang` and `value` | `ClaimLabels`; `UiLabels` | §3.3.2; §3.3.3 |
 
@@ -3911,13 +3928,24 @@ holding the `MetadataError`) or whose `transaction_data_types` breaks TS12 §4.1
 
 | Setting | Value | Source |
 | :-- | :-- | :-- |
-| `prefix` | `urn:eudi:sca:` | TS12 §4.3 |
-| `document` | `ts12`, the key `compose`'s document registers under | |
+| `types` | `Prefix("urn:eudi:sca:")` | TS12 §4.3 |
+| `source` | `Registration("ts12")`, the key `compose`'s document registers under | |
 | `limits` | Claim labels 60; title 50, affirmative 30, denial 30, hint 250; in extended grapheme clusters | Proof Metadata §3.3; TS12 §3.3.3 |
 | `claims` | `jti`, `response_mode`, `amr`, `transaction_data_hashes`, `transaction_data_hashes_alg` | TS12 §3.6, §1.2 |
 | `elements` | None: TS12 defines its binding as Key Binding JWT claims, so the matcher offers no mdoc for a TS12 entry | TS12 §1.2 |
 | `rules` | `Hashes`, `OneEntry`, `OneCredential`, `OnePresentation`, `Reserves` | the request rules below |
-| `payments` | `urn:eudi:sca:payment:1`: counterparty `payee.name`, amount `amount`; `amount`, `payee.name` and `payee.id` required | TS12 §4.3.1; PaSO Payment §1 |
+| `requirements` | `REQUIREMENTS`, below | TS12 §4.3.3, §4.3.4 |
+
+**Requirements** (`REQUIREMENTS`, a rule of the plug-in). PaSO's `mandatory` holds
+unconditionally (Proof Metadata §3.1), and no member of PaSO draft 2 states a claim required
+while another is present or absent. These requirements carry the rules `main` checked. A payload
+that breaks one leaves its entry not compatible (`NotCompatible::Required`):
+
+| Type | Claim | While | Source |
+| :-- | :-- | :-- | :-- |
+| `account_access` | `aisp.legal_name`, `aisp.brand_name`, `aisp.domain_name` | `aisp` present | TS12 §4.3.3 |
+| `emandate` | `purpose` | `payment_payload` absent | TS12 §4.3.4 |
+| `emandate` | `payment_payload.amount`, `payment_payload.payee.name`, `payment_payload.payee.id` | `payment_payload` present | TS12 §4.3.4 names §4.3.1's type; Payment §1 |
 
 **Request rules.** PaSO's entry rules hold for a TS12 entry: a signed request (Core §3), a
 `payload` object (Core §7.1), and no member beyond `type`, `credential_ids`,
@@ -3936,8 +3964,8 @@ credential holding a `ts12` document (`Profile::reserves`), which the writer wri
 attestation alone, and the matcher offers one only for the query a TS12 entry names. `OneEntry`,
 `OneCredential` and `OnePresentation` then leave one such query, one credential for it.
 
-A type under `urn:eudi:sca:` the document does not list, `account_access` and `emandate` among
-them, leaves the credential without an entry, as an unlisted PaSO type does. CS-12 §8.1 has the
+A type under `urn:eudi:sca:` the document does not list leaves the credential without an entry,
+as an unlisted PaSO type does. CS-12 §8.1 has the
 wallet cease and inform the Holder; phase 2's `NoCandidate` names the reason.
 
 **Display** (TS12 §3.3.1 to §3.3.3, written as PaSO metadata; PaSO View §2 to §4 render it):
@@ -3956,20 +3984,22 @@ wallet cease and inform the Holder; phase 2's `NoCandidate` names the reason.
 | `security_hint` | Shown exactly; absent, none | Proof Metadata §3.2 |
 | Order | The claims metadata's | View §2 |
 
-A payment renders under PaSO's Payment rulebook with the `payments` setting's claims. `payee.name`
-and `amount` name the payment header, and an absent `transaction_title` takes the wallet's payment
+A payment renders under PaSO's Payment rulebook with the claims of its base document's `payment`
+parameter. `payee.name` and `amount` name the payment header, and an absent `transaction_title` takes the wallet's payment
 title. Credential Manager shows a Payment entry (PSD2 dynamic linking). A
-login renders under View's rulebook.
+login, an account access and an e-mandate render under View's rulebook.
 
-**Values.** Each field takes the PaSO value type below, which View §3 reads. A JSON number shows
-through a value template (section 4.10.3), its claim's own position written `{own}` and
-`currency`'s `{currency}`:
+**Values.** Each field takes the PaSO value type its base document states, which View §3 reads.
+A JSON number shows through a value template (section 4.10.3), written `{own}` below for the
+claim's own position and `{currency}` for the position of the currency beside it. An e-mandate's
+`payment_payload` holds a payment's fields, its amounts under `payment_payload.currency`:
 
-| Field (TS12 §4.3.1, §4.3.2) | TS12 | PaSO value type |
+| Field (TS12 §4.3.1 to §4.3.4) | TS12 | PaSO value type |
 | :-- | :-- | :-- |
-| `transaction_id`, `service`, `action`, `payee.name`, `payee.id`, `pisp.*` | string | text |
+| `transaction_id`, `service`, `action`, `payee.name`, `payee.id`, `pisp.*`, `aisp.*`, `description`, `reference_number`, `creditor_id`, `purpose` | string | text |
 | `date_time` | string | `iso_date_time` |
-| `payee`, `pisp`, `recurrence`, `recurrence.mit_options` | object | `label_only` |
+| An e-mandate's `start_date`, `end_date`: a date or a date and time | string | text, shown as written (the owner's decision O9) |
+| `payee`, `pisp`, `aisp`, `payment_payload`, `recurrence`, `recurrence.mit_options` | object | `label_only` |
 | `payee.logo` | string | `image` |
 | `payee.website` | string | `url` |
 | `execution_date`, `recurrence.start_date`, `recurrence.end_date` | string | `iso_date` |
@@ -4018,7 +4048,7 @@ format.
   integer and non-negative decimal forms, ISO 20022 frequency codes, `execution_date` beside
   `recurrence`, closed objects, `payee.logo#integrity` required beside an https logo;
 - `extends` of `transaction_data_types` and `category`;
-- a `transaction_data_types` key other than a built-in type's URN: TS12 §2.3 allows any URI and
+- a `transaction_data_types` key other than a base document's type: TS12 §2.3 allows any URI and
   defines no routing from it to a wallet's handler;
 - several TS12 entries, or several credential ids in one (`OneEntry`, `OneCredential`);
 - TS12 §3.1's unsigned path (PaSO Core §3);
@@ -4033,20 +4063,13 @@ The transaction log of TS12 §5.3 is the caller's, optional under CS-12 §7.3 it
 ```rust
 /// TS12's settings of siros-paso's engine.
 pub const SCHEME: Scheme = Scheme {
-    prefix: "urn:eudi:sca:",
-    document: "ts12",
+    types: Types::Prefix("urn:eudi:sca:"),
+    source: Source::Registration(DOCUMENT),
     limits: LIMITS,
     claims: Some(&KEY_BINDING),
     elements: None,
     rules: &[Rule::Hashes, Rule::OneEntry, Rule::OneCredential, Rule::OnePresentation, Rule::Reserves],
-    payments: &[SchemePayment {
-        kind: "urn:eudi:sca:payment:1",
-        claims: PaymentClaims {
-            counterparty: &["payee", "name"],
-            amount: &["amount"],
-            required: &[&["amount"], &["payee", "name"], &["payee", "id"]],
-        },
-    }],
+    requirements: &REQUIREMENTS,
 };
 
 /// A `vct` value a credential's `types` may name, non-empty, fixed with `checked!`.
@@ -4055,14 +4078,14 @@ pub struct AttestationType(&'static str);
 pub struct FetchedDocument(Node<'static>);
 /// What `compose` writes; `content` gives its `DocumentBytes`.
 pub struct ComposedDocument(Vec<u8>);
-/// The built-in types served (CS-12 §7.1 item 1).
-pub enum Ts12Type { Payment, LoginRisk }
+/// The SCA attestations the wallet serves: every one (TS12 §3), or those of configured types.
+pub enum Served<'s> { Every, Types(&'s AllOf<AttestationType>) }
 /// `claims` or `ui_labels`, in `ComposeError::Both` and `UriForm`.
 pub enum TwinnedMember { Claims, UiLabels }
 
-/// The registration document of an SCA attestation of a configured type; `None` for any other
+/// The registration document of an SCA attestation the wallet serves; `None` for any other
 /// credential.
-pub fn compose(own: &Node<'_>, types: &[&str], configured: &AllOf<AttestationType>,
+pub fn compose(own: &Node<'_>, types: &[&str], served: Served<'_>,
                fetched: &Keyed<HttpsUrl, FetchedDocument>)
     -> Result<Option<ComposedDocument>, ComposeError>;
 
@@ -4087,27 +4110,35 @@ impl<H: Has<dyn RandomIds>> ProfileHost<H> for Ts12Profile { /* the SchemeProfil
 #### 4.10.3 siros-paso's `scheme`
 
 siros-paso's `scheme` (feature `scheme`) renders the entries of a scheme whose display
-definitions a credential's registration document holds as PaSO metadata, under the scheme's
-settings. siros-paso holds no TS12 code: TS12 enters as the values of a `Scheme`.
+definitions a metadata document holds as PaSO metadata, under the scheme's settings. siros-paso
+holds no TS12 code: TS12 enters as the values of a `Scheme`.
 
-- `Scheme { prefix, document, limits, claims, elements, rules, payments }`: the prefix the
-  registry routes the scheme's entries under; the key of the document a credential's
-  registration holds for the scheme, `{"transaction_data_types": {type: metadata}}`; the
+- `Scheme { types, source, limits, claims, elements, rules, requirements }`: the type identifiers
+  the registry routes to the scheme (`Types::Prefix`, or `Types::Exact` for one identifier);
+  where its metadata document `{"transaction_data_types": {type: metadata}}` comes from
+  (`Source::Registration(key)`, the document a credential's registration holds under the key, or
+  `Source::Deployment(text)`, the deployment's document for every credential an entry names); the
   `LabelLimits` every label meets; the response members a Key Binding JWT or a name space
   carries, `None` when the scheme defines none for that placement; the `Rule`s the scheme adds to
-  PaSO's; the types that present as payments, each a `SchemePayment { kind, claims }`.
-- `PaymentClaims { counterparty, amount, required }` are a payment type's claims: those its
-  header shows and those its payload holds. The Payment rulebook carries them
-  (`Family::Payment(claims)`, `Rulebook::Payment(claims)`); PaSO's own are `PAYMENT_CLAIMS`
-  (Payment §1).
+  PaSO's; the `Requirement`s below.
+- A type's metadata may hold a `payment` parameter, `{"counterparty": path, "amount": path,
+  "required": [path]}`, each path an array of member names. The type then renders under the
+  Payment rulebook with these claims (`PaymentClaims::read`, `Rulebook::Payment(claims)`); a
+  parameter of another form leaves the type unsupported (`Unsupported::Payment`). PaSO's own type
+  takes `PAYMENT_CLAIMS` (Payment §1, `Family::Payment`). Any other type renders under View.
+- A `Requirement { kind, claim, when, cited }` asks a claim of a type's payload while another
+  claim is present or absent (`Condition`): a rule PaSO's unconditional `mandatory` cannot state.
+  A payload that breaks one leaves its entry not compatible (`NotCompatible::Required`), before
+  View renders it.
 - `SchemeProfile::new(scheme)` is the scheme's profile, with `with_resource` and `with_bound` as
-  `PasoProfile`'s, and `register` under the scheme's prefix. `refusals`: PaSO's entry rules over the four members OpenID4VP §5.1 and Core §7.1 list,
+  `PasoProfile`'s, and `register` under the scheme's `types`. `rendered` renders one entry for a
+  credential and gives the `Outcome` that keeps it from rendering, as `PasoProfile::render` does. `refusals`: PaSO's entry rules over the four members OpenID4VP §5.1 and Core §7.1 list,
   then the scheme's (`SchemeRule`). `members`: the scheme's `claims` or `elements`. `bind`: a
   presentation that cannot carry the members excludes the credential (`BindExcluded::Carriage`);
   else the first entry, in array order, that renders from the metadata the document lists for its
-  type, under the Payment rulebook with its claims for a type of `payments` and View's rulebook
-  otherwise, attesting nothing. `reserves`: a credential holding the document, when the rules
-  hold `Reserves`. Under `resolve`, its inherent `wanted`, `revalidate` and `informed` are PaSO's
+  type, under the Payment rulebook for a type with a `payment` parameter and View's rulebook
+  otherwise, attesting nothing. `reserves`: a credential holding the scheme's metadata, when the
+  rules hold `Reserves`. Under `resolve`, its inherent `wanted`, `revalidate` and `informed` are PaSO's
   phase 2 over the payload's https images. A matcher registers the profile itself. A wallet
   registers the scheme's wallet profile, siros-ts12's `Ts12Profile` for TS12, whose `ProfileHost`
   calls those three and writes the authentication need and the response members. The profile
@@ -5756,15 +5787,17 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `BoundApi` | `profile` | A rendering's `Bound` | Fixed (relational rule outside a step): `bound` takes `BoundEntries`, which `BoundEntries::select` makes from the offered entries; crate-private |
 | `ViewApi` | `profile` | Renders display rules through the wallet's context; reads a claim value by its value type (View §3) | Holds: a trait; refuses with `NotCompatible` |
 | `Paso` | `profile` | The wallet's version and its risk signals' last measurements (PaSO Core §6.1, Risk Signals §2.3) | Holds: a trait |
-| `Scheme` | `profile` | A scheme's settings beyond PaSO's rules: its prefix, its document's key, its label limits, its response members per placement, its rules, its payment types | Holds: public fields of `'static` and checked types; a matcher writes one as a literal |
-| `SchemePayment` | `profile` | A scheme's type that presents as a payment, with its `PaymentClaims` | Holds: public fields of `'static` types |
-| `PaymentClaims` | `profile` | A payment type's counterparty and amount claims, which its header shows, and the claims its payload holds | Holds: public fields of `'static` claim paths; the Payment rulebook's variant carries them |
+| `Scheme` | `profile` | A scheme's settings beyond PaSO's rules: its types, its metadata's source, its label limits, its response members per placement, its rules, its requirements | Holds: public fields of `'static` and checked types; a matcher writes one as a literal |
+| `Types` | `profile` | The type identifiers a scheme serves: a prefix, or one identifier | Holds: an enum; `register` routes a profile by it |
+| `Source` | `profile` | Where a scheme's metadata document comes from: a registration's document key, or the deployment's text | Holds: an enum of `'static` values |
+| `Requirement` | `profile` | A claim a scheme's type requires while another claim is present or absent (`Condition`) | Holds: public fields of `'static` values |
+| `PaymentClaims` | `profile` | A payment type's counterparty and amount claims, which its header shows, and the claims its payload holds | Holds: public fields, each fixed by the build (`PAYMENT_CLAIMS`) or read from a scheme's `payment` parameter; the Payment rulebook's variant carries them |
 | `Rule` | `profile` | A request rule a scheme adds to PaSO's | Holds: an enum whose every variant is a rule |
 | `SchemeRule` | `profile` | One variant per scheme rule a request breaks, each with its code | Holds: a refusal enum, one variant per rule |
 | `SchemeProfile` | `profile` | A scheme's profile, with the https resources the wallet fetched and View §2's item bound | Holds: private fields; `new` takes a `Scheme`; under the feature `scheme` |
-| `Ts12Type` | `profile` | One of the two built-in TS12 types (CS-12 §7.1 item 1) | Holds: an enum whose every variant is a type |
-| `Ts12TypeApi` | `profile` | Reads a type from its URN | Holds: the inherent methods of `Ts12Type`; `of(&str) -> Option` |
-| `ComposeError` | `profile` | One variant per composition rule (TS12 §4.1), and the display rule a served type breaks (`Metadata`) | Holds: a refusal enum, one variant per rule |
+| `Served` | `profile` | The SCA attestations the wallet serves TS12's types for: every one, or those of configured types | Holds: an enum |
+| `BaseError` | `profile` | One variant per rule of a base document's form, the build's defect | Holds: a refusal enum, one variant per rule |
+| `ComposeError` | `profile` | One variant per composition rule (TS12 §4.1), the display rule a served type breaks (`Metadata`), and a base document's (`Base`) | Holds: a refusal enum, one variant per rule |
 | `FetchedDocument` | `profile` | A document fetched for a `_uri` member: JSON with unique member names | Holds: private; `parse -> Result<_, JsonError>` |
 | `ComposedDocument` | `profile` | A registration's `ts12` document | Holds: private; only `compose` makes one |
 | `TwinnedMember` | `profile` | A member TS12 §4.1 lets a type write inline or by a `_uri` twin | Holds: an enum whose every variant is such a member |
@@ -5772,16 +5805,17 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ComposedDocumentApi` | `profile` | Reads a registration's content | Holds: the inherent `content`, a `DocumentBytes` |
 | `ComposeApi` | `profile` | Writes a credential's registration document from its own type metadata | Holds: a free function; `None` for a credential that is no SCA attestation of a configured type |
 | `MetadataError` | `profile` | One variant per TS12 §3.3 rule a type's display definitions break | Holds: a refusal enum, one variant per rule |
-| `TypeMetadata` | `profile` | A built-in type's field table, claims and catalogue under TS12 §3.3 | Holds: crate-private; only its `parse` makes one, for a served type |
-| `Field` | `profile` | A field of a type's table: its path and role | Holds: crate-private; the tables' constants |
-| `Role` | `profile` | An object shown by its label alone, or a leaf under the display rules | Holds: crate-private; an enum |
-| `ValueType` | `profile` | The PaSO value type a leaf states | Holds: crate-private; an enum |
+| `TypeMetadata` | `profile` | A served type's base document, claims and catalogue under TS12 §3.3 | Holds: crate-private; only its `parse` makes one, for a served type |
+| `BaseType` | `profile` | A type's base document read: its identifier, fields and `payment` parameter | Holds: crate-private; only `base::types` makes one |
+| `Field` | `profile` | A field of a base document: its path and role | Holds: crate-private; read from a base document |
+| `Role` | `profile` | An object shown by its label alone, or a leaf with its value type, value template and show rule | Holds: crate-private; an enum |
+| `Piece` | `profile` | A piece of a base value template: text, or the field a placeholder names | Holds: crate-private; an enum |
 | `Shown` | `profile` | What the display rules ask of a leaf: always, declared, or when held | Holds: crate-private; an enum |
 | `Label` | `profile` | A label with its tag as TS12 means it | Holds: crate-private fields |
 | `Claim` | `profile` | A claim of the claims metadata: its field and the labels TS12 §3.3.1 displays it under; `None` keeps the field internal | Holds: crate-private fields |
 | `Catalogue` | `profile` | The UI labels PaSO reads: title, the required `affirmative_action_label`, denial, hint | Holds: crate-private fields |
-| `FieldPath` | `profile` | A member of TS12's field tables | Holds: private; the crate's constants |
-| `TranslateApi` | `profile` | A served type's metadata in PaSO's form | Holds: crate-private; `paso_metadata` takes a `TypeMetadata`, which holds its type's field table |
+| `FieldPath` | `profile` | A field of a base document by its dotted path below `payload` | Holds: private; read from a base document |
+| `TranslateApi` | `profile` | A served type's metadata in PaSO's form | Holds: crate-private; `paso_metadata` takes a `TypeMetadata`, which holds its type's base document |
 | `AmrCategory` | `profile` | An `amr` category of TS12 §3.6 | Holds: an enum whose every variant is a category |
 | `AmrMethod` | `profile` | A method of TS12 §3.6, with the category holding it | Holds: an enum; `category()` and `name()` follow from the variant |
 | `AmrApi` | `profile` | The `amr` object of a factor | Holds: a trait; returns an `AmrMethod` |
@@ -6699,10 +6733,11 @@ code) and the member its text names, so a crash or another rule fails it.
 | The POST and the DC API protocols | U11 (a JWE after a GET; a JWE after a POST without `EncryptedRequests`, which posted no key; a JWE whose `alg` `RequestDecryption::decrypts` does not state; one that does not decrypt under the posted key); U1 for the unsigned protocol under `SIGNED` | 5 |
 | TS12's settings, request | `SchemeRule::{NoHashes, Second, CredentialIds, Hashes, Multiple}`; PaSO's `PayloadNotObject` and `Unsigned` over a TS12 entry | 7 |
 | siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
+| siros-ts12, requirements | `NotCompatible::Required` for each of `REQUIREMENTS`' seven rows | 7 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **260** |
+| **Total** | | **267** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

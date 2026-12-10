@@ -99,7 +99,7 @@ fn held_under(metadata: &str) -> Held {
             "https://issuer.bank.example/credentials/sca/iban/1.0",
             "https://webuildconsortium.eu/sca/sca-iban/1.0",
         ],
-        &configured,
+        siros_ts12::Served::Types(&configured),
         &Keyed::empty(),
     )
     .expect("composes")
@@ -112,7 +112,7 @@ fn held_under(metadata: &str) -> Held {
     .with_issued()
     .expect("the issued SD-JWT");
     card.documents.push((
-        siros_ts12::SCHEME.document.to_owned(),
+        siros_ts12::DOCUMENT.to_owned(),
         document.content().as_bytes().to_vec(),
     ));
     card

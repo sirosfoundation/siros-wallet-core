@@ -5,8 +5,8 @@
 mod common;
 
 use common::{
-    CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry, bound_in, composed, context, credential,
-    document, env, parameters, profile, with_signed, with_unsigned,
+    CS12_IBAN, CS12_USER, SCA_ACCOUNT, TESTBED_IBAN, bound_entry, bound_in, composed, context,
+    credential, document, env, parameters, profile, with_signed, with_unsigned,
 };
 use siros_openid4vp::hash::HashesAlgRule;
 use siros_openid4vp::ids::QueryId;
@@ -18,10 +18,11 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::entry::EntryRule;
 use siros_paso::metadata::UiKey;
+use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::rules::{BindExcluded, EntryPosition, PasoRule};
 use siros_paso::scheme::SchemeRule;
 use siros_syntax::{AllOf, Entry, Keyed};
-use siros_ts12::{ComposeError, FetchedDocument, MetadataError, Ts12Type, TwinnedMember, compose};
+use siros_ts12::{ComposeError, FetchedDocument, MetadataError, Served, TwinnedMember, compose};
 
 const LOGIN: &str = "urn:eudi:sca:login_risk_transaction:1";
 const BASE: &str = "https://webuildconsortium.eu/sca/sca-user/1.0";
@@ -234,10 +235,9 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
     ];
     for (own, holds) in table {
         match composed(&own) {
-            Err(ComposeError::Metadata {
-                kind: Ts12Type::Payment,
-                error,
-            }) => assert!(holds(&error), "{own}: {error:?}"),
+            Err(ComposeError::Metadata { kind, error }) if kind == "urn:eudi:sca:payment:1" => {
+                assert!(holds(&error), "{own}: {error:?}");
+            }
             other => panic!("{own}: {other:?}"),
         }
     }
@@ -258,7 +258,7 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
     let other = compose(
         &metadata,
         &["https://example.com/other"],
-        &configured,
+        Served::Types(&configured),
         &Keyed::empty(),
     );
     assert_eq!(other, Ok(None));
@@ -430,7 +430,7 @@ fn the_composition_replaces_each_uri_member_or_refuses() {
         compose(
             &Node::parse(own).expect("JSON"),
             &[BASE],
-            &configured,
+            Served::Types(&configured),
             &fetched,
         )
         .map(|composed| {
@@ -476,4 +476,76 @@ fn the_composition_replaces_each_uri_member_or_refuses() {
         Err(ComposeError::Types)
     );
     assert!(composed(CS12_IBAN).is_ok());
+}
+
+/// TS12 §4.3.3 and §4.3.4's requirements that PaSO's metadata cannot state
+/// (`siros_ts12::REQUIREMENTS`): each payload that breaks one is not compatible, naming the claim
+/// it lacks, and renders for no credential.
+#[test]
+fn each_requirement_a_payload_breaks_leaves_its_entry_not_compatible() {
+    const ACCESS: &str = "urn:eudi:sca:account_access:1";
+    const MANDATE: &str = "urn:eudi:sca:emandate:1";
+    let aisp = |members: &str| format!(r#"{{"transaction_id": "a", "aisp": {{{members}}}}}"#);
+    let collection = |members: &str| {
+        format!(r#"{{"transaction_id": "m", "payment_payload": {{"currency": "EUR"{members}}}}}"#)
+    };
+    let table: [(&str, String, &str); 7] = [
+        (
+            ACCESS,
+            aisp(r#""brand_name": "B", "domain_name": "d.example""#),
+            "['aisp', 'legal_name']",
+        ),
+        (
+            ACCESS,
+            aisp(r#""legal_name": "L", "domain_name": "d.example""#),
+            "['aisp', 'brand_name']",
+        ),
+        (
+            ACCESS,
+            aisp(r#""legal_name": "L", "brand_name": "B""#),
+            "['aisp', 'domain_name']",
+        ),
+        (
+            MANDATE,
+            r#"{"transaction_id": "m", "start_date": "2026-12-01"}"#.to_owned(),
+            "['purpose']",
+        ),
+        (
+            MANDATE,
+            collection(r#", "payee": {"name": "N", "id": "I"}"#),
+            "['payment_payload', 'amount']",
+        ),
+        (
+            MANDATE,
+            collection(r#", "payee": {"id": "I"}, "amount": 1"#),
+            "['payment_payload', 'payee', 'name']",
+        ),
+        (
+            MANDATE,
+            collection(r#", "payee": {"name": "N"}, "amount": 1"#),
+            "['payment_payload', 'payee', 'id']",
+        ),
+    ];
+    let env = env(&["en"]);
+    let document = document(SCA_ACCOUNT);
+    let held = credential(Some(&document));
+    for (kind, payload, lacking) in table {
+        let written = entry(kind, r#""sca""#, ALG, &format!(r#", "payload": {payload}"#));
+        with_signed(&parameters(&[&written], ""), |request| {
+            let entry = request.entries().first().expect("the entry");
+            let rendered = profile()
+                .rendered(entry, &held, &env, context(&env))
+                .expect("no fault");
+            let Err(Outcome::NotCompatible(NotCompatible::Required { claim, .. })) = &rendered
+            else {
+                panic!("{kind} {payload}: {rendered:?}");
+            };
+            assert_eq!(claim.repr_text(), lacking, "{kind} {payload}");
+        });
+        assert!(no_entry(&bound_entry(SCA_ACCOUNT, &written, &["en"])));
+    }
+    // The same entries whole render.
+    let whole = aisp(r#""legal_name": "L", "brand_name": "B", "domain_name": "d.example""#);
+    let held = entry(ACCESS, r#""sca""#, ALG, &format!(r#", "payload": {whole}"#));
+    assert!(bound_entry(SCA_ACCOUNT, &held, &["en"]).is_ok());
 }

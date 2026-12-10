@@ -35,7 +35,9 @@ use crate::markdown;
 use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
-use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, PaymentClaims, Rulebook};
+use crate::rulebook::{
+    Family, GenericSubtype, MandateSubtype, PAYMENT_CLAIMS, PasoType, PaymentClaims, Rulebook,
+};
 use crate::template::{Reads, Template};
 use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
@@ -203,7 +205,7 @@ pub(crate) fn laid_out(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Typed<'m> {
     metadata: Metadata<'m>,
-    rulebook: Rulebook,
+    rulebook: Rulebook<'m>,
     limits: LabelLimits,
 }
 
@@ -224,18 +226,24 @@ impl<'m> Typed<'m> {
     }
 
     /// A scheme's type: [`Typed::parse`], its claims' value templates read
-    /// ([`Metadata::scheme`]).
+    /// ([`Metadata::scheme`]). A type whose metadata holds a `payment` parameter presents as a
+    /// payment with the claims it names ([`PaymentClaims::read`]); View renders any other.
     ///
     /// # Errors
     ///
-    /// As [`Typed::parse`].
+    /// As [`Typed::parse`], and [`Unsupported::Payment`] for a `payment` parameter outside its
+    /// form.
     #[cfg(feature = "scheme")]
     pub(crate) fn scheme(
         kind: &PasoType<'m>,
         given: &'m Node<'m>,
         limits: LabelLimits,
     ) -> Result<Self, Outcome> {
-        Self::read(kind, given, limits, Metadata::scheme)
+        let mut typed = Self::read(kind, given, limits, Metadata::scheme)?;
+        if let Some(payment) = given.get("payment") {
+            typed.rulebook = Rulebook::Payment(PaymentClaims::read(payment)?);
+        }
+        Ok(typed)
     }
 
     fn read(
@@ -259,7 +267,7 @@ impl<'m> Typed<'m> {
                 )
             }
             Family::View => (metadata(given, limits)?, Rulebook::View),
-            Family::Payment(claims) => (metadata(given, limits)?, Rulebook::Payment(claims)),
+            Family::Payment => (metadata(given, limits)?, Rulebook::Payment(PAYMENT_CLAIMS)),
             Family::Generic => {
                 let metadata = metadata(given, limits)?;
                 (metadata, Rulebook::Generic(GenericSubtype::of(kind)?))
@@ -406,7 +414,7 @@ impl<'r> Request<'r> {
             ui_labels.insert(UiLabels::SECURITY_HINT, hint);
         }
         let payment = match rulebook {
-            Rulebook::Payment(claims) => payment_rows(&rows, *claims),
+            Rulebook::Payment(claims) => payment_rows(&rows, claims),
             _ => None,
         };
         Ok(TransactionView {
@@ -738,7 +746,7 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
 /// A payment's header rows: the rows at its counterparty and amount claims, when both show a text.
 /// Each claim shows in one row at most: its path holds no wildcard, and no two claims share a path
 /// ([`Unsupported::PathTwice`], Proof Metadata §3.3).
-fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> {
+fn payment_rows(rows: &[ViewRow], claims: &PaymentClaims<'_>) -> Option<PaymentRows> {
     let at_path = |keys: &[&str]| {
         rows.iter().position(|row| {
             row.item.id.len() == keys.len()
@@ -754,8 +762,8 @@ fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> 
         rows.get(position)
             .is_some_and(|row| matches!(row.item.value, Some(DisplayValue::Text(_))))
     };
-    let merchant = at_path(claims.counterparty)?;
-    let amount = at_path(claims.amount)?;
+    let merchant = at_path(claims.counterparty.keys())?;
+    let amount = at_path(claims.amount.keys())?;
     (texted(merchant) && texted(amount)).then_some(PaymentRows {
         merchant: RowPosition(merchant),
         amount: RowPosition(amount),

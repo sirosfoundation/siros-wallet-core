@@ -327,12 +327,20 @@ All notable changes to this workspace. The format follows
 - `Number::decimal` reads a JSON number's exact decimal value (`Decimal`, with `literal` and
   `at_scale`); the claims kit writes a claim's number through it.
 - `siros-paso`'s Payment rulebook carries its claims (`PaymentClaims`: the counterparty and amount
-  its header shows, the claims its payload holds); PaSO's are `PAYMENT_CLAIMS`.
-- `siros-ts12` does the wallet's part of TS12's `urn:eudi:sca:payment:1` and
-  `urn:eudi:sca:login_risk_transaction:1`. `compose` writes the registration document `ts12` of an
-  SCA attestation (TS12 §3) of a configured `AttestationType`: each served type's display
-  definitions as PaSO metadata, its `_uri` members replaced by the documents fetched.
-  `MetadataError` and `ComposeError` name the rule a definition breaks. `SCHEME` holds TS12's
+  its header shows, the claims its payload holds); PaSO's are `PAYMENT_CLAIMS`. A scheme's type
+  presents as a payment when its metadata holds a `payment` parameter naming those claims.
+- siros-paso's `Scheme` states its types (`Types::Prefix` or `Types::Exact`), its metadata's
+  source (`Source::Registration` or `Source::Deployment`) and its `Requirement`s: a claim
+  required while another is present or absent, which PaSO's metadata cannot state
+  (`NotCompatible::Required`). `SchemeProfile::rendered` gives an entry's outcome.
+- `siros-ts12` does the wallet's part of TS12 §4.3's four types: `urn:eudi:sca:payment:1`,
+  `urn:eudi:sca:login_risk_transaction:1`, `urn:eudi:sca:account_access:1` and
+  `urn:eudi:sca:emandate:1`. Each type is a PaSO metadata document under `types/`. `compose`
+  writes the registration document `ts12` of an SCA attestation (TS12 §3) the wallet serves
+  (`Served`): each served type's display definitions as PaSO metadata over its document, its
+  `_uri` members replaced by the documents fetched. An e-mandate's `start_date` and `end_date`
+  show as written. `MetadataError` and `ComposeError` name the rule a definition breaks.
+  `REQUIREMENTS` holds TS12 §4.3.3's and §4.3.4's conditional members. `SCHEME` holds TS12's
   settings, a payment's header showing `payee.name` and `amount`; `Ts12Profile` is
   `SchemeProfile::new(SCHEME)` with phase 2's `jti`, `response_mode`, `amr` (`AmrMethod`) and
   hashes. The matcher links no siros-ts12. TS12's amounts, JSON numbers, show with the payment's

@@ -6,9 +6,9 @@
 
 mod common;
 
-use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
+use common::{CS12_IBAN, CS12_USER, SCA_ACCOUNT, TESTBED_IBAN, bound_entry};
 use siros_openid4vp::plugins::{Bound, NoCandidate};
-use siros_openid4vp::rows::{DisplayValue, RawValue};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, RawValue};
 use siros_paso::outcome::Excluded;
 
 const CS12_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"],
@@ -44,6 +44,28 @@ fn rows(bound: &Bound) -> Vec<(String, String)> {
             (item.label.to_string(), value)
         })
         .collect()
+}
+
+/// Every item, a group's items after its own, each as its label and its value's text; a label
+/// alone shows no value.
+fn shown(bound: &Bound) -> Vec<(String, Option<String>)> {
+    fn walk(items: &[DisplayItem], out: &mut Vec<(String, Option<String>)>) {
+        for item in items {
+            let value = item.value.as_ref().map(|value| match value {
+                DisplayValue::Text(text) => text.to_string(),
+                other => panic!("a text value: {other:?}"),
+            });
+            out.push((item.label.to_string(), value));
+            walk(&item.items, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&bound.transaction.items, &mut out);
+    out
+}
+
+fn row(label: &str, value: Option<&str>) -> (String, Option<String>) {
+    (label.to_owned(), value.map(str::to_owned))
 }
 
 /// The payment header's counterparty and amount, as plain text.
@@ -348,4 +370,68 @@ fn i33_one_entry_takes_the_generic_tag() {
     let generic = beside("EN", "Approve");
     assert_eq!(confirm(&generic, "en-GB"), "Confirm");
     assert_eq!(confirm(&generic, "en"), "Approve");
+}
+
+/// TS12 §4.3.3: an account access shows the AISP's three members under its label, and the
+/// description; `transaction_id` and `date_time`, which the metadata leaves out, stay internal
+/// (section 4.10.2). The metadata's title and confirm label show.
+#[test]
+fn an_account_access_presents_its_aisp_and_its_description() {
+    let entry = r#"{"type": "urn:eudi:sca:account_access:1", "credential_ids": ["sca"],
+      "transaction_data_hashes_alg": ["sha-256"],
+      "payload": {"transaction_id": "a1", "date_time": "2026-12-10T09:00:00Z",
+        "aisp": {"legal_name": "Example AISP Ltd", "brand_name": "ExampleView",
+          "domain_name": "aisp.example.com"},
+        "description": "Read balances and transactions"}}"#;
+    let bound = bound_entry(SCA_ACCOUNT, entry, &["en"]).expect("offered");
+    assert_eq!(bound.transaction.r#type, "urn:eudi:sca:account_access:1");
+    assert_eq!(bound.transaction.payment, None);
+    assert_eq!(
+        shown(&bound),
+        [
+            row("Account information service", None),
+            row("Legal name", Some("Example AISP Ltd")),
+            row("Brand", Some("ExampleView")),
+            row("Domain", Some("aisp.example.com")),
+            row("Access", Some("Read balances and transactions")),
+        ]
+    );
+    let labels = &bound.transaction.ui_labels;
+    assert_eq!(labels.title().to_string(), "Account access");
+    assert_eq!(labels.confirm().to_string(), "Allow access");
+}
+
+/// TS12 §4.3.4: an e-mandate shows `start_date` and `end_date` as written, a date or a date and
+/// time (decision O9), and its `purpose`. Its first collection's `amount`, a JSON number, shows
+/// with its own `currency` in EUR's two minor digits (ISO 4217), as a payment's does.
+#[test]
+fn an_emandate_shows_its_dates_as_written_and_its_first_collection() {
+    let entry = r#"{"type": "urn:eudi:sca:emandate:1", "credential_ids": ["sca"],
+      "transaction_data_hashes_alg": ["sha-256"],
+      "payload": {"transaction_id": "m1", "start_date": "2026-12-01",
+        "end_date": "2027-11-30T23:59:59Z", "reference_number": "MNDT-42",
+        "creditor_id": "DE98ZZZ09999999999", "purpose": "Monthly gym membership",
+        "payment_payload": {"transaction_id": "m1-1",
+          "payee": {"name": "Example Gym GmbH", "id": "DE98ZZZ09999999999"},
+          "currency": "EUR", "amount": 25}}}"#;
+    let bound = bound_entry(SCA_ACCOUNT, entry, &["en"]).expect("offered");
+    assert_eq!(bound.transaction.r#type, "urn:eudi:sca:emandate:1");
+    assert_eq!(
+        shown(&bound),
+        [
+            row("Valid from", Some("2026-12-01")),
+            row("Valid until", Some("2027-11-30T23:59:59Z")),
+            row("Mandate reference", Some("MNDT-42")),
+            row("Creditor", Some("DE98ZZZ09999999999")),
+            row("Mandate", Some("Monthly gym membership")),
+            row("First collection", None),
+            row("Payee", None),
+            row("Name", Some("Example Gym GmbH")),
+            row("Amount", Some("25.00 EUR")),
+        ]
+    );
+    assert_eq!(
+        bound.transaction.ui_labels.confirm().to_string(),
+        "Sign mandate"
+    );
 }
