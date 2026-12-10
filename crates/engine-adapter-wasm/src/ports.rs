@@ -158,17 +158,18 @@ impl HttpClient for JsFetchHttp {
                 serde_wasm_bindgen::from_value(answer).map_err(|err| {
                     js_error(format!("the fetch answer is not the engine's shape: {err}"))
                 })?;
-            let mut headers = Vec::new();
-            let flat = &response.headers;
-            let mut index = 0;
-            while index + 1 < flat.len() {
-                let pair = (
-                    flat.get(index).cloned().unwrap_or_default(),
-                    flat.get(index + 1).cloned().unwrap_or_default(),
-                );
-                headers.push(pair);
-                index += 2;
+            let (pairs, rest) = response.headers.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(js_error(format!(
+                    "the fetch answer's headers hold {} items, where a flat [name, value, ...] \
+                     array holds pairs",
+                    response.headers.len()
+                )));
             }
+            let headers = pairs
+                .iter()
+                .map(|[name, value]| (name.clone(), value.clone()))
+                .collect();
             Ok(HttpResponse {
                 status: response.status,
                 headers,

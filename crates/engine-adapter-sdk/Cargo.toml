@@ -58,3 +58,9 @@ workspace = true
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread", "macros"] }
 # The circuit test: the SHA-256 of the answered file, computed apart from the pin check.
 sha2 = { workspace = true }
+# The core path's test: the test Verifier's signed request, the wallet's PID and the test app's
+# wording; the Verifier's form read back.
+siros-testkit = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["request-decryption"] }
+base64 = { workspace = true }
+serde_urlencoded = { workspace = true }

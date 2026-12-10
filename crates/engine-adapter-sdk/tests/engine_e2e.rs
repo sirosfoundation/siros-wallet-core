@@ -68,6 +68,7 @@ impl HttpClient for ScriptedHttp {
         Ok(engine_adapter_sdk::HttpResponse {
             status: 200,
             body: body.as_bytes().to_vec(),
+            headers: Vec::new(),
         })
     }
 }

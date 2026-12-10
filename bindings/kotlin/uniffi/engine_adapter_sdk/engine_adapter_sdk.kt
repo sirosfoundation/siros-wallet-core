@@ -3870,7 +3870,13 @@ data class HttpResponse (
     /**
      * The response's body.
      */
-    var `body`: kotlin.ByteArray
+    var `body`: kotlin.ByteArray, 
+    /**
+     * The response's header fields, in the order received, each name as the server sent it.
+     * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+     * resource. Its absence fails a request by reference.
+     */
+    var `headers`: List<HeaderPair> = listOf()
 ) {
     
     companion object
@@ -3884,17 +3890,20 @@ public object FfiConverterTypeHttpResponse: FfiConverterRustBuffer<HttpResponse>
         return HttpResponse(
             FfiConverterUShort.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterSequenceTypeHeaderPair.read(buf),
         )
     }
 
     override fun allocationSize(value: HttpResponse) = (
             FfiConverterUShort.allocationSize(value.`status`) +
-            FfiConverterByteArray.allocationSize(value.`body`)
+            FfiConverterByteArray.allocationSize(value.`body`) +
+            FfiConverterSequenceTypeHeaderPair.allocationSize(value.`headers`)
     )
 
     override fun write(value: HttpResponse, buf: ByteBuffer) {
             FfiConverterUShort.write(value.`status`, buf)
             FfiConverterByteArray.write(value.`body`, buf)
+            FfiConverterSequenceTypeHeaderPair.write(value.`headers`, buf)
     }
 }
 

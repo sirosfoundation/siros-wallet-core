@@ -1033,6 +1033,10 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- engine-adapter-sdk's `HttpResponse` carries the app's header fields as `headers`, its last
+  member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
+  §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
+- engine-adapter-wasm refuses a fetch answer whose flat header array holds an odd count of items.
 - The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
   It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
   wasm's check.

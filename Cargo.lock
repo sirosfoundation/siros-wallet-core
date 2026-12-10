@@ -1419,6 +1419,7 @@ name = "engine-adapter-sdk"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "engine-core",
  "engine-oid4vp",
  "engine-ports",
@@ -1426,7 +1427,10 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2 0.11.3",
+ "siros-openid4vp",
+ "siros-testkit",
  "siros-zkp-catalogues",
  "tokio",
  "uniffi 0.28.3",

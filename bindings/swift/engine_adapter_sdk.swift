@@ -3191,6 +3191,12 @@ public struct HttpResponse {
      * The response's body.
      */
     public var body: Data
+    /**
+     * The response's header fields, in the order received, each name as the server sent it.
+     * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+     * resource. Its absence fails a request by reference.
+     */
+    public var headers: [HeaderPair]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3200,9 +3206,15 @@ public struct HttpResponse {
          */status: UInt16, 
         /**
          * The response's body.
-         */body: Data) {
+         */body: Data, 
+        /**
+         * The response's header fields, in the order received, each name as the server sent it.
+         * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+         * resource. Its absence fails a request by reference.
+         */headers: [HeaderPair] = []) {
         self.status = status
         self.body = body
+        self.headers = headers
     }
 }
 
@@ -3216,12 +3228,16 @@ extension HttpResponse: Equatable, Hashable {
         if lhs.body != rhs.body {
             return false
         }
+        if lhs.headers != rhs.headers {
+            return false
+        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(status)
         hasher.combine(body)
+        hasher.combine(headers)
     }
 }
 
@@ -3234,13 +3250,15 @@ public struct FfiConverterTypeHttpResponse: FfiConverterRustBuffer {
         return
             try HttpResponse(
                 status: FfiConverterUInt16.read(from: &buf), 
-                body: FfiConverterData.read(from: &buf)
+                body: FfiConverterData.read(from: &buf), 
+                headers: FfiConverterSequenceTypeHeaderPair.read(from: &buf)
         )
     }
 
     public static func write(_ value: HttpResponse, into buf: inout [UInt8]) {
         FfiConverterUInt16.write(value.status, into: &buf)
         FfiConverterData.write(value.body, into: &buf)
+        FfiConverterSequenceTypeHeaderPair.write(value.headers, into: &buf)
     }
 }
 
