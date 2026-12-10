@@ -59,7 +59,10 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   (`{flow_id, key_id?, fresh} -> Promise<{jwk}>`, the public JWK —
 ///   with its `kid` — for the proof headers; `fresh` asks for a new key,
 ///   the batch rule); the optional `progress` notification
-///   callback; and the presentation core's optional asks `wallet`,
+///   callback; the optional `credentialSelection`
+///   (`{flow_id, available} -> Promise<{credential_configuration_ids}>`, the
+///   End-User's subset of the offered configurations under the
+///   `user_selects` policy); and the presentation core's optional asks `wallet`,
 ///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
 ///   shapes. A page without `wallet` runs every presentation on
 ///   `main`'s path. The optional `seed` (`{flow_id, credential_id} ->
@@ -152,6 +155,7 @@ impl WasmEngine {
                 attestation: optional(&host, "attestation").unwrap_or_else(no_refuse),
                 progress: optional(&host, "progress"),
                 signing_key: optional(&host, "signingKey"),
+                credential_selection: optional(&host, "credentialSelection"),
                 // Issue #59's client-held key callbacks, both optional
                 // (absent → the legacy engine-held mode: this engine IS
                 // the client in the browser).

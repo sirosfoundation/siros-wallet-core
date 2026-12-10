@@ -263,6 +263,7 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         attestation: noop,
         progress: None,
         signing_key: None,
+        credential_selection: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
         presentation: PresentationCallbacks::default(),
@@ -388,4 +389,138 @@ fn an_unknown_policy_value_fails_the_construction() {
         refused.contains("policy.consentCheck"),
         "the construction answered {refused:?}"
     );
+}
+
+/// A page whose issuer offers two configurations, `Degree` and `Diploma`. The fetch records
+/// each credential request's configuration in `globalThis[record]`.
+fn two_configuration_config(record: &str, selection: Option<&str>) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{
+                Degree: {{ scope: "degree" }}, Diploma: {{ scope: "diploma" }}
+            }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-sel", token_type: "Bearer", c_nonce: "n-sel" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            record.push(body.credential_configuration_id);
+            return json({{ credential: "credential-" + body.credential_configuration_id }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let policy = js_sys::JSON::parse(r#"{"issuanceSelection": "user_selects"}"#)
+        .expect("the policy is JSON");
+    js_sys::Reflect::set(&config, &JsValue::from_str("policy"), &policy).expect("set the policy");
+    if let Some(answer) = selection {
+        let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+        let callback = js_sys::Function::new_with_args(
+            "params",
+            &format!(
+                r#"globalThis["{record}-offered"] = params.available.map((entry) => entry.id);
+                return Promise.resolve({answer});"#
+            ),
+        );
+        js_sys::Reflect::set(&host, &JsValue::from_str("credentialSelection"), &callback)
+            .expect("set the selection callback");
+    }
+    config.into()
+}
+
+/// Starts the two-configuration offer's pre-authorized flow on a fresh session.
+async fn start_two_configuration_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-selection", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Degree", "Diploma"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-selection"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The global array `name` as strings.
+fn recorded(name: &str) -> Vec<String> {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| serde_wasm_bindgen::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+/// Under `user_selects`, the page's `credentialSelection` callback sees the offer's
+/// configurations in the offer's order, and the engine requests the subset it answers (the Go
+/// engine's `awaiting_selection` and `select_credential`, go-wallet-backend `oid4vci.go:2039-2184`).
+#[wasm_bindgen_test]
+async fn the_page_chooses_among_the_offered_credentials() {
+    let engine = WasmEngine::new(two_configuration_config(
+        "__selection_chosen",
+        Some(r#"{ credential_configuration_ids: ["Diploma"] }"#),
+    ))
+    .expect("the engine builds");
+    start_two_configuration_flow(&engine)
+        .await
+        .expect("the chosen configuration issues");
+    assert_eq!(
+        recorded("__selection_chosen-offered"),
+        ["Degree", "Diploma"]
+    );
+    assert_eq!(recorded("__selection_chosen"), ["Diploma"]);
+}
+
+/// A page without the callback cannot answer the choice: the flow fails closed before any
+/// credential request.
+#[wasm_bindgen_test]
+async fn a_page_without_the_selection_callback_issues_nothing() {
+    let engine = WasmEngine::new(two_configuration_config("__selection_absent", None))
+        .expect("the engine builds");
+    let err = start_two_configuration_flow(&engine)
+        .await
+        .expect_err("no choice, no issuance");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    assert_eq!(
+        detail.pointer("/data/reason").and_then(|r| r.as_str()),
+        Some("invalid credential configuration"),
+        "the refusal was {detail}"
+    );
+    assert!(recorded("__selection_absent").is_empty());
 }

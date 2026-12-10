@@ -220,6 +220,11 @@ pub struct JsHost {
     /// credential response with its held private key. Absent, the
     /// legacy engine-held decrypt.
     pub decrypt_credential_response: Option<js_sys::Function>,
+    /// The optional `credentialSelection(params) -> Promise<{credential_configuration_ids}>`:
+    /// the End-User's choice among the offered configurations under the `user_selects` policy
+    /// (the Go engine's `awaiting_selection` and `select_credential`). Absent, a
+    /// multi-configuration offer under that policy fails closed.
+    pub credential_selection: Option<js_sys::Function>,
     /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
     /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
     /// presentation on `main`'s path.
@@ -369,6 +374,13 @@ impl Host for JsHost {
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
         Self::call(&self.attestation, &params).await
+    }
+
+    async fn request_credential_selection(
+        &self,
+        params: engine_ports::CredentialSelectionParams,
+    ) -> Result<engine_ports::CredentialSelectionResult, HostError> {
+        Self::optional(self.credential_selection.as_ref(), &params).await
     }
 
     async fn request_wallet(
