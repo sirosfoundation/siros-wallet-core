@@ -2,14 +2,14 @@
 //! `systems/longfellow-nym_auth-0.7-item.md`, on the artifacts that
 //! `proving/scripts/fetch-artifacts.sh` fetches: each archive's size and SHA-256, its header,
 //! and each entry's offset, field, circuit id, LFC2 size and SHA-256. The decoy-digest loader reads
-//! both circuits and recomputes their ids. A flipped byte in an entry, and a flipped circuit id in
-//! the table, are refused.
+//! both circuits and recomputes their ids; the real-proof tests load the item circuits. A flipped
+//! byte in an entry, and a flipped circuit id in the table, are refused.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use sha2::{Digest, Sha256};
 use siros_zkp_backend_longfellow::lfa2::{Archive, ArchiveError, ArchiveMismatch, Lfc2Header};
-use siros_zkp_backend_longfellow::v07::Circuits;
+use siros_zkp_backend_longfellow::v07::{Circuits, V07Layout};
 use siros_zkp_catalogues::artifact::{ArchivePin, CircuitArtifact, Pinned, Unobtained};
 use siros_zkp_catalogues::system::{
     V07_ARCHIVE, V07_ARTIFACT, V07_ITEM_ARCHIVE, V07_ITEM_ARTIFACT,
@@ -170,7 +170,7 @@ fn each_archive_is_its_section_8s() {
         assert_eq!(archive.check(table.archive), Ok(()), "{path}");
     }
     let pinned = Pinned::check(&V07_ARTIFACT.compressed, artifact(TABLES[0].path)).unwrap();
-    let circuits = Circuits::load(&pinned).unwrap();
+    let circuits = Circuits::load(V07Layout::DecoyDigest, &pinned).unwrap();
     assert_eq!(hex(&circuits.hash.id), TABLES[0].entries[0].3);
     assert_eq!(hex(&circuits.sig.id), TABLES[0].entries[1].3);
 }

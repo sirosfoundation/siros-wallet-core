@@ -1,6 +1,7 @@
 //! The nym_auth systems of the rulebook and the requests each supports (system rulebooks,
-//! Sections 1 to 3): the v1 systems over the v1 items, and the 0.7 system over the decoy-digest
-//! layout (`systems/longfellow-nym_auth-0.7.md`).
+//! Sections 1 to 3): the v1 systems over the v1 items, and the 0.7 systems over the decoy-digest
+//! layout (`systems/longfellow-nym_auth-0.7.md`) and the item layout
+//! (`systems/longfellow-nym_auth-0.7-item.md`).
 //!
 //! `urn:mms:bbs-cd:nym_auth:v1` is not listed: no Wallet proves it yet.
 
@@ -22,6 +23,11 @@ const VEGA_ID: SystemId = SystemId::from_static("urn:circuits:vega:nym_auth:v1")
 const V07_ID: SystemId = SystemId::from_static(
     "urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd",
 );
+/// `zkp_req`, Section 4.3: `urn:circuits:sha256:` and the SHA-256 of the artifact as
+/// distributed ([`V07_ITEM_ARTIFACT`]).
+const V07_ITEM_ID: SystemId = SystemId::from_static(
+    "urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173",
+);
 const LONGFELLOW_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("longfellow-libzk-v1")];
 const VEGA_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("vega-v1")];
 
@@ -35,6 +41,9 @@ pub enum NymAuthSystem {
     /// `urn:circuits:sha256:218a72…` on `longfellow-libzk-v1`: nym_auth 0.7's decoy-digest
     /// layout (`systems/longfellow-nym_auth-0.7.md`).
     LongfellowV07,
+    /// `urn:circuits:sha256:8f4da4…` on `longfellow-libzk-v1`: nym_auth 0.7's item layout
+    /// (`systems/longfellow-nym_auth-0.7-item.md`).
+    LongfellowV07Item,
 }
 
 /// Why a system answers `unsupported` for an option (system rulebooks, Section 2).
@@ -46,7 +55,7 @@ pub enum Unsupported {
     /// `pseudonym.config` is another configuration than `known-offender-matching-ssc`.
     Config,
     /// `pseudonym.prf` is another PRF than the system's: `sha-256` for the v1 systems,
-    /// `aes-128` for the 0.7 system.
+    /// `aes-128` for the 0.7 systems.
     Prf,
     /// E or C lies outside the dates the system encodes.
     AgeBounds,
@@ -273,7 +282,12 @@ pub static V07_ITEM_ARCHIVE: ArchivePin = ArchivePin {
 
 impl NymAuthSystem {
     /// Every system of this crate.
-    pub const ALL: [Self; 3] = [Self::LongfellowV1, Self::VegaV1, Self::LongfellowV07];
+    pub const ALL: [Self; 4] = [
+        Self::LongfellowV1,
+        Self::VegaV1,
+        Self::LongfellowV07,
+        Self::LongfellowV07Item,
+    ];
 
     /// The system identifier.
     #[must_use]
@@ -282,6 +296,7 @@ impl NymAuthSystem {
             Self::LongfellowV1 => LONGFELLOW_ID,
             Self::VegaV1 => VEGA_ID,
             Self::LongfellowV07 => V07_ID,
+            Self::LongfellowV07Item => V07_ITEM_ID,
         }
     }
 
@@ -295,7 +310,9 @@ impl NymAuthSystem {
     #[must_use]
     pub fn backends(self) -> &'static [ProofBackend] {
         match self {
-            Self::LongfellowV1 | Self::LongfellowV07 => LONGFELLOW_BACKENDS,
+            Self::LongfellowV1 | Self::LongfellowV07 | Self::LongfellowV07Item => {
+                LONGFELLOW_BACKENDS
+            }
             Self::VegaV1 => VEGA_BACKENDS,
         }
     }
@@ -317,7 +334,9 @@ impl NymAuthSystem {
     #[must_use]
     pub const fn curves(self) -> CircuitCurves {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => CircuitCurves::P256,
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 | Self::LongfellowV07Item => {
+                CircuitCurves::P256
+            }
         }
     }
 
@@ -348,7 +367,9 @@ impl NymAuthSystem {
     /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for every system.
     pub fn bound_window(self) -> (Date, Date) {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => (Date::FIRST, Date::LAST),
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 | Self::LongfellowV07Item => {
+                (Date::FIRST, Date::LAST)
+            }
         }
     }
 
@@ -357,7 +378,7 @@ impl NymAuthSystem {
     pub fn prf(self) -> Prf {
         match self {
             Self::LongfellowV1 | Self::VegaV1 => Prf::Sha256,
-            Self::LongfellowV07 => Prf::Aes128,
+            Self::LongfellowV07 | Self::LongfellowV07Item => Prf::Aes128,
         }
     }
 
@@ -367,6 +388,18 @@ impl NymAuthSystem {
             Self::LongfellowV1 => &LONGFELLOW_ARTIFACT,
             Self::VegaV1 => &VEGA_ARTIFACT,
             Self::LongfellowV07 => &V07_ARTIFACT,
+            Self::LongfellowV07Item => &V07_ITEM_ARTIFACT,
+        }
+    }
+
+    /// The table of the LFA2 archive that the artifact decompresses to (Section 8); `None` for
+    /// an artifact of another format.
+    #[must_use]
+    pub fn archive(self) -> Option<&'static ArchivePin> {
+        match self {
+            Self::LongfellowV1 | Self::VegaV1 => None,
+            Self::LongfellowV07 => Some(&V07_ARCHIVE),
+            Self::LongfellowV07Item => Some(&V07_ITEM_ARCHIVE),
         }
     }
 
@@ -374,7 +407,7 @@ impl NymAuthSystem {
     #[must_use]
     pub fn zk_proof_len(self) -> Option<usize> {
         match self {
-            Self::LongfellowV1 | Self::LongfellowV07 => None,
+            Self::LongfellowV1 | Self::LongfellowV07 | Self::LongfellowV07Item => None,
             Self::VegaV1 => Some(96_079),
         }
     }
@@ -425,10 +458,16 @@ impl siros_zkp_req::System for NymAuthSystem {
         NymAuthSystem::runs_on(*self, backend)
     }
 
+    /// The v1 systems and the decoy-digest system read the nym_auth `docType`. The item
+    /// system reads any `docType` (`systems/longfellow-nym_auth-0.7-item.md`, Section 1: "Type
+    /// value: `doctype_value`, any `docType`").
     fn proves_over(&self, credential_type: &CredentialType) -> bool {
-        matches!(
-            credential_type,
-            CredentialType::MsoMdoc { doctype } if doctype.as_str() == MDOC_DOCTYPE
-        )
+        match self {
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => matches!(
+                credential_type,
+                CredentialType::MsoMdoc { doctype } if doctype.as_str() == MDOC_DOCTYPE
+            ),
+            Self::LongfellowV07Item => matches!(credential_type, CredentialType::MsoMdoc { .. }),
+        }
     }
 }

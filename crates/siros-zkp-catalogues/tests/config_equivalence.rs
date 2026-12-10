@@ -521,7 +521,9 @@ fn the_readdit_values_agree() {
         let reference_name = match system {
             NymAuthSystem::LongfellowV1 => "longfellow",
             NymAuthSystem::VegaV1 => "vega",
-            NymAuthSystem::LongfellowV07 => panic!("the config shape reads the v1 items alone"),
+            NymAuthSystem::LongfellowV07 | NymAuthSystem::LongfellowV07Item => {
+                panic!("the config shape reads the v1 items alone")
+            }
         };
         let output = ProofOutput {
             zk_proof: siros_zkp_req::ZkProof::new(vec![7; system.zk_proof_len().unwrap_or(64)]),

@@ -3,8 +3,9 @@
 //!
 //! `obtainProver` obtains a system's circuit artifact from the page's Cache Storage and mirrors,
 //! and loads its prover (`circuits`). `ZkpProvers` holds the loaded systems: the v1 Longfellow
-//! and Vega systems, and nym_auth 0.7's decoy-digest system. Its byte loaders take an artifact
-//! the host fetched itself. Rust code proves through it as a `Prover<NymAuthRulebook>` — the
+//! and Vega systems, and nym_auth 0.7's decoy-digest and item-layout systems. Its byte loaders
+//! take an artifact the host fetched itself. Rust code proves through it as a
+//! `Prover<NymAuthRulebook>` — the
 //! generic prover interface (G4) instantiated at the default nym_auth rulebook. Its `answer`
 //! answers the engine's `prove` ask: a job on siros-zkp-catalogues' wire in, the answer on the
 //! wire out. `vpTokenJson` writes the `vp_token`. A refusal throws an object `{error_code, kind, code}`: `error_code` is
@@ -31,7 +32,7 @@
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use siros_openid4vp::ids::QueryId;
-use siros_zkp_backend_longfellow::v07::{self, V07Prover};
+use siros_zkp_backend_longfellow::v07::{self, V07ItemProver, V07Prover};
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
 use siros_zkp_catalogues::artifact::Pinned;
@@ -122,11 +123,24 @@ fn pinned(system: NymAuthSystem, bytes: &[u8]) -> Result<Pinned, JsValue> {
     Pinned::check(&system.circuit_artifact().compressed, bytes.to_vec()).map_err(|e| host(e.code()))
 }
 
+/// The code of a 0.7 loader's refusal.
+fn v07_code(e: v07::ArtifactError) -> &'static str {
+    match e {
+        v07::ArtifactError::Pin(_) => "artifact_pin",
+        v07::ArtifactError::Decompress(_) => "artifact_decompress",
+        v07::ArtifactError::Content(_) => "artifact_content",
+        v07::ArtifactError::Archive(_) => "artifact_archive",
+        v07::ArtifactError::Table(_) => "artifact_table",
+        v07::ArtifactError::Circuit { .. } => "artifact_refused",
+    }
+}
+
 /// The prover of one system, held on the heap: the provers differ in size.
 enum Loaded {
     LongfellowV1(Box<LongfellowProver>),
     VegaV1(Box<VegaNymAuth>),
     LongfellowV07(Box<V07Prover>),
+    LongfellowV07Item(Box<V07ItemProver>),
 }
 
 /// A system's prover, loaded from its pinned artifact: the value [`ZkpProvers::add`] takes.
@@ -161,14 +175,10 @@ impl SystemProver {
                 }),
             NymAuthSystem::LongfellowV07 => V07Prover::load(pinned)
                 .map(|prover| Loaded::LongfellowV07(Box::new(prover)))
-                .map_err(|e| match e {
-                    v07::ArtifactError::Pin(_) => "artifact_pin",
-                    v07::ArtifactError::Decompress(_) => "artifact_decompress",
-                    v07::ArtifactError::Content(_) => "artifact_content",
-                    v07::ArtifactError::Archive(_) => "artifact_archive",
-                    v07::ArtifactError::Table(_) => "artifact_table",
-                    v07::ArtifactError::Circuit { .. } => "artifact_refused",
-                }),
+                .map_err(v07_code),
+            NymAuthSystem::LongfellowV07Item => V07ItemProver::load(pinned)
+                .map(|prover| Loaded::LongfellowV07Item(Box::new(prover)))
+                .map_err(v07_code),
         };
         loaded.map(Self).map_err(host)
     }
@@ -182,6 +192,7 @@ impl SystemProver {
             Loaded::LongfellowV1(_) => NymAuthSystem::LongfellowV1,
             Loaded::VegaV1(_) => NymAuthSystem::VegaV1,
             Loaded::LongfellowV07(_) => NymAuthSystem::LongfellowV07,
+            Loaded::LongfellowV07Item(_) => NymAuthSystem::LongfellowV07Item,
         };
         system.id().as_str().to_owned()
     }
@@ -194,6 +205,7 @@ pub struct ZkpProvers {
     longfellow: Option<LongfellowProver>,
     vega: Option<VegaNymAuth>,
     v07: Option<V07Prover>,
+    v07_item: Option<V07ItemProver>,
 }
 
 #[wasm_bindgen]
@@ -210,6 +222,7 @@ impl ZkpProvers {
             Loaded::LongfellowV1(prover) => self.longfellow = Some(*prover),
             Loaded::VegaV1(prover) => self.vega = Some(*prover),
             Loaded::LongfellowV07(prover) => self.v07 = Some(*prover),
+            Loaded::LongfellowV07Item(prover) => self.v07_item = Some(*prover),
         }
     }
 
@@ -248,12 +261,26 @@ impl ZkpProvers {
         self.load_bytes(NymAuthSystem::LongfellowV07, archive)
     }
 
+    /// Loads nym_auth 0.7's item-layout system from `nym_auth_mdoc_v07_item.lfa2.zst`
+    /// (`systems/longfellow-nym_auth-0.7-item.md`, Section 8).
+    ///
+    /// # Errors
+    ///
+    /// Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+    /// pinned artifact, `artifact_decompress`, `artifact_content`, `artifact_archive`,
+    /// `artifact_table`, or `artifact_refused`.
+    #[wasm_bindgen(js_name = loadLongfellowV07Item)]
+    pub fn load_longfellow_v07_item(&mut self, archive: &[u8]) -> Result<(), JsValue> {
+        self.load_bytes(NymAuthSystem::LongfellowV07Item, archive)
+    }
+
     /// The identifiers of the loaded systems.
     pub fn systems(&self) -> Vec<String> {
         [
             (NymAuthSystem::LongfellowV1, self.longfellow.is_some()),
             (NymAuthSystem::VegaV1, self.vega.is_some()),
             (NymAuthSystem::LongfellowV07, self.v07.is_some()),
+            (NymAuthSystem::LongfellowV07Item, self.v07_item.is_some()),
         ]
         .into_iter()
         .filter(|(_, loaded)| *loaded)
@@ -317,6 +344,7 @@ impl Prover<NymAuthRulebook> for ZkpProvers {
             NymAuthSystem::LongfellowV1 => self.longfellow.as_ref().map(|p| p.prove(job)),
             NymAuthSystem::VegaV1 => self.vega.as_ref().map(|p| p.prove(job)),
             NymAuthSystem::LongfellowV07 => self.v07.as_ref().map(|p| p.prove(job)),
+            NymAuthSystem::LongfellowV07Item => self.v07_item.as_ref().map(|p| p.prove(job)),
         }
         .unwrap_or(Err(ProverFailure::Unavailable))
     }
