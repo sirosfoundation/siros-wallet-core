@@ -288,7 +288,17 @@ impl SessionService {
         }
         let mut session = Session {
             id: id.clone(),
-            participants: p.participants.clone(),
+            // The session is its own participant: its own id addresses
+            // its own stream (the self-addressing deliver — the group
+            // fan-out's `to: [group]` shape, core §5.1's participant
+            // rule applied to the one recipient every session has).
+            participants: {
+                let mut participants = p.participants.clone();
+                if !participants.iter().any(|participant| participant == &id) {
+                    participants.push(id.clone());
+                }
+                participants
+            },
             capabilities: self.negotiate_capabilities(p.capabilities_offered.as_ref()),
             security: SecurityMode {
                 mode,

@@ -88,12 +88,14 @@ fn a_relay_mode_session_answers_while_flows_refuse() {
         created.pointer("/wmp/session_id").is_some(),
         "the session create answered: {created}"
     );
-    // A flow start refuses -31005 (core §10.3: nobody registered).
+    // A flow start refuses -31005 (core §10.3: nobody registered) —
+    // naming its session, as core §3.2's no-session rule (spec #80)
+    // demands: a sessionless start is -32602 before the family gate.
     let refused = request(
         &peer,
         "wmp.flow.start",
         json!({
-            "wmp": { "version": "0.1" },
+            "wmp": { "version": "0.1", "session_id": created["wmp"]["session_id"] },
             "flow_id": "flow-relay",
             "flow_type": "oid4vci",
         }),

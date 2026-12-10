@@ -147,13 +147,26 @@ fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> (String, RequestContext)
 }
 
 /// One request against the peer, answering the parsed result or the
-/// JSON-RPC error object.
+/// JSON-RPC error object. A request whose context holds a session names
+/// it (core §3.2's no-session rule, spec #80: a session-scoped request
+/// names its session on every binding) unless its params already do.
 fn request(
     peer: &Arc<Peer>,
     ctx: &RequestContext,
     method: &str,
     params: Value,
 ) -> Result<Value, Value> {
+    let mut params = params;
+    if let (Some(session), None) = (&ctx.session, params.get("wmp")) {
+        let mut named = params;
+        if let Some(map) = named.as_object_mut() {
+            map.insert(
+                "wmp".to_owned(),
+                json!({"version": "0.1", "session_id": session.id}),
+            );
+        }
+        params = named;
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "id": "r1",
@@ -224,9 +237,14 @@ fn a_call_naming_no_session_refuses() {
     let _ = create_session(&peer, true);
     let err =
         request(&peer, &ctx(), "tools/list", json!({})).expect_err("the no-session call refuses");
+    // The no-session rule of core §3.2 (spec #80): a session-scoped
+    // request that names no session is refused -32602 and is not run —
+    // the responder does not choose a session for it, so the capability's
+    // own -31005 gate is never reached.
+    assert_eq!(err["error"]["code"], wmp_core::error::ERR_INVALID_PARAMS);
     assert_eq!(
-        err["error"]["code"],
-        wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
+        err.pointer("/error/data/reason"),
+        Some(&json!("session id required"))
     );
 }
 

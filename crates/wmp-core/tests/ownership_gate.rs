@@ -167,13 +167,25 @@ fn create_session(peer: &Arc<Peer>, ctx: &RequestContext) -> String {
 /// under `ctx`. The request id is fixed, so two calls' bytes differ only
 /// in what the PEER answered.
 fn start_bytes(peer: &Arc<Peer>, ctx: &RequestContext, session_id: &str) -> Vec<u8> {
+    start_bytes_of_flow(peer, ctx, session_id, "flow-gate")
+}
+
+/// One flow start naming `flow_id` — the id is the caller's to choose
+/// (wmp-core §6.1, spec #83: an id the session already used is refused
+/// `-31006` before any gate, so each start here names its own).
+fn start_bytes_of_flow(
+    peer: &Arc<Peer>,
+    ctx: &RequestContext,
+    session_id: &str,
+    flow_id: &str,
+) -> Vec<u8> {
     let body = json!({
         "jsonrpc": "2.0",
-        "id": "f1",
+        "id": flow_id,
         "method": "wmp.flow.start",
         "params": {
             "wmp": { "version": "0.1", "session_id": session_id },
-            "flow_id": "flow-gate",
+            "flow_id": flow_id,
             "flow_type": "oid4vci",
         }
     });
@@ -257,13 +269,16 @@ fn a_foreign_session_is_as_unresolvable_as_an_unknown_one() {
     );
     assert_eq!(profile.starts(), 1, "the profile ran the owner's start");
 
-    // The foreign start: same session, B's principal. Then A's session
-    // is deleted from the store, and B's start is repeated verbatim.
-    let foreign = start_bytes(&peer, &mallory, &session);
+    // The foreign start: same session, B's principal, a fresh flow id
+    // (the owner's start above spent `flow-gate` for the session —
+    // wmp-core §6.1: a used id is refused `-31006` before any gate).
+    // Then A's session is deleted from the store, and B's start is
+    // repeated verbatim.
+    let foreign = start_bytes_of_flow(&peer, &mallory, &session, "flow-gate-foreign");
     store
         .delete(&session)
         .expect("the owner's session leaves the store");
-    let unknown = start_bytes(&peer, &mallory, &session);
+    let unknown = start_bytes_of_flow(&peer, &mallory, &session, "flow-gate-foreign");
 
     assert_eq!(
         foreign,

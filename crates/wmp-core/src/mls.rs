@@ -477,6 +477,69 @@ pub trait MlsHandler: Send + Sync {
     }
 }
 
+/// Enforces the wmp-core §3.8.0 refusals for the session the request
+/// names (spec #80, #83):
+///
+/// - a `wmp.mls.*` request in a session whose negotiated security mode
+///   does not establish MLS (neither `mls` nor `mls-optional`, §4.2.3)
+///   is refused with `-31005` and `data` `{"unsupported": "mls"}`;
+/// - in an MLS session, a method that acts on a group — everything
+///   except `wmp.mls.group.create`, which introduces a new `group_id`,
+///   and the sessions-wide message fetch — is refused with `-31022`
+///   when the session holds no group, when the request names a
+///   `group_id` the session does not hold, or when the sender is not a
+///   member of the group (for example after its removal, §8.12). A
+///   request that names no `group_id` acts on the session's own group.
+///
+/// The `-32602` (bad params) and `-31004` (MLS processing errors of a
+/// known group) checks still apply where they did; §3.8.0 replaces
+/// neither. The group questions need a [`GroupDirectory`] — the engine
+/// owns the group state; without one the handler answers the refusals
+/// itself, and a session the store has no record of is the embedding
+/// transport's posture to refuse.
+fn check_mls(
+    ctx: &RequestContext,
+    method: &str,
+    params: &serde_json::Value,
+    directory: Option<&dyn GroupDirectory>,
+) -> Result<(), HandlerError> {
+    let Some(session) = &ctx.session else {
+        return Ok(());
+    };
+    if !matches!(session.security.mode.as_str(), "mls" | "mls-optional") {
+        return Err(RpcError::new(
+            ERR_CAPABILITY_NOT_SUPPORTED,
+            Some(serde_json::json!({ "unsupported": "mls" })),
+        )
+        .into());
+    }
+    if method == METHOD_GROUP_CREATE || method == METHOD_MESSAGE_FETCH {
+        // group.create introduces the group the session will hold; the
+        // fetch selects its sessions by params.sessions (wmp-mls §5.4).
+        return Ok(());
+    }
+    let Some(directory) = directory else {
+        return Ok(());
+    };
+    let group = directory.session_group(&session.id);
+    let named = params
+        .get("group_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if !named.is_empty() && named != group {
+        // The request names a group the session does not hold.
+        return Err(RpcError::code(ERR_GROUP_NOT_FOUND).into());
+    }
+    let sender = params
+        .pointer("/wmp/sender")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if group.is_empty() || !directory.group_member(&group, sender) {
+        return Err(RpcError::code(ERR_GROUP_NOT_FOUND).into());
+    }
+    Ok(())
+}
+
 /// Abstracts the MLS cryptographic engine: key packages, group creation and
 /// welcomes, commits and proposals, message encryption and decryption.
 pub trait MlsProvider: Send + Sync {
@@ -550,16 +613,55 @@ pub trait MlsProvider: Send + Sync {
     fn decrypt(&self, group_id: &str, ciphertext: &str) -> Result<(Vec<u8>, i64), HandlerError>;
 }
 
+/// Answers the group questions of wmp-core §3.8.0 for the sessions an
+/// [`MlsHandler`] serves: which group the session holds, and who its
+/// members are. The engine behind the handler owns the truth, so the
+/// profile asks it before a group-acting method runs — and a handler
+/// without a directory answers the refusals itself: `-31022` for a group
+/// the session does not hold, and `-31004` only for a processing failure
+/// of a group that is known (a malformed Commit, a wrong epoch), never
+/// for a missing one.
+pub trait GroupDirectory: Send + Sync {
+    /// The `group_id` the session holds — the group a
+    /// `wmp.mls.group.create` made, or a join joined — or `""` when it
+    /// holds none.
+    fn session_group(&self, session_id: &str) -> String;
+
+    /// Whether `participant` is a member of the group named by
+    /// `group_id`.
+    fn group_member(&self, group_id: &str, participant: &str) -> bool;
+}
+
 /// A [`Profile`] that dispatches the `wmp.mls.*` methods to an
 /// [`MlsHandler`], registered with the peer to enable MLS support.
 pub struct MlsProfile {
     handler: Arc<dyn MlsHandler>,
+    directory: Option<Arc<dyn GroupDirectory>>,
 }
 
 impl MlsProfile {
-    /// A profile wrapping `handler`.
+    /// A profile wrapping `handler`, without a [`GroupDirectory`]: the
+    /// handler answers the §3.8.0 group refusals itself.
     pub fn new(handler: Arc<dyn MlsHandler>) -> Arc<Self> {
-        Arc::new(Self { handler })
+        Arc::new(Self {
+            handler,
+            directory: None,
+        })
+    }
+
+    /// A profile wrapping `handler` with the [`GroupDirectory`] that
+    /// answers its sessions' groups and members (wmp-core §3.8.0): the
+    /// profile then refuses a group-acting method itself when the session
+    /// holds no group, when the request names a group the session does
+    /// not hold, or when the sender is not a member of the group.
+    pub fn new_with_directory(
+        handler: Arc<dyn MlsHandler>,
+        directory: Arc<dyn GroupDirectory>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            handler,
+            directory: Some(directory),
+        })
     }
 }
 
@@ -586,6 +688,9 @@ impl Profile for MlsProfile {
         method: &str,
         params: &serde_json::Value,
     ) -> DispatchResult {
+        // The wmp-core 3.8.0 refusals (spec #80, #83) run before any
+        // method does.
+        check_mls(ctx, method, params, self.directory.as_deref())?;
         fn value(result: &impl Serialize) -> DispatchResult {
             Ok(Some(serde_json::to_value(result).map_err(|_| {
                 HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR))

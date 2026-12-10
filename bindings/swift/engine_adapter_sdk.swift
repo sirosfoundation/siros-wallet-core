@@ -4183,6 +4183,14 @@ public struct ResponseEncryptionKeyParams {
      * The negotiated content-encryption method.
      */
     public var enc: String
+    /**
+     * Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+     * spec #32): true when the issuer requires encryption, or when
+     * the configuration's `auxiliary_data_supported.to_wallet` lists
+     * a Secret Values type (Credential Auxiliary Data §7.1); false
+     * otherwise.
+     */
+    public var required: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4202,11 +4210,19 @@ public struct ResponseEncryptionKeyParams {
          */alg: String, 
         /**
          * The negotiated content-encryption method.
-         */enc: String) {
+         */enc: String, 
+        /**
+         * Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+         * spec #32): true when the issuer requires encryption, or when
+         * the configuration's `auxiliary_data_supported.to_wallet` lists
+         * a Secret Values type (Credential Auxiliary Data §7.1); false
+         * otherwise.
+         */required: Bool) {
         self.flowId = flowId
         self.credentialConfigurationId = credentialConfigurationId
         self.alg = alg
         self.enc = enc
+        self.required = required
     }
 }
 
@@ -4226,6 +4242,9 @@ extension ResponseEncryptionKeyParams: Equatable, Hashable {
         if lhs.enc != rhs.enc {
             return false
         }
+        if lhs.required != rhs.required {
+            return false
+        }
         return true
     }
 
@@ -4234,6 +4253,7 @@ extension ResponseEncryptionKeyParams: Equatable, Hashable {
         hasher.combine(credentialConfigurationId)
         hasher.combine(alg)
         hasher.combine(enc)
+        hasher.combine(required)
     }
 }
 
@@ -4248,7 +4268,8 @@ public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
                 flowId: FfiConverterString.read(from: &buf), 
                 credentialConfigurationId: FfiConverterString.read(from: &buf), 
                 alg: FfiConverterString.read(from: &buf), 
-                enc: FfiConverterString.read(from: &buf)
+                enc: FfiConverterString.read(from: &buf), 
+                required: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4257,6 +4278,7 @@ public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
         FfiConverterString.write(value.credentialConfigurationId, into: &buf)
         FfiConverterString.write(value.alg, into: &buf)
         FfiConverterString.write(value.enc, into: &buf)
+        FfiConverterBool.write(value.required, into: &buf)
     }
 }
 
@@ -4633,6 +4655,11 @@ public struct SigningKeyParams {
      * SDJWT-10.1). Default false.
      */
     public var fresh: Bool
+    /**
+     * The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+     * without a key of this algorithm refuses; it never answers a key of another.
+     */
+    public var algorithm: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4652,11 +4679,16 @@ public struct SigningKeyParams {
          * Whether the host must answer with a FRESH key (the OID4VCI batch
          * rule: each credential in a batch binds to its own key —
          * SDJWT-10.1). Default false.
-         */fresh: Bool) {
+         */fresh: Bool, 
+        /**
+         * The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+         * without a key of this algorithm refuses; it never answers a key of another.
+         */algorithm: String) {
         self.flowId = flowId
         self.credentialConfigurationId = credentialConfigurationId
         self.keyId = keyId
         self.fresh = fresh
+        self.algorithm = algorithm
     }
 }
 
@@ -4676,6 +4708,9 @@ extension SigningKeyParams: Equatable, Hashable {
         if lhs.fresh != rhs.fresh {
             return false
         }
+        if lhs.algorithm != rhs.algorithm {
+            return false
+        }
         return true
     }
 
@@ -4684,6 +4719,7 @@ extension SigningKeyParams: Equatable, Hashable {
         hasher.combine(credentialConfigurationId)
         hasher.combine(keyId)
         hasher.combine(fresh)
+        hasher.combine(algorithm)
     }
 }
 
@@ -4698,7 +4734,8 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
                 flowId: FfiConverterString.read(from: &buf), 
                 credentialConfigurationId: FfiConverterOptionString.read(from: &buf), 
                 keyId: FfiConverterOptionString.read(from: &buf), 
-                fresh: FfiConverterBool.read(from: &buf)
+                fresh: FfiConverterBool.read(from: &buf), 
+                algorithm: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -4707,6 +4744,7 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.credentialConfigurationId, into: &buf)
         FfiConverterOptionString.write(value.keyId, into: &buf)
         FfiConverterBool.write(value.fresh, into: &buf)
+        FfiConverterString.write(value.algorithm, into: &buf)
     }
 }
 
@@ -5019,6 +5057,12 @@ public struct VpParams {
      */
     public var transactionData: [String]
     /**
+     * The DCQL query as raw JSON text, when the request carried one —
+     * the presenter's transaction-data binding validates the entries'
+     * credential_ids against it (wmp-openid4x §3.2.5).
+     */
+    public var dcqlQuery: String?
+    /**
      * The transport's selection handle, as the match answer carried
      * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
      */
@@ -5066,6 +5110,11 @@ public struct VpParams {
          * The transaction data entries, raw — the KB-JWT hashes.
          */transactionData: [String], 
         /**
+         * The DCQL query as raw JSON text, when the request carried one —
+         * the presenter's transaction-data binding validates the entries'
+         * credential_ids against it (wmp-openid4x §3.2.5).
+         */dcqlQuery: String?, 
+        /**
          * The transport's selection handle, as the match answer carried
          * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
          */selectionHandle: String?, 
@@ -5087,6 +5136,7 @@ public struct VpParams {
         self.verifierJwkThumbprint = verifierJwkThumbprint
         self.verifierSessionId = verifierSessionId
         self.transactionData = transactionData
+        self.dcqlQuery = dcqlQuery
         self.selectionHandle = selectionHandle
         self.verifiedRequest = verifiedRequest
         self.responseEncryption = responseEncryption
@@ -5121,6 +5171,9 @@ extension VpParams: Equatable, Hashable {
         if lhs.transactionData != rhs.transactionData {
             return false
         }
+        if lhs.dcqlQuery != rhs.dcqlQuery {
+            return false
+        }
         if lhs.selectionHandle != rhs.selectionHandle {
             return false
         }
@@ -5142,6 +5195,7 @@ extension VpParams: Equatable, Hashable {
         hasher.combine(verifierJwkThumbprint)
         hasher.combine(verifierSessionId)
         hasher.combine(transactionData)
+        hasher.combine(dcqlQuery)
         hasher.combine(selectionHandle)
         hasher.combine(verifiedRequest)
         hasher.combine(responseEncryption)
@@ -5164,6 +5218,7 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
                 verifierJwkThumbprint: FfiConverterString.read(from: &buf), 
                 verifierSessionId: FfiConverterString.read(from: &buf), 
                 transactionData: FfiConverterSequenceString.read(from: &buf), 
+                dcqlQuery: FfiConverterOptionString.read(from: &buf), 
                 selectionHandle: FfiConverterOptionString.read(from: &buf), 
                 verifiedRequest: FfiConverterOptionTypeVpVerifiedRequest.read(from: &buf), 
                 responseEncryption: FfiConverterOptionTypeVpResponseEncryption.read(from: &buf)
@@ -5179,6 +5234,7 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
         FfiConverterString.write(value.verifierJwkThumbprint, into: &buf)
         FfiConverterString.write(value.verifierSessionId, into: &buf)
         FfiConverterSequenceString.write(value.transactionData, into: &buf)
+        FfiConverterOptionString.write(value.dcqlQuery, into: &buf)
         FfiConverterOptionString.write(value.selectionHandle, into: &buf)
         FfiConverterOptionTypeVpVerifiedRequest.write(value.verifiedRequest, into: &buf)
         FfiConverterOptionTypeVpResponseEncryption.write(value.responseEncryption, into: &buf)

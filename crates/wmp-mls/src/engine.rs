@@ -381,6 +381,35 @@ impl MlsHandler for EngineMlsHandler {
     }
 }
 
+impl wmp_core::mls::GroupDirectory for EngineMlsHandler {
+    /// The group the session holds (wmp-core §3.8.0): its exactly-one
+    /// record (§9.4); `""` when it holds none or several (the several
+    /// case is the handler's own `-31004` to answer, never a guess).
+    fn session_group(&self, session_id: &str) -> String {
+        match self.session_groups(session_id) {
+            Ok(groups) => match groups.as_slice() {
+                [group] => group.clone(),
+                _ => String::new(),
+            },
+            Err(_) => String::new(),
+        }
+    }
+
+    /// Whether `participant` is a member of the group (wmp-core §3.8.0):
+    /// the ratchet tree's own truth, read from the provider — a member is
+    /// named by the identity its MLS credential carries (a basic
+    /// credential's identity is the member's own string, the `identity`
+    /// its provider was built with; an X.509 credential's is its DER
+    /// certificate, and the participant-identifier mapping of an
+    /// X.509-credentialed deployment is the deployment's to supply).
+    fn group_member(&self, group_id: &str, participant: &str) -> bool {
+        self.provider
+            .group_members(group_id)
+            .map(|members| members.iter().any(|member| member == participant))
+            .unwrap_or(false)
+    }
+}
+
 /// A poisoned lock answers `-32603` (wmp-core §3.8's internal error;
 /// #296: the old reads took `into_inner` and ran on the state a panic
 /// left — the deliberate recovery is the refusal).

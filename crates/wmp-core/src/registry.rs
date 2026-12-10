@@ -31,6 +31,15 @@ struct Inner {
     flows: FxHashMap<String, FlowEntry>,
     /// The `wmp.flow.start`s whose handler is still running.
     starting: FxHashMap<String, StartState>,
+    /// Every flow_id a start accepted or a claim took, per session: the
+    /// id is the session's for good (wmp-core §6.1, spec #83) — a start
+    /// whose flow_id was already used in the session, live or ended, is
+    /// refused and the flow that holds it is never replaced, restarted
+    /// or otherwise touched. A start that failed created no flow and
+    /// returns its id ([`Registry::discard_start`]); the set is
+    /// [`Registry::forget_flows`]'s to clear when the session itself
+    /// ends.
+    used_flows: FxHashMap<String, FxHashMap<String, ()>>,
     next_gen: u64,
 }
 
@@ -123,6 +132,7 @@ impl Registry {
                 resume_hooks: Vec::new(),
                 flows: FxHashMap::default(),
                 starting: FxHashMap::default(),
+                used_flows: FxHashMap::default(),
                 next_gen: 0,
             }),
         }
@@ -244,13 +254,18 @@ impl Registry {
     /// `wmp.flow.start` (identified by `start_id`) about to run a handler.
     ///
     /// Refuses when another start of the flow_id is running, when it is
-    /// routed to a claim, to another session's flow, or to a route still in
-    /// use, and when it is routed to a flow whose handler manages its own
-    /// routes — unless the very same start is repeated, which is
-    /// acknowledged again without a second worker. An ordinary handler's
-    /// flow is replaced by a start of the same flow_id from the same
-    /// session, but only once the route replaces it: a failed start leaves
-    /// it routed.
+    /// routed (a claim, another session's flow, a route still in use),
+    /// and — wmp-core §6.1, spec #83 — when the flow_id was already used
+    /// in the session, live or ended: the flow that holds it is not
+    /// replaced, restarted or otherwise touched, and the start is
+    /// answered `-31006` `flow_id_in_use`. The one acknowledgement is the
+    /// very same start of a live managed flow, repeated after a resume
+    /// ([`StartOutcome::Duplicate`]): no second worker runs.
+    ///
+    /// A start whose reservation ends in [`Registry::discard_start`]
+    /// created no flow, so its id is returned to the session; every start
+    /// that publishes a flow, or a claim that takes the id, keeps it for
+    /// good.
     pub(crate) fn begin_start(
         &self,
         flow_id: &str,
@@ -264,16 +279,28 @@ impl Registry {
             return StartOutcome::Refused;
         }
         if let Some(entry) = inner.flows.get(flow_id) {
-            if entry.claimed || entry.session != session_id || entry.inflight > 0 || entry.ended {
-                return StartOutcome::Refused;
+            if entry.managed && entry.start_id == start_id && !entry.terminal {
+                return StartOutcome::Duplicate;
             }
-            if entry.managed {
-                if entry.start_id == start_id && !entry.terminal {
-                    return StartOutcome::Duplicate;
-                }
-                return StartOutcome::Refused;
-            }
+            // Live under this id — a claim, another session's flow, a
+            // route in use, or a flow of this session. All of them are
+            // uses of it (wmp-core §6.1): none is replaced.
+            return StartOutcome::Refused;
         }
+        if inner
+            .used_flows
+            .get(session_id)
+            .is_some_and(|used| used.contains_key(flow_id))
+        {
+            // The id was used by an ended flow of this session (§6.1:
+            // live or ended).
+            return StartOutcome::Refused;
+        }
+        inner
+            .used_flows
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(flow_id.to_owned(), ());
         inner.starting.insert(
             flow_id.to_owned(),
             StartState {
@@ -416,10 +443,27 @@ impl Registry {
     }
 
     /// Ends the reservation of a start that failed, dropping what was held
-    /// for it.
+    /// for it. The start created no flow, so its id returns to the
+    /// session for a clean retry (wmp-core §6.1: an id is used by a flow,
+    /// live or ended — not by a start that was refused).
     pub(crate) fn discard_start(&self, flow_id: &str) {
         if let Ok(mut inner) = self.inner.write() {
-            inner.starting.remove(flow_id);
+            if let Some(state) = inner.starting.remove(flow_id) {
+                if !inner.flows.contains_key(flow_id) {
+                    if let Some(used) = inner.used_flows.get_mut(&state.session) {
+                        used.remove(flow_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops `session_id`'s used-flow-id memory, for a session that ended:
+    /// its ids are gone with it (wmp-core §6.1: an id is scoped to its
+    /// session).
+    pub(crate) fn forget_flows(&self, session_id: &str) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.used_flows.remove(session_id);
         }
     }
 
@@ -437,6 +481,13 @@ impl Registry {
         if inner.flows.contains_key(flow_id) || inner.starting.contains_key(flow_id) {
             return None;
         }
+        // A claim is a live flow under the id (a sub-flow): the id becomes
+        // the session's, live or ended (wmp-core §6.1).
+        inner
+            .used_flows
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(flow_id.to_owned(), ());
         inner.next_gen += 1;
         let gen = inner.next_gen;
         inner.flows.insert(

@@ -134,10 +134,48 @@ async fn tenant_server(
     (Arc::new(EngineServer::new(config)), base)
 }
 
-/// `wmp.flow.start` with the bearer token, answering the JSON-RPC reply.
+/// `wmp.session.create` with the bearer token, answering the session id
+/// (empty on a refusal). The flow starts below name their session —
+/// core §3.2's no-session rule (spec #80) and the engine's own
+/// session-ownership gate (#276) both demand one the caller owns.
+async fn create_session(server: &Arc<EngineServer>, token: &str) -> String {
+    let app = engine_adapter_server::transport::router(server.clone());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/wmp")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "req-create",
+                "method": "wmp.session.create",
+                "params": {
+                    "wmp": { "version": "0.1" },
+                    "security": { "mode": "tls" },
+                }
+            })
+            .to_string(),
+        ))
+        .expect("build request");
+    let response = app.oneshot(request).await.expect("serve");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("read body");
+    let reply: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    reply
+        .pointer("/result/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `wmp.flow.start` with the bearer token, naming `session`, answering
+/// the JSON-RPC reply.
 async fn post_flow_start(
     server: &Arc<EngineServer>,
     token: &str,
+    session: &str,
     flow_type: &str,
 ) -> serde_json::Value {
     let app = engine_adapter_server::transport::router(server.clone());
@@ -152,7 +190,10 @@ async fn post_flow_start(
                 "id": "req-flow",
                 "method": "wmp.flow.start",
                 "params": {
-                    "wmp": { "version": "0.1" },
+                    // Core §3.2's no-session rule (spec #80): the flow
+                    // start names its session — one the caller owns
+                    // (#276's ownership gate).
+                    "wmp": { "version": "0.1", "session_id": session },
                     "flow_id": "flow-gate-1",
                     "flow_type": flow_type,
                     "params": {},
@@ -197,7 +238,9 @@ async fn a_fresh_tenant_token_passes_the_flow_start_gate() {
         "ri",
         (now, None),
     );
-    let reply = post_flow_start(&server, &token, "test.unregistered").await;
+    let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the fresh token creates its session");
+    let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
         Some(-31005),
@@ -223,7 +266,24 @@ async fn a_stale_tenant_token_starts_no_flow() {
         "ri",
         (1000, Some(2000)),
     );
-    let reply = post_flow_start(&server, &token, "test.unregistered").await;
+    // The tenant's own session, minted by a fresh sibling token: the
+    // stale token's refusal is the transport's own (it fires before any
+    // session resolves), and the start still names one its tenant owns.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let fresh = access_token(
+        &private,
+        &base,
+        "pseudonym-alpha",
+        "acme",
+        "jti-2-fresh",
+        "ri",
+        (now, None),
+    );
+    let session = create_session(&server, &fresh).await;
+    let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
         Some(-31002),
@@ -268,8 +328,13 @@ async fn a_pseudonym_rotation_passes_the_flow_start_gate() {
         "ri",
         (now, None),
     );
+    let session = create_session(&server, &first).await;
+    assert!(
+        !session.is_empty(),
+        "the pseudonym's token creates the session"
+    );
     for token in [&first, &second] {
-        let reply = post_flow_start(&server, token, "test.unregistered").await;
+        let reply = post_flow_start(&server, token, &session, "test.unregistered").await;
         assert_eq!(
             error_code(&reply),
             Some(-31005),
@@ -300,7 +365,9 @@ async fn a_revoked_jti_starts_no_flow() {
         (now, None),
     );
 
-    let before = post_flow_start(&server, &token, "test.unregistered").await;
+    let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the token creates its session");
+    let before = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&before),
         Some(-31005),
@@ -308,7 +375,7 @@ async fn a_revoked_jti_starts_no_flow() {
     );
 
     server.revoke_jti("jti-revoked");
-    let after = post_flow_start(&server, &token, "test.unregistered").await;
+    let after = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&after),
         Some(-31002),
@@ -337,7 +404,9 @@ async fn user_mode_gate_is_unchanged() {
         "ri",
         (now, None),
     );
-    let reply = post_flow_start(&server, &token, "test.unregistered").await;
+    let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the fresh token creates its session");
+    let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
         Some(-31005),
@@ -353,7 +422,9 @@ async fn user_mode_gate_is_unchanged() {
         "ri",
         (1000, Some(2000)),
     );
-    let reply = post_flow_start(&server, &stale, "test.unregistered").await;
+    // The stale token's refusal is the transport's own staleness gate,
+    // which fires before any session resolves.
+    let reply = post_flow_start(&server, &stale, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
         Some(-31002),

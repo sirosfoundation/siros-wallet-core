@@ -718,7 +718,10 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 }
 
 /// Unix seconds to canonical RFC 3339 — the inverse of [`rfc3339_to_unix`].
-fn unix_to_rfc3339(unix: i64) -> String {
+/// Formats unix seconds as the RFC 3339 form the invitation's
+/// `expires_at` carries (§2.1) — the inverse of
+/// [`rfc3339_to_unix`].
+pub fn unix_to_rfc3339(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
     let secs = unix.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);

@@ -532,8 +532,16 @@ fn build_peer(
                 std::process::exit(1);
             }
         };
-        let handler = wmp_mls::EngineMlsHandler::new(provider);
-        match peer.profile(wmp_core::mls::MlsProfile::new(Arc::new(handler))) {
+        let handler = Arc::new(wmp_mls::EngineMlsHandler::new(provider));
+        // The §3.8.0 directory (spec #80/#83): the engine answers its
+        // sessions' groups and members, so the profile refuses a
+        // group-acting method itself when the session holds no group,
+        // when the request names one it does not hold, or when the
+        // sender is not a member.
+        match peer.profile(wmp_core::mls::MlsProfile::new_with_directory(
+            handler.clone(),
+            handler.clone(),
+        )) {
             Ok(peer) => peer,
             Err(err) => {
                 eprintln!("engine-server: register the mls profile: {err}");
