@@ -380,6 +380,9 @@ impl Host for WalletHost {
         params: AuthenticationParams,
     ) -> Result<AuthenticationResult, HostError> {
         self.ask(&format!("authentication {:?}", params.need));
+        if let Some(error) = self.failed("authentication") {
+            return Err(error);
+        }
         Ok(AuthenticationResult {
             completed_at: u64::try_from(NOW - 5).expect("seconds"),
             factors: vec![

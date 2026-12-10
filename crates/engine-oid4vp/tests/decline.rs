@@ -6,6 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
+use common::zkp::{nym_host, run as zkp_run};
 use common::{
     context, link, ok, payload, signed_object, start, verifier_key, Acts, Fails, Http, Log, Sink,
     Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
@@ -13,6 +14,7 @@ use common::{
 use engine_core::runtime::FlowHandler;
 use engine_oid4vp::Oid4vpFlow;
 use serde_json::{json, Value};
+use siros_zkp_catalogues::testing::v07::vectors;
 
 /// The PID query whose `birthdate` the legacy host's PID holds.
 fn birthdate_query() -> Value {
@@ -81,4 +83,19 @@ async fn a_declined_selection_or_consent_answers_access_denied_on_mains_path() {
         );
         assert_eq!(completion["declined"], json!(true), "{kind}: {completion}");
     }
+}
+
+#[tokio::test]
+async fn a_declined_authentication_ends_the_core_path_before_the_seed() {
+    let vector = &vectors()[0];
+    let log = Arc::new(Log::default());
+    let prove: common::Prove = Box::new(|_| panic!("nothing is proved after the decline"));
+    let host = nym_host(&log, vector, Some(prove)).failing("authentication", Fails::Declined);
+    let run = zkp_run(log, host, vector).await;
+    assert_eq!(
+        run.asks(),
+        ["ask consent", "ask authentication Presence"],
+        "no seed, signature or proof after the decline"
+    );
+    assert_eq!(run.answer()["error"], json!("access_denied"));
 }

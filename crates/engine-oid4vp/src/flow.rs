@@ -1137,8 +1137,12 @@ pub(crate) async fn run(
             })
             .await;
         let authentication = match answer {
-            Ok(answer) => Some(authentication(answer)?),
-            Err(HostError::Declined) => None,
+            Ok(answer) => authentication(answer)?,
+            // A failed or cancelled authentication ends the flow at the decline: nothing is
+            // fetched, and no seed is asked (§8.5 `access_denied`).
+            Err(HostError::Declined) => {
+                return denied(ctx, params, &authenticated, current, &acted, policy, &host).await
+            }
             Err(HostError::Unsupported) => {
                 return restart(Restart::HostPort("request_authentication"), fetched)
             }
@@ -1158,33 +1162,20 @@ pub(crate) async fn run(
         for credential in wallet.of_format(&chosen, &zkp_req) {
             match secret_seed(ctx, &credential).await? {
                 Some(seed) => seeds.push((credential, seed)),
+                // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled
+                // signature (§15.4.1).
                 None => {
-                    // A cancelled keystore prompt: `access_denied` after the consent, as a
-                    // cancelled signature (§15.4.1).
-                    let outcome = Outcome::NotPresented(Box::new(SignFailed::Cancelled));
-                    match ended(
-                        ctx,
-                        params,
-                        outcome,
-                        &authenticated,
-                        current,
-                        &acted,
-                        policy,
-                        &host,
-                    )
-                    .await?
-                    {
-                        Next::Ended(ended) => return Ok(ended),
-                        Next::Fallback(findings) => {
-                            informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
-                            continue 'phases;
-                        }
-                    }
+                    return denied(ctx, params, &authenticated, current, &acted, policy, &host)
+                        .await
                 }
             }
         }
-        let phase_two =
-            EngineHost::of(&shared, now(ctx)?, authentication, EngineSecrets::of(seeds));
+        let phase_two = EngineHost::of(
+            &shared,
+            now(ctx)?,
+            Some(authentication),
+            EngineSecrets::of(seeds),
+        );
         let mut fetches = fetches.into_iter();
         let (responded, overasked) = {
             let mut overasked = false;
@@ -1484,25 +1475,66 @@ async fn ended(
         // signature, which a Verifier cannot tell from a decline (§15.4.1, §15.9).
         Outcome::UserUnauthenticated
         | Outcome::AuthenticationTooWeak { .. }
-        | Outcome::NotPresented(_) => unmet_reply(
-            authenticated,
-            registry,
-            siros_openid4vp::matching::UnmetCode::AccessDenied,
-            policy,
-            host,
-        )
-        .map_err(flow_error)?,
+        | Outcome::NotPresented(_) => {
+            return denied(ctx, params, authenticated, registry, acted, policy, host)
+                .await
+                .map(Next::Ended)
+        }
         Outcome::Unroutable(_) => None,
         Outcome::Rejected(rejection) => return Err(flow_error(rejection)),
         Outcome::Fault(fault) => return Err(flow_error(fault)),
     };
-    let completion = json!({ "refused": true });
-    let Some(held) = held else {
-        return complete(ctx, params, json!({ "refused": true, "unroutable": true }))
-            .await
-            .map(Next::Ended);
-    };
-    after_consent(ctx, params, held, acted, registry, completion)
+    released(ctx, params, held, acted, registry)
         .await
         .map(Next::Ended)
+}
+
+/// The flow's end after the End-User consented, when the End-User then declined the
+/// authentication, the seed or a signature: `access_denied` on the request's route (§8.5), which
+/// the consent released.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flow, and what its route reads"
+)]
+async fn denied(
+    ctx: &FlowContext,
+    params: &FlowStartParams,
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    acted: &Acted,
+    policy: DcApiErrors,
+    host: &EngineHost,
+) -> Result<Ended, HandlerError> {
+    let held = unmet_reply(
+        authenticated,
+        registry,
+        siros_openid4vp::matching::UnmetCode::AccessDenied,
+        policy,
+        host,
+    )
+    .map_err(flow_error)?;
+    released(ctx, params, held, acted, registry).await
+}
+
+/// The delivery of a refusal the consent released; the End-User alone hears of an unroutable
+/// one.
+async fn released(
+    ctx: &FlowContext,
+    params: &FlowStartParams,
+    held: Option<Held>,
+    acted: &Acted,
+    registry: &Registry<EngineHost>,
+) -> Result<Ended, HandlerError> {
+    let Some(held) = held else {
+        return complete(ctx, params, json!({ "refused": true, "unroutable": true })).await;
+    };
+    after_consent(
+        ctx,
+        params,
+        held,
+        acted,
+        registry,
+        json!({ "refused": true }),
+    )
+    .await
 }
