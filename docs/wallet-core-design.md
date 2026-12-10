@@ -7737,6 +7737,31 @@ The findings are `main`'s:
 
 `Answered::reason` holds the port's answer and the finding, which the engine reports to its host.
 
+**The proxy's rule for `main`'s attestation question.** `main`'s path puts the trust of a
+Verifier Attestation's issuer to the `Pdp` port as a question of its own (#334;
+engine-oid4vp-legacy's `attestation.rs`). The port's request holds:
+
+- `subject`: the attestation's `iss`;
+- `resource_type`: the action `verifier-attestation`;
+- `key_material`: the JSON array of the attestation's `x5c`, or nothing without one;
+- `context`: `attestation_jwt`, the attestation as received, and `kid` when its header names one.
+
+engine-adapter-server's `BackendProxyPdp` sends it to the backend's `/v1/evaluate` as:
+
+```json
+{
+  "subject": { "type": "key", "id": "<iss>" },
+  "resource": { "type": "x5c", "id": "<iss>", "key": ["<base64 DER>", "..."] },
+  "action": { "name": "verifier-attestation" },
+  "context": { "attestation_jwt": "<the JWT>", "kid": "<the kid>" }
+}
+```
+
+Without `x5c`, `resource.key` is `null`. A trusted answer without `x5c` states the issuer's key as
+`context.jwk`. The deployment's proxy must allow the action `verifier-attestation`. A proxy whose
+rules refuse it answers 403, and every `verifier_attestation` presentation on `main`'s path fails.
+An SDK app's `Pdp` gets the same request through `evaluate`.
+
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the
 browser. The container engine's client holds the credentials and the keys. That client replays

@@ -5,6 +5,20 @@ All notable changes to this workspace. The format follows
 
 ## [Unreleased]
 
+### Deployment
+
+- The legacy OpenID4VP flow asks the PDP whether it trusts a Verifier Attestation's issuer, as a
+  question of its own (#334). Through the backend's proxy (`/v1/evaluate`) the request holds:
+  - `subject`: `{"type": "key", "id": <iss>}`;
+  - `resource`: `{"type": "x5c", "id": <iss>, "key": [<the attestation's x5c>]}`, its `key`
+    `null` without `x5c`;
+  - `action`: `{"name": "verifier-attestation"}`;
+  - `context`: `attestation_jwt`, and `kid` when the attestation names one.
+
+  The proxy must allow the action `verifier-attestation`. go-wallet-backend's default SPOCP rules
+  refuse it with 403, so every `verifier_attestation` presentation fails until the deployment
+  allows it. Design section 10.4 states the request.
+
 ### Security
 
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
