@@ -78,16 +78,23 @@ impl MetadataType {
         }
     }
 
-    /// The `Accept` header for the first attempt.
+    /// The `Accept` header for the first attempt: the signed form's media types, which
+    /// `signed_metadata::MEDIA_TYPES` lists, and `application/json`, in the policy's order
+    /// (OpenID4VCI 1.0 §12.2.2).
     pub fn accept_header(&self) -> &str {
         match self {
             Self::PreferSigned | Self::RequireSigned => {
-                "application/openid-credential-issuer+jwt, application/json"
+                "application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt, application/json"
             }
             Self::PreferUnsigned | Self::RequireUnsigned => {
-                "application/json, application/openid-credential-issuer+jwt"
+                "application/json, application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt"
             }
-            Self::Any => "application/json, application/openid-credential-issuer+jwt, */*",
+            Self::Any => {
+                "application/json, application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt, */*"
+            }
         }
     }
 

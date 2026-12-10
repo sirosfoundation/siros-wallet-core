@@ -439,6 +439,83 @@ async fn a_served_document_sends_the_jwk_it_verified_under() {
     }
 }
 
+/// Serves one document under a content type, and keeps each `Accept` header it receives.
+struct TypedHttp {
+    content_type: &'static str,
+    body: Vec<u8>,
+    accepted: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl engine_ports::HttpClient for TypedHttp {
+    async fn send(
+        &self,
+        request: engine_ports::HttpRequest,
+    ) -> Result<engine_ports::HttpResponse, engine_ports::HttpError> {
+        let accept = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept"))
+            .map(|(_, value)| value.clone())
+            .expect("an Accept header");
+        self.accepted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(accept);
+        Ok(engine_ports::HttpResponse {
+            status: 200,
+            headers: vec![("content-type".to_owned(), self.content_type.to_owned())],
+            body: self.body.clone(),
+        })
+    }
+}
+
+/// Each media type of the signed form, one row each. A policy that asks for the signed form
+/// names it in `Accept`, and a document served under it verifies, its chain sent to the PDP.
+#[tokio::test]
+async fn each_media_type_of_the_signed_form_is_asked_for_and_read() {
+    let rows = [
+        // OpenID4VCI 1.0 Appendix G.6.3 registers it for §12.2.3's signed metadata.
+        "application/openidvci-issuer-metadata+jwt",
+        // §12.2.2: "a signed JSON Web Token (JWT) ... using the media type application/jwt".
+        "application/jwt",
+        // `main` asks for it and reads it (main:crates/engine-core/src/oid4vci/types.rs:83).
+        "application/openid-credential-issuer+jwt",
+    ];
+    for content_type in rows {
+        for policy in [MetadataType::PreferSigned, MetadataType::RequireSigned] {
+            let http = TypedHttp {
+                content_type,
+                body: signed(
+                    TRUSTED,
+                    &chain_header("ES256", Some(TYP)),
+                    &document_claims(),
+                )
+                .into_bytes(),
+                accepted: Mutex::new(Vec::new()),
+            };
+            let metadata = resolve_issuer_metadata(&http, ISSUER, policy.clone(), true, NOW)
+                .await
+                .unwrap_or_else(|e| panic!("{content_type}, {policy:?}: {e}"));
+            assert!(metadata.signer.is_some(), "{content_type}, {policy:?}");
+            assert_eq!(key_material(&metadata).await, json!(trusted_chain()));
+            let accepted = http
+                .accepted
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let [accept] = accepted.as_slice() else {
+                panic!("{content_type}, {policy:?}: one request, got {accepted:?}");
+            };
+            assert!(
+                accept
+                    .split(',')
+                    .any(|listed| listed.trim() == content_type),
+                "{content_type}, {policy:?}: Accept {accept}"
+            );
+        }
+    }
+}
+
 /// OpenID4VCI 1.0 Appendix I.1's signed document, as published: ES256 under its `x5c` leaf.
 const PUBLISHED: &str = concat!(
     "eyJhbGciOiJFUzI1NiIsInR5cCI6Im9wZW5pZHZjaS1pc3N1ZXItbWV0YWRhdGErand0IiwieDVjIjpbIk1JSUI5",

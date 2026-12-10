@@ -1,6 +1,6 @@
 //! Signed Credential Issuer Metadata. The engine verifies the JWS (RFC 7515 §5.2) and the claims
 //! OpenID4VCI requires before it reads a value of the payload. Two forms carry a signature:
-//! - a document served as `application/jwt` (OpenID4VCI 1.0 §12.2.2, §12.2.3);
+//! - a document served under a media type of [`MEDIA_TYPES`] (OpenID4VCI 1.0 §12.2.2, §12.2.3);
 //! - the `signed_metadata` member of a JSON document (OpenID4VCI draft 13 §11.2.3).
 //!
 //! 1.0 §12.2.3: "the Wallet MUST establish trust in the signer of the metadata. Otherwise, the
@@ -17,6 +17,22 @@ const ALGORITHM: &str = "ES256";
 
 /// OpenID4VCI 1.0 §12.2.3: "typ: REQUIRED. MUST be openidvci-issuer-metadata+jwt".
 const DOCUMENT_TYP: &str = "openidvci-issuer-metadata+jwt";
+
+/// The media types of a document served signed, in the order the `Accept` header names them:
+/// - `application/openidvci-issuer-metadata+jwt`, which OpenID4VCI 1.0 Appendix G.6.3 registers
+///   for the signed metadata of §12.2.3;
+/// - `application/jwt`, §12.2.2's signed form: "a signed JSON Web Token (JWT) containing the
+///   Credential Issuer Metadata in its payload using the media type application/jwt";
+/// - `application/openid-credential-issuer+jwt`, which 1.0 does not define. `main` asks for it
+///   and reads it, so an issuer that serves it keeps its signed form.
+///
+/// A `Content-Type` names one when its type and subtype equal it, compared case-insensitively
+/// (RFC 9110 §8.3.1).
+pub const MEDIA_TYPES: [&str; 3] = [
+    "application/openidvci-issuer-metadata+jwt",
+    "application/jwt",
+    "application/openid-credential-issuer+jwt",
+];
 
 /// The member that carries the signed form inside a JSON document (draft 13 §11.2.3).
 pub(crate) const MEMBER: &str = "signed_metadata";

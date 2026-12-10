@@ -33,6 +33,10 @@ All notable changes to this workspace. The format follows
   - `sub` must equal the Credential Issuer Identifier, and `iat` must be present (OpenID4VCI 1.0
     §12.2.3).
   - A served document's `typ` must be `openidvci-issuer-metadata+jwt` (§12.2.3).
+  - A document served as `application/openidvci-issuer-metadata+jwt` (Appendix G.6.3) or
+    `application/jwt` (§12.2.2) is the signed form, and so is the older
+    `application/openid-credential-issuer+jwt`. `Accept` names all three, and a `Content-Type`
+    matches one by its type and subtype (RFC 9110 §8.3.1).
   - A member must carry `iss` and must not nest `signed_metadata` (OpenID4VCI draft 13 §11.2.3).
   - A passed `exp` or a future `nbf` refuses it (RFC 7519 §4.1.4, §4.1.5).
   - A failure answers `SignedVerificationFailed` with the broken rule under every `metadata_type`

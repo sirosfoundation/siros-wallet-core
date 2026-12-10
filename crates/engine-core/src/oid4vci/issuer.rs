@@ -186,9 +186,9 @@ fn build_fallback_url(credential_issuer: &str) -> String {
 
 /// Parses the metadata document. The engine verifies a signed form before it reads a value of
 /// the document.
-/// - A `Content-Type` naming a JWT marks a served JWT (OpenID4VCI 1.0 §12.2.2). Its verified
-///   payload is the metadata (§12.2.3: "All metadata parameters ... MUST be added as top-level
-///   claims in the JWS payload").
+/// - A `Content-Type` of a signed form's media type marks a served JWT
+///   ([`signed_metadata::MEDIA_TYPES`]). Its verified payload is the metadata (§12.2.3: "All
+///   metadata parameters ... MUST be added as top-level claims in the JWS payload").
 /// - A JSON document's `signed_metadata` member is a signed JWT (draft 13 §11.2.3). Its verified
 ///   claims replace the plain members of the same name: "metadata values conveyed in the signed
 ///   JWT MUST take precedence over the corresponding values conveyed using plain JSON elements".
@@ -203,8 +203,14 @@ fn parse_metadata(
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
         .map(|(_, value)| value.as_str())
         .unwrap_or_default();
-    if content_type.contains("openid-credential-issuer+jwt")
-        || content_type.contains("application/jwt")
+    // RFC 9110 §8.3.1: parameters follow the type and subtype after a `;`.
+    let media_type = content_type
+        .split_once(';')
+        .map_or(content_type, |(essence, _)| essence)
+        .trim();
+    if signed_metadata::MEDIA_TYPES
+        .iter()
+        .any(|signed| media_type.eq_ignore_ascii_case(signed))
     {
         // An HTTP body may end with a line break. No part of a compact JWS holds whitespace
         // (RFC 7515 §7.1).
