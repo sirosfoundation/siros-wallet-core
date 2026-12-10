@@ -42,8 +42,6 @@ use crate::plugins::{Clause, Exclude, Fault, Member, OptionIndex, Shown};
 use crate::plugins::{caused, fault};
 use crate::refusal::{Refusal, ReprList};
 use crate::request::{Item, Query};
-#[cfg(feature = "register")]
-use crate::rows::ValueError;
 use crate::rows::{CardImage, ClaimText, Colour, DisplayItem, DisplayValue, Env, WalletText};
 use crate::text::{DisplayText, TextError};
 use crate::wallet::Credential;
@@ -564,13 +562,12 @@ fn collect_said(items: Vec<SaidItem>, out: &mut Vec<Said>) {
 /// `Statements::statements` of a claims format (feature `register`): every statement a card of
 /// the credential can show under `env`, each once, as [`ClaimsQuery::draw`] says it. The card's
 /// title, subtitle, and description; then the items of each value the credential holds, selected
-/// alone, as a claim whose pointer selects it shows them. A literal reads by `schemas`. A text
-/// the card refuses, and a literal `schemas` read no value of, give no statement: a card that
-/// shows one fails alike.
+/// alone, as a claim whose pointer selects it shows them. A literal reads by `schemas`.
 ///
 /// # Errors
 ///
-/// The view is no claims view.
+/// The view is no claims view, or the card refuses a statement: a text that breaks the rule of
+/// display text, or a literal `schemas` read no value of. The fault names the credential.
 #[cfg(feature = "register")]
 pub fn statements(
     format: &impl ClaimsFormat,
@@ -579,6 +576,7 @@ pub fn statements(
     schemas: siros_i18n::Schemas<'_>,
 ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
     let view = ClaimsView::read(credential)?;
+    let id = || credential.id.to_string();
     let locales = env.priority();
     let display = Display::of(&view, locales);
     let mut said: Vec<Said> = Vec::new();
@@ -586,15 +584,17 @@ pub fn statements(
     let title = entry
         .and_then(|entry| entry.get("name"))
         .and_then(Node::as_str)
-        .map_or(Ok(None), Display::label);
-    if let Ok(title) = title {
-        said.push(title.unwrap_or(Said::Wallet(WalletText::Credential)));
-    }
-    if let Some(Ok(Some(value))) = entry
+        .map_or(Ok(None), Display::label)
+        .map_err(|cause| caused(detail!("{id}: the card's title", id = id()), cause))?;
+    said.push(title.unwrap_or(Said::Wallet(WalletText::Credential)));
+    let description = entry
         .and_then(|entry| entry.get("description"))
         .and_then(Node::as_str)
         .map(description_text)
-    {
+        .transpose()
+        .map_err(|cause| caused(detail!("{id}: the card's description", id = id()), cause))?
+        .flatten();
+    if let Some(value) = description {
         said.push(Said::Claim(ClaimText::Text { value }));
     }
     let issuer = view.json.get("issuer").and_then(Node::as_str);
@@ -602,16 +602,17 @@ pub fn statements(
         .and_then(|entry| entry.get("name"))
         .and_then(Node::as_str);
     for name in named.into_iter().chain(issuer) {
-        if let Ok(Some(label)) = label_text(name) {
+        let label = label_text(name)
+            .map_err(|cause| caused(detail!("{id}: the issuer's name", id = id()), cause))?;
+        if let Some(label) = label {
             said.push(Said::Claim(ClaimText::Label { label }));
         }
     }
     let mut nodes: Vec<(ConcretePath<'_>, &Node<'_>)> = Vec::new();
     held_nodes(format, Vec::new(), &view.values, &mut nodes);
     for (path, value) in nodes {
-        let Ok(items) = value_items(format, &path, value, &view.claims, display, None) else {
-            continue;
-        };
+        let items = value_items(format, &path, value, &view.claims, display, None)
+            .map_err(|cause| caused(detail!("{id}: a held value's label", id = id()), cause))?;
         collect_said(items, &mut said);
     }
     let mut distinct: Vec<Said> = Vec::with_capacity(said.len());
@@ -626,13 +627,11 @@ pub fn statements(
             Said::Wallet(text) => Box::new(text),
             Said::Boolean(text) => Box::new(text),
             Said::Claim(text) => Box::new(text),
-            Said::Literal(literal) => match literal.read(schemas) {
-                Ok(text) => Box::new(text),
-                Err(ValueError::Catalog(cause)) => {
-                    return Err(caused(detail!("a literal's schema"), cause));
-                }
-                Err(ValueError::Kind { .. } | ValueError::Malformed(_)) => continue,
-            },
+            Said::Literal(literal) => Box::new(
+                literal
+                    .read(schemas)
+                    .map_err(|cause| caused(detail!("{id}: a literal", id = id()), cause))?,
+            ),
         });
     }
     Ok(statements)

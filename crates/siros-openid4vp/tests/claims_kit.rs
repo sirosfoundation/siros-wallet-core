@@ -220,6 +220,28 @@ fn the_merge_refuses_what_makes_no_view() {
     assert!(ClaimsView::read(&nameless).is_err());
 }
 
+/// A statement the card refuses fails the credential's statements, naming the credential: here an
+/// issuer line holding a control character, which breaks the rule of display text. A card that
+/// showed the credential would fail alike.
+#[test]
+fn a_statement_the_card_refuses_fails_the_statements() {
+    let credential =
+        viewed(r#"{"type": "t", "metadata": {}, "values": {}, "issuer": "Bank\u0007"}"#);
+    let refused = siros_openid4vp::claims::kit::statements(
+        &MDOC,
+        &credential,
+        &env_in("en"),
+        english().schemas(),
+    );
+    let Err(fault) = refused else {
+        panic!("the statements fail");
+    };
+    assert!(
+        fault.to_string().contains("c: the issuer's name"),
+        "{fault}"
+    );
+}
+
 #[test]
 fn values_match_by_equal_json_of_one_type() {
     // §6.3: one of the selected elements equals one of the values.

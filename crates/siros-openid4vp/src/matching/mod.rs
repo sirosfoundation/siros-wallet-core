@@ -44,7 +44,8 @@ use rules::{Formatted, Plan};
 ///
 /// # Errors
 ///
-/// The [`Fault`] of the first credential whose view its format does not read.
+/// The [`Fault`] of the first credential whose view its format does not read, or whose card
+/// refuses a statement it would show.
 #[cfg(feature = "register")]
 pub fn statements(
     wallet: &Wallet<'_>,

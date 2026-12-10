@@ -413,11 +413,12 @@ pub trait Format: DynClone + Send + Sync {
 pub trait Statements: Format {
     /// Every statement a card of the credential can show under `env` before any request, its
     /// literals read by `schemas`: a card that shows one reads its text from the registration.
-    /// A statement the card would refuse to show is left out; one statement may come twice.
+    /// One statement may come twice.
     ///
     /// # Errors
     ///
-    /// The credential's view is none the format reads, a fault of the wallet's data.
+    /// A fault of the wallet's data: the credential's view is none the format reads, or the card
+    /// refuses a statement it would show.
     fn statements(
         &self,
         credential: &Credential<'_>,

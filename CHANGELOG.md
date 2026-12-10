@@ -1383,6 +1383,10 @@ agreement:
 
 ### Fixed
 
+- The claims kit's `statements` fails when the card refuses a statement it would show, and the
+  fault names the credential: a title, a description, an issuer line or a value's label that
+  breaks the rule of display text, and a literal the schemas read no value of. It left the
+  statement out, so the failure surfaced only when a card was drawn.
 - The claims kit's merge refuses a credential display entry without a string `name`
   (`MergeError::Unnamed`), as `main`'s siros-display refused it. OpenID4VCI 1.0 §12.2.4 and SD-JWT
   VC §8 make `name` REQUIRED. Such an entry gave the card the wallet's title. `ClaimsView::read`
