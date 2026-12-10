@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use crate::{
     AttestationParams, ConsentParams, ConsentResult, CredentialSelectionParams,
     DecryptCredentialResponseParams, DpopProofParams, EvaluationRequest, Host, HttpClient,
-    MatchParams, MatchResult, Pdp, PresentationHost, ResolveRequest, ResponseEncryptionKeyParams,
-    SdkError, SignParams, SignResult, SigningKeyParams, VpParams,
+    MatchParams, MatchResult, Pdp, PresentationHost, ProofHost, ResolveRequest,
+    ResponseEncryptionKeyParams, SdkError, SignParams, SignResult, SigningKeyParams, VpParams,
 };
 
 /// The SDK's `Host` callback as the engine's port: every sub-flow ask
@@ -23,6 +23,8 @@ pub struct HostBridge {
     pub(crate) host: Box<dyn Host>,
     /// The presentation core's asks; `None` answers each `Unsupported`.
     pub(crate) presentation: Option<Box<dyn PresentationHost>>,
+    /// The `zkp_req` format's asks; `None` answers each `Unsupported`.
+    pub(crate) proofs: Option<Box<dyn ProofHost>>,
 }
 
 /// The SDK's `HttpClient` callback as the engine's port: every fetch
@@ -40,6 +42,13 @@ impl HostBridge {
     /// The presentation host, or `Unsupported` when the app gave none.
     fn presentation(&self) -> Result<&dyn PresentationHost, engine_ports::HostError> {
         self.presentation
+            .as_deref()
+            .ok_or(engine_ports::HostError::Unsupported)
+    }
+
+    /// The proof host, or `Unsupported` when the app gave none.
+    fn proofs(&self) -> Result<&dyn ProofHost, engine_ports::HostError> {
+        self.proofs
             .as_deref()
             .ok_or(engine_ports::HostError::Unsupported)
     }
@@ -380,6 +389,29 @@ impl engine_ports::Host for HostBridge {
     ) -> Result<engine_ports::ActResult, engine_ports::HostError> {
         let presentation = self.presentation()?;
         let answer = presentation.request_act(ask(&params)?).await;
+        answered(answer)
+    }
+
+    /// Whether the app gave the proof host.
+    fn proves(&self) -> bool {
+        self.proofs.is_some()
+    }
+
+    async fn request_seed(
+        &self,
+        params: engine_ports::SeedParams,
+    ) -> Result<engine_ports::SeedResult, engine_ports::HostError> {
+        let proofs = self.proofs()?;
+        let answer = proofs.request_seed(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_proof(
+        &self,
+        params: engine_ports::ProofParams,
+    ) -> Result<engine_ports::ProofResult, engine_ports::HostError> {
+        let proofs = self.proofs()?;
+        let answer = proofs.request_proof(ask(&params)?).await;
         answered(answer)
     }
 

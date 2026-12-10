@@ -157,6 +157,74 @@ browser's `fetch` as the `HttpClient` and the browser's consent dialog as
 the `Host`. The wallet-frontend already uses the wallet-core presentation
 crates in WASM; the engine core joins them in the same module.
 
+### The presentation core's hosts, and the zkp_req proof
+
+`create_engine_with_presentation` adds a `PresentationHost`: the wallet, the core consent, the
+End-User's authentication and the act on a held error. `create_engine_with_proofs` adds a
+`ProofHost` beside it. The presentation core then answers `zkp_req` queries (design §10.4).
+Each ask and each answer is JSON text in engine-ports' serde shape.
+
+| Ask | In | Out |
+| --- | --- | --- |
+| `requestSeed` | `{flow_id, credential_id}` | `{secret_seed}`: the 16 bytes the issuer delivered, base64url |
+| `requestProof` | `{flow_id, credential_id, job}` | `{answer}`: the prover's answer, base64url |
+
+`job` and `answer` are siros-zkp-catalogues' wire form (its `wire` module): deterministic CBOR
+maps.
+
+- A job holds `system_id`, `proof_backend`, `issuer_signed`, `secret_seed`, `proof_time`,
+  `earliest` and `cutoff` when the range bounds them, `verifier_input`, `session_transcript` and
+  `device_signature`.
+- An answer is `{zk_proof, pseudonym}` or `{refused}`. `refused` is `credential_form`,
+  `prover_cancelled`, `prover_unavailable` or `prover_failed`.
+
+The engine asks the seed after the End-User authenticated. It asks the proof after the device key
+signed through `requestSign`. The app proves on its own worker and answers when the proof is
+made; the engine awaits it. A declined `requestSeed` answers `access_denied`, as a cancelled
+signature does.
+
+```kotlin
+class AppProofHost(private val keystore: SeedStore, private val prover: NymAuthProver) : ProofHost {
+    override suspend fun requestSeed(params: String): String {
+        val ask = JSONObject(params)
+        val seed = keystore.seed(ask.getString("credential_id"))   // a prompt may unlock it
+        return JSONObject().put("secret_seed", base64Url(seed)).toString()
+    }
+
+    override suspend fun requestProof(params: String): String {
+        val ask = JSONObject(params)
+        val answer = withContext(Dispatchers.Default) {
+            prover.answer(base64UrlDecode(ask.getString("job")))   // job on the wire in, answer out
+        }
+        return JSONObject().put("answer", base64Url(answer)).toString()
+    }
+}
+
+val engine = createEngineWithProofs(config, http, host, pdp, presentation, AppProofHost(store, prover))
+```
+
+```swift
+final class AppProofHost: ProofHost {
+    func requestSeed(params: String) async throws -> String {
+        let ask = try JSONDecoder().decode(SeedAsk.self, from: Data(params.utf8))
+        let seed = try await keystore.seed(for: ask.credential_id)
+        return try encode(["secret_seed": seed.base64URL])
+    }
+
+    func requestProof(params: String) async throws -> String {
+        let ask = try JSONDecoder().decode(ProofAsk.self, from: Data(params.utf8))
+        let answer = try await prover.answer(job: Data(base64URL: ask.job))
+        return try encode(["answer": answer.base64URL])
+    }
+}
+
+let engine = createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
+                                    presentation: presentation, proofs: AppProofHost())
+```
+
+An engine created without a `ProofHost` runs a request with a `zkp_req` query on the engine's own
+flow, which asks the app's `requestVp` as before.
+
 ## What the SDKs need from us
 
 | What | Crate | Status |
