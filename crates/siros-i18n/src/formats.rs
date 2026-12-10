@@ -1207,7 +1207,7 @@ impl<'f> Bound<'f> {
             }
             frame.push(held);
         }
-        let mut texts = Vec::with_capacity(format.options.len());
+        let mut chosen = Vec::with_capacity(format.options.len());
         for choice in &format.options {
             let given = options.iter().find(|(name, _)| *name == choice.name);
             let taken = |text| {
@@ -1220,9 +1220,9 @@ impl<'f> Bound<'f> {
                 None => choice.default(),
             };
             frame.push(text.map(Field::Text));
-            texts.push(text);
+            chosen.push((choice, text));
         }
-        for (choice, text) in format.options.iter().zip(texts) {
+        for (choice, text) in chosen {
             let Some(number) = choice.read else {
                 continue;
             };
