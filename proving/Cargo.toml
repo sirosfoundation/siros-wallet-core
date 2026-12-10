@@ -41,6 +41,8 @@ runtime-zk = { git = "https://github.com/google/longfellow-zk", rev = "61a8a7359
 # The public reference of systems/longfellow-nym_auth-0.7.md, Section 10: the credential reader
 # and the witness program of the decoy-digest circuits. Without its default `parallel`.
 nym-auth-zk-v07 = { git = "https://github.com/AltmannPeter/readdit-demo", rev = "ee003eebbf9b49e475a697290cbd9798bf250dc7", default-features = false }
+# P-256's points and scalars, and ECDSA verification: the 0.7 witness program's tests and advice.
+p256 = { version = "0.13.2", default-features = false, features = ["arithmetic", "ecdsa"] }
 sha2 = "0.10.9"
 thiserror = "2"
 zstd = { version = "0.13.3", default-features = false }
