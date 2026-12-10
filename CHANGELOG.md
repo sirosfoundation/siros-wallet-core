@@ -1055,6 +1055,13 @@ All notable changes to this workspace. The format follows
   `request` answers. A number in an ask reads as a JavaScript number. serde_wasm_bindgen wrote it
   as `{"$serde_json::private::Number": "0"}`, so the consent screens' `selected` indices arrived
   tagged.
+- A page's callback declines by rejecting with an object whose `declined` member is `true`.
+  engine-adapter-wasm reads it as `HostError::Declined`, which the core path answers the Verifier
+  as `access_denied` (OpenID4VP 1.0 §8.5). Every rejection was a failure, so a cancelled consent
+  ended with -31006 and no answer to the Verifier.
+- engine-adapter-server's host bridge reads a child flow's `wmp.flow.error` whose `data.reason` is
+  `rejected` as the wallet's decline (WMP Core §6.2, WMP OpenID4x §3.2.6). `main`'s flow then
+  answers the Verifier `access_denied`. It read every child error as a failure.
 - engine-oid4vp reads a flow start that is an object without `origin` as `main`'s parameter
   form: the link's query members, which the SDKs' `startPresentation` sends. Members with a
   `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path

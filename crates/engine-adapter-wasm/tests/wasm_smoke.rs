@@ -304,3 +304,45 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
     // RFC 8259 §6: a JSON number reads as a JavaScript number.
     assert_eq!(ver, "1", "the raw number crosses as a JavaScript number");
 }
+
+/// Catches a page's decline read as a failure: a callback that rejects with `{declined: true}`
+/// is the End-User's decline (`HostError::Declined`), which the core path answers the Verifier
+/// as `access_denied` (OpenID4VP 1.0 §8.5). Any other rejection is a failure of the ask.
+#[wasm_bindgen_test]
+async fn a_rejection_marked_declined_is_the_end_users_decline() {
+    use engine_adapter_wasm::ports::{JsHost, PresentationCallbacks};
+    use engine_ports::{CoreConsentParams, Host, HostError};
+
+    let noop =
+        js_sys::Function::new_with_args("params", "return Promise.resolve({ selections: [] })");
+    let host = |consent: &str| JsHost {
+        sign: noop.clone(),
+        r#match: noop.clone(),
+        consent: noop.clone(),
+        tx_code: noop.clone(),
+        open_authorization: noop.clone(),
+        vp: noop.clone(),
+        dpop_proof: noop.clone(),
+        attestation: noop.clone(),
+        progress: None,
+        signing_key: None,
+        response_encryption_key: None,
+        decrypt_credential_response: None,
+        presentation: PresentationCallbacks {
+            core_consent: Some(js_sys::Function::new_with_args("params", consent)),
+            ..PresentationCallbacks::default()
+        },
+    };
+    let ask = || CoreConsentParams {
+        flow_id: "flow-1".to_owned(),
+        consents: serde_json::json!({ "plans": [] }),
+    };
+    let declined = host("return Promise.reject({ declined: true })")
+        .request_core_consent(ask())
+        .await;
+    assert!(matches!(declined, Err(HostError::Declined)), "{declined:?}");
+    let failed = host("return Promise.reject(new Error('the screen crashed'))")
+        .request_core_consent(ask())
+        .await;
+    assert!(matches!(failed, Err(HostError::Cannot(_))), "{failed:?}");
+}

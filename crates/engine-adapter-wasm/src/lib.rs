@@ -61,7 +61,10 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   callback; and the presentation core's optional asks `wallet`,
 ///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
 ///   shapes. A page without `wallet` runs every presentation on
-///   `main`'s path. The optional `seed` (`{flow_id, credential_id} ->
+///   `main`'s path. A callback rejects with an object whose `declined`
+///   member is `true` for the End-User's decline or cancellation
+///   (engine-ports' `HostError::Declined`); any other rejection fails the
+///   ask. The optional `seed` (`{flow_id, credential_id} ->
 ///   Promise<{secret_seed}>`) and `prove` (`{flow_id, credential_id,
 ///   job} -> Promise<{answer}>`) answer the `zkp_req` format's asks;
 ///   `job` and `answer` are siros-zkp-catalogues' wire, base64url. A

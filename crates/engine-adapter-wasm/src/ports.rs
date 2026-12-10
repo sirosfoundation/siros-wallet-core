@@ -111,6 +111,16 @@ pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(value: &T) -> Result<JsV
     js_sys::JSON::parse(&text).map_err(|err| format!("JSON.parse refused the value: {err:?}"))
 }
 
+/// Whether a callback's rejection is the End-User's decline or cancellation: an object whose
+/// `declined` member is `true`. The engine reads it as [`HostError::Declined`].
+fn declined(rejection: &JsValue) -> bool {
+    rejection.is_object()
+        && js_sys::Reflect::get(rejection, &JsValue::from_str("declined"))
+            .ok()
+            .and_then(|member| member.as_bool())
+            == Some(true)
+}
+
 impl JsFetchHttp {
     /// The port over the page's fetch function:
     /// `fetch(request) -> Promise<{status, headers, body}>`.
@@ -260,7 +270,13 @@ impl JsHost {
                 .map_err(|err| host_error(format!("the callback refused: {err:?}")))?;
             let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                 .await
-                .map_err(|err| host_error(format!("the callback failed: {err:?}")))?;
+                .map_err(|err| {
+                    if declined(&err) {
+                        HostError::Declined
+                    } else {
+                        host_error(format!("the callback failed: {err:?}"))
+                    }
+                })?;
             serde_wasm_bindgen::from_value(answer).map_err(|err| {
                 host_error(format!(
                     "the callback's answer is not the engine's shape: {err}"

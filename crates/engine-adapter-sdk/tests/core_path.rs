@@ -129,6 +129,8 @@ impl Host for AppHost {
 /// and a device key, and "return" on a held error.
 struct AppPresentation {
     wallet: String,
+    /// The End-User declines the consent.
+    declines: bool,
 }
 
 #[async_trait::async_trait]
@@ -137,8 +139,12 @@ impl PresentationHost for AppPresentation {
         Ok(self.wallet.clone())
     }
 
-    /// The ids the default plan preselects: each slot's `selected` options.
+    /// The ids the default plan preselects: each slot's `selected` options; the End-User's
+    /// decline when the host declines.
     async fn request_core_consent(&self, params: String) -> Result<String, SdkError> {
+        if self.declines {
+            return Err(SdkError::Declined);
+        }
         let params: Value = serde_json::from_str(&params).expect("the ask is JSON");
         let ids: Vec<Value> = params["consents"]["plans"][0]["slots"]
             .as_array()
@@ -297,7 +303,7 @@ struct Presented {
 }
 
 /// The presentation the flow start's `params` carry, on an engine over the app's callbacks.
-fn present(params: Value) -> Presented {
+fn present(params: Value, declines: bool) -> Presented {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let engine = create_engine_with_presentation(
         EngineConfig::default(),
@@ -307,7 +313,10 @@ fn present(params: Value) -> Presented {
         }),
         Box::new(AppHost),
         Some(Box::new(TrustingPdp)),
-        Box::new(AppPresentation { wallet: wallet() }),
+        Box::new(AppPresentation {
+            wallet: wallet(),
+            declines,
+        }),
     );
     let created = request(
         &engine,
@@ -382,7 +391,7 @@ fn a_request_by_reference_presents_on_the_core_path_through_the_sdk() {
         ),
     ];
     for (start, params) in starts {
-        let presented = present(params);
+        let presented = present(params, false);
         assert_eq!(
             presented.completion["presented"],
             json!(true),
@@ -405,4 +414,32 @@ fn a_request_by_reference_presents_on_the_core_path_through_the_sdk() {
             "{start}: §5.2: state as received"
         );
     }
+}
+
+/// Catches an app's decline lost on the way to the Verifier: the End-User's decline at the
+/// consent is `access_denied`, posted once to the Response URI (OpenID4VP 1.0 §8.5, §8.2), and
+/// the flow completes as declined.
+#[test]
+fn a_declined_consent_answers_the_verifier_access_denied() {
+    let presented = present(json!(link()), true);
+    assert_eq!(
+        presented.completion["declined"],
+        json!(true),
+        "{}",
+        presented.completion
+    );
+    let posts = posted(&presented.sent);
+    let [form] = posts.as_slice() else {
+        panic!("§8.2: one POST to the Response URI, got {posts:?}")
+    };
+    let mut form = form.clone();
+    form.sort_unstable();
+    assert_eq!(
+        form,
+        [
+            ("error".to_owned(), "access_denied".to_owned()),
+            ("state".to_owned(), STATE.to_owned()),
+        ],
+        "§8.5: access_denied with the request's state"
+    );
 }
