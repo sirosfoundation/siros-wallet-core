@@ -61,7 +61,8 @@ pub trait Paso {
     fn version(&self) -> WalletVersion<'_>;
     /// A signal's last measurement when no older than `max_age`, else a new one when the wallet
     /// can measure again, else an unavailable one; `None` when the wallet does not implement the
-    /// signal.
+    /// signal. A measurement collected after the platform's `now` is passed on as it is, and the
+    /// response refuses it.
     fn measure(&self, signal: &SignalType<'_>, max_age: Option<Seconds>) -> Option<Measurement>;
 }
 
@@ -138,7 +139,10 @@ mod test_util {
                 .iter()
                 .find(|measured| measured.signal.as_str() == signal.as_str())?;
             let fresh = max_age.is_none_or(|Seconds(bound)| {
-                self.now.0.saturating_sub(last.collected_at.0) <= bound
+                self.now
+                    .0
+                    .checked_sub(last.collected_at.0)
+                    .is_none_or(|age| age <= bound)
             });
             Some(match (fresh, last.retakes) {
                 (true, _) => Measurement {

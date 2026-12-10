@@ -13,8 +13,12 @@ use siros_testkit::verifier::ISSUER;
 
 use crate::common::{Card, ExcludedBy, PAY, annex, en, member, parameters, plain};
 
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::resolve::Outcome as Phase2;
+
 use super::{
-    AMR, MODE, answer, card, host_with, ok, payment, payment_meta, proof, registry, registry_of,
+    AMR, MODE, NOW, answer, card, host_with, ok, payment, payment_meta, proof, registry,
+    registry_of,
 };
 
 /// Risk Signals A.6's issuer encryption key set.
@@ -137,6 +141,48 @@ pub(super) fn the_default_profiles_signals_are_enveloped_fresh_and_encrypted_to_
             envelope("app_vendor_id", "unavailable", Json::Null, now),
         ]
     );
+}
+
+/// Risk Signals §4.3: a measurement the PaSO module dates after the platform's `now` has no age
+/// a bound can judge, so the response fails and names the signal. A clamped age of 0 passed
+/// every `max_age`.
+#[test]
+pub(super) fn a_measurement_collected_after_now_fails_the_response() {
+    let parameters = parameters(
+        r#"{"credentials": [{"id": "sca_card", "format": "dc+sd-jwt"}]}"#,
+        &[&payment("")],
+        "",
+    );
+    siros_testkit::signed_request!(let request = &parameters);
+    let typed = format!(
+        r#"{}, "risk_signal_profiles": ["{DEFAULT_PROFILE}"], "risk_signals": [{{"type": "{AMR}", "required": false}}]}}"#,
+        payment_meta().strip_suffix('}').expect("an object")
+    );
+    let card = card(
+        &format!(r#"{{"{PAY}": {typed}}}"#),
+        Some(&a6_keys()),
+        ISSUER,
+    );
+    let mut host = host_with(vec![(
+        "urn:paso:risk:global:geolocation:1",
+        0,
+        ok(r#"{"lat": 1.5}"#),
+        true,
+    )]);
+    host.paso.signals[0].last.collected_at = Timestamp(NOW + 60);
+    match answer(
+        &request,
+        &card,
+        &registry(PasoProfile::default()),
+        &Published::default(),
+        &host,
+    ) {
+        Err(Phase2::Fault(fault)) => assert!(
+            fault.to_string().contains("geolocation"),
+            "the fault names the signal: {fault}"
+        ),
+        other => panic!("a fault, got {other:?}"),
+    }
 }
 
 #[test]

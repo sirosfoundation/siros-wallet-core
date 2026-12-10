@@ -13,7 +13,7 @@ use common::{
     Legacy, Log, Sink, Trust, WalletHost, NOW, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
-use engine_ports::{PasoState, RegisteredDocument};
+use engine_ports::{PasoState, RegisteredDocument, SignalMeasurement, SignalReading};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use siros_testkit::jose::{compact_jws, key_jwk};
@@ -244,4 +244,37 @@ async fn a_held_signed_metadata_jwt_that_fails_a_step_excludes_its_credential() 
             "{step}"
         );
     }
+}
+
+/// Risk Signals §2.3: a measurement the app dates after the engine's time has no age a bound can
+/// judge. The flow ends at the wallet's read, naming the signal, and nothing reaches the
+/// Verifier.
+#[tokio::test]
+async fn a_signal_measured_after_now_ends_the_flow_at_the_read() {
+    let mut wallet = card_wallet(&metadata_jwt("urn:eudi:pid:1", 600));
+    wallet.paso = Some(PasoState {
+        version: "1.0.0".to_owned(),
+        signals: vec![SignalMeasurement {
+            kind: "urn:paso:risk:global:geolocation:1".to_owned(),
+            collected_at: u64::try_from(NOW + 60).expect("after the epoch"),
+            reading: SignalReading::Ok(json!({"lat": 1.5})),
+        }],
+    });
+    let log = Arc::new(Log::default());
+    let http = Arc::new(Http::new(Arc::clone(&log), Vec::new()));
+    let host = Arc::new(WalletHost::new(
+        Arc::clone(&log),
+        Some(wallet),
+        Acts::Return,
+    ));
+    let ctx = context(host, Arc::clone(&http), Arc::new(Sink::default()));
+    let ended = flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::new(Legacy::default()),
+    )
+    .start_flow(&ctx, &start(json!(link(SAN))))
+    .await;
+    let error = format!("{:?}", ended.expect_err("the read refuses the wallet"));
+    assert!(error.contains("geolocation"), "{error}");
+    assert!(http.posted().is_empty(), "{:?}", log.lines());
 }

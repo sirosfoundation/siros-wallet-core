@@ -64,6 +64,18 @@ pub enum WalletError {
         #[source]
         cause: serde_json::Error,
     },
+    /// A risk signal the wallet measured after the time the engine read its answer at.
+    #[error(
+        "the risk signal {signal} was collected at {collected_at}, after the engine's time {now}"
+    )]
+    SignalAhead {
+        /// The signal's type.
+        signal: String,
+        /// When the wallet says it measured the signal, in seconds since the Unix epoch.
+        collected_at: u64,
+        /// The engine's time, in seconds since the Unix epoch.
+        now: u64,
+    },
     /// The issuers' trust store.
     #[error(transparent)]
     TrustStore(#[from] siros_trust::StoreError),
@@ -183,6 +195,13 @@ impl WalletData {
                     .signals
                     .into_iter()
                     .map(|measured| {
+                        if measured.collected_at > now.0 {
+                            return Err(WalletError::SignalAhead {
+                                signal: measured.kind,
+                                collected_at: measured.collected_at,
+                                now: now.0,
+                            });
+                        }
                         let reading = match measured.reading {
                             SignalReading::Ok(value) => serde_json::value::to_raw_value(&value)
                                 .map(Reading::Ok)

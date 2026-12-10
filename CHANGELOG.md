@@ -1383,6 +1383,10 @@ agreement:
 
 ### Fixed
 
+- A risk signal measured after the wallet's time fails the PaSO response, which names the signal
+  (Risk Signals §4.3). Its age clamped to 0 and passed every `max_age`. siros-paso's `respond`
+  catches it from any `Paso` module. engine-oid4vp refuses it earlier, at the wallet's read
+  (`WalletError::SignalAhead`).
 - engine-adapter-wasm's mini host refuses a PID signing key whose `x5c` is no array of one or
   more standard-base64 strings, and names the entry (RFC 7515 §4.1.6). It dropped such an entry,
   so the mDL's `issuerAuth` carried a shorter chain, and a non-array `x5c` issued no mDL.

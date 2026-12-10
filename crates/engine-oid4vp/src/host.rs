@@ -85,7 +85,8 @@ impl Paso for EnginePaso {
 
     /// The last measurement the wallet gave when no older than `max_age`; an unavailable one
     /// at `now` when older, as the engine cannot measure again; `None` for a signal the wallet
-    /// gave no measurement of (Risk Signals §2.3).
+    /// gave no measurement of (Risk Signals §2.3). A measurement collected after `now` is passed
+    /// on as it is, and the response refuses it.
     fn measure(&self, signal: &SignalType<'_>, max_age: Option<Seconds>) -> Option<Measurement> {
         let (_, measured) = self
             .state
@@ -93,8 +94,12 @@ impl Paso for EnginePaso {
             .signals
             .iter()
             .find(|(kind, _)| kind.as_str() == signal.as_str())?;
-        let fresh = max_age
-            .is_none_or(|Seconds(age)| self.now.0.saturating_sub(measured.collected_at.0) <= age);
+        let fresh = max_age.is_none_or(|Seconds(bound)| {
+            self.now
+                .0
+                .checked_sub(measured.collected_at.0)
+                .is_none_or(|age| age <= bound)
+        });
         Some(if fresh {
             measured.clone()
         } else {

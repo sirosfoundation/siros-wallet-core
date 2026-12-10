@@ -330,7 +330,8 @@ impl Answer<'_> {
     /// authentication for this response, collected when the user completed it, or unavailable
     /// when its biometric factors meet no class (Registry §2.8);
     /// any other signal is the PaSO module's measurement, or unavailable when the wallet does not
-    /// implement it. A collection older than the signal's bound is a fault (§4.3).
+    /// implement it. A collection older than the signal's bound is a fault (§4.3), and so is a
+    /// collection after `now`, whose age no bound can judge.
     fn reading(
         &self,
         spec: &SignalSpec,
@@ -361,7 +362,14 @@ impl Answer<'_> {
             };
             (measurement.collected_at, status)
         };
-        let age = now.0.saturating_sub(collected_at.0);
+        let Some(age) = now.0.checked_sub(collected_at.0) else {
+            return Err(fault(detail!(
+                "{signal} was collected at {at}, after the wallet's time {now}",
+                signal = spec.signal.as_str().to_owned(),
+                at = collected_at.0,
+                now = now.0
+            )));
+        };
         if spec.max_age.is_some_and(|bound| age > bound.0) {
             return Err(fault(detail!(
                 "{signal} was collected {age} s ago, past its bound",
