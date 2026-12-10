@@ -4384,9 +4384,11 @@ compiles `plugin` with `credential` and `request`, and none of siros-testkit and
 
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
 The server and headless hosts take the pins and `Sources` from it, without `credential`.
-The row "the mobile SDK's circuit sources" is engine-adapter-sdk's link. Its `circuit_artifact`
-takes the pins and `Sources`, without `credential`. siros-trust and siros-mdoc's `resolve` come
-with engine-oid4vp, whose core path the SDK runs.
+The row "the mobile SDK's circuit sources and zkp_req plug-in" is engine-adapter-sdk's link. Its
+`circuit_artifact` takes the pins and `Sources`. engine-oid4vp, whose core path the SDK runs,
+registers the plug-in for a host that proves (section 10.4). So the SDK compiles `plugin` with
+`credential` and `request`, and no `test-fixtures`. The row "engine-oid4vp" states the same
+link.
 
 Gates: I25, I39.
 
@@ -7609,7 +7611,10 @@ names):
    `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart
    comes before any reply and before any End-User ask. The engine replays the Request Object
    fetches, so a single-use `request_uri` serves both paths.
-4. Every other refusal of the core is final.
+4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
+   (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
+   answers zkp_req through `main`'s `request_vp`, so no feature is lost.
+5. Every other refusal of the core is final.
 
 **The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
 that feature:
@@ -7624,7 +7629,8 @@ that feature:
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
 
-The core path registers siros-x509, siros-did and siros-direct-post. siros-direct-post's
+The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
+`zkp_req` format for a host that proves. siros-direct-post's
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
@@ -7653,6 +7659,11 @@ not grow.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
 - The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id.
+- `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
+  credentials, after the End-User's authentication and before `Prepared::prepare`.
+- The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
+  the prover's job on siros-zkp-catalogues' wire, and the answer is the prover's on that wire.
+  The engine answers no other format's ask.
 
 **engine-ports.** The legacy flow's ports stay. The core path adds six asks, each `Unsupported`
 by default, and the host's statement `proves`, `false` by default:
@@ -7730,11 +7741,14 @@ and the engine's ports are async. The engine asks every port before the step tha
 answer, and each module answers from data the engine holds:
 - the trust questions of `Pending::questions` before `Pending::authenticate`;
 - the End-User's authentication at `Prepared::need` before `respond`;
-- each `Signing::asks` through the host's `request_sign` before `Signing::sign`.
+- the seeds of the chosen `zkp_req` credentials through `request_seed` before `respond`;
+- in each round, each `Signing::asks` through `request_sign` and each `Signing::format_asks`
+  through `request_proof`, before `Signing::answer`.
 
 So no module waits on a port, and no engine runs a blocking worker. A key that only an
 asynchronous API reaches, WebCrypto or WebAuthn in a browser, signs through the same ask (the
-owner's ruling D2).
+owner's ruling D2). A prover that runs outside the engine proves through the same rounds: the
+browser's proving module in a Web Worker, or a mobile app's prover on its own worker.
 
 **Its vectors and documents.** engine-vectors holds 14 presentation vectors. Their scripted host
 gives no wallet, so they run on `main`'s path. Decision `d.vp.jarm-refusal-not-sent` follows

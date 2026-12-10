@@ -90,6 +90,22 @@ pub(crate) struct WalletData {
 }
 
 impl WalletData {
+    /// The credentials of `chosen` that the wallet registered under the format `format`, each
+    /// once, in the order of `chosen`.
+    pub(crate) fn of_format(&self, chosen: &[String], format: &FormatId<'_>) -> Vec<String> {
+        let mut named: Vec<String> = Vec::new();
+        for credential in chosen {
+            let of_format = self
+                .credentials
+                .iter()
+                .any(|held| held.id == *credential && held.format == format.as_str());
+            if of_format && !named.contains(credential) {
+                named.push(credential.clone());
+            }
+        }
+        named
+    }
+
     /// The wallet the host answered.
     ///
     /// # Errors

@@ -7,18 +7,22 @@
 //! 3. the authentication under the decisions;
 //! 4. phase 1: the request's rules, the match, and the consent the End-User gives;
 //! 5. phase 2: the End-User's authentication at `Prepared::need`, the resources the profiles
-//!    revalidate with, the presentations, and the signatures they ask for;
+//!    revalidate with, the seeds of the chosen `zkp_req` credentials, the presentations, and the
+//!    signatures and proofs they ask for, round by round;
 //! 6. the delivery, which the hold point releases.
 //!
-//! A step's refusal under a width rule ends the core path with a restart on `main`'s path.
+//! A step's refusal under a width rule ends the core path with a restart on `main`'s path. So
+//! does a `zkp_req` query on a host that does not prove (`Host::proves`).
 
 use std::sync::Arc;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_core::runtime::FlowContext;
 use engine_ports::{
     AuthenticationFactor, AuthenticationParams, AuthenticationResult, AuthenticationStrength,
-    CoreConsentParams, FetchPurpose, HostError, HttpRequest, HttpResponse, RedirectPolicy,
-    SignParams,
+    CoreConsentParams, FetchPurpose, HostError, HttpRequest, HttpResponse, ProofParams,
+    RedirectPolicy, SeedParams, SignParams,
 };
 use serde_json::json;
 use siros_consent_ui::{VerifierBlock, VerifierError, WalletConsents, WireError};
@@ -27,11 +31,11 @@ use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig, Un
 use siros_openid4vp::effects::{Decision, Evaluation, Fetch as Fetched, Resource, Verdict};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{
-    AttackDetection, Authentication, AuthenticationNeed, Factor, FalseAcceptRate, Inherence,
-    Isolation, Knowledge, Modality, Possession, Seconds, Sensor, SignAsk, SignFailed, Signature,
-    Timestamp,
+    AttackDetection, Authentication, AuthenticationNeed, Factor, FalseAcceptRate, FormatAsk,
+    Inherence, Isolation, Knowledge, Modality, Possession, Seconds, Sensor, SignAsk, SignFailed,
+    Signature, Timestamp,
 };
-use siros_openid4vp::ids::Origin;
+use siros_openid4vp::ids::{FormatId, Origin};
 use siros_openid4vp::jose::Skew;
 use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Unplanned, Views};
 use siros_openid4vp::media::MediaType;
@@ -39,11 +43,12 @@ use siros_openid4vp::plugins::{Fault, Registry};
 use siros_openid4vp::recourse::{DcApiErrors, Failure, Rejected, Reply};
 use siros_openid4vp::refusal::{Refusal, Refused};
 use siros_openid4vp::request::Request;
-use siros_openid4vp::resolve::{Delivery, Finding, Outcome, Prepared, Route};
+use siros_openid4vp::resolve::{Delivery, Finding, Outcome, Prepared, Round, Route};
 use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::uri::ResponseUriAnswer;
 use siros_openid4vp::uri::{Fetch, FetchAnswer, NoFetch, RedirectTarget, RequestObjectFetch};
 use siros_syntax::AllOf;
+use siros_zkp_catalogues::attestation::SecretSeed;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::{FlowStartParams, FlowStartResult};
 
@@ -51,7 +56,7 @@ use crate::arrive::{self, Start};
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::fault::fault;
 use crate::hold::{Acted, Held, Released};
-use crate::host::{EngineHost, Shared};
+use crate::host::{EngineHost, EngineSecrets, Shared};
 use crate::registry;
 use crate::replay::Fetched as Exchange;
 use crate::trust::TrustService;
@@ -85,6 +90,7 @@ pub enum Restart {
     /// A rule of the width list.
     Width(WidthRule),
     /// The host answers no ask of the core path: the dispatcher's first rule, read at the ask.
+    /// A host that does not prove answers no `request_proof`, read before phase 1.
     HostPort(&'static str),
 }
 
@@ -826,8 +832,10 @@ pub(crate) async fn run(
         issuers: wallet.issuers.clone(),
         usable: wallet.usable.clone(),
     };
-    let registry = registry::build(wallet.paso.is_some()).map_err(flow_error)?;
-    let host = EngineHost::of(&shared, now(ctx)?, None);
+    let proves = ctx.host().proves();
+    let zkp_req = registry::zkp_req().map_err(flow_error)?;
+    let registry = registry::build(wallet.paso.is_some(), proves).map_err(flow_error)?;
+    let host = EngineHost::of(&shared, now(ctx)?, None, EngineSecrets::default());
     let mut fetched: Vec<Exchange> = Vec::new();
     let restart = |why, fetched| Ok(Ended::Restart { why, fetched });
 
@@ -982,10 +990,16 @@ pub(crate) async fn run(
     )
     .await?;
 
+    // A host that does not prove keeps `main`'s path for a request with a `zkp_req` query, where
+    // the host presents it. The restart comes before any End-User ask.
+    if !proves && asks_format(&authenticated, &zkp_req) {
+        return restart(Restart::HostPort("request_proof"), fetched);
+    }
+
     // 4. and 5. Phase 1, the consent, and phase 2; a fallback re-runs them.
     let mut left_out: Vec<String> = Vec::new();
     let mut informed: Option<Registry<EngineHost>> = None;
-    loop {
+    'phases: loop {
         let current = informed.as_ref().unwrap_or(&registry);
         let mut images: Vec<(HttpsUrl, Vec<u8>)> = Vec::new();
         let consents = loop {
@@ -1124,7 +1138,41 @@ pub(crate) async fn run(
                 ctx.http().send(resource_request(resource)).await,
             ));
         }
-        let phase_two = EngineHost::of(&shared, now(ctx)?, authentication);
+        let mut seeds = Vec::new();
+        let chosen = ids
+            .iter()
+            .map(|id| record_credential(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        for credential in wallet.of_format(&chosen, &zkp_req) {
+            match secret_seed(ctx, &credential).await? {
+                Some(seed) => seeds.push((credential, seed)),
+                None => {
+                    // A cancelled keystore prompt: `access_denied` after the consent, as a
+                    // cancelled signature (§15.4.1).
+                    let outcome = Outcome::NotPresented(Box::new(SignFailed::Cancelled));
+                    match ended(
+                        ctx,
+                        params,
+                        outcome,
+                        &authenticated,
+                        current,
+                        &acted,
+                        policy,
+                        &host,
+                    )
+                    .await?
+                    {
+                        Next::Ended(ended) => return Ok(ended),
+                        Next::Fallback(findings) => {
+                            informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
+                            continue 'phases;
+                        }
+                    }
+                }
+            }
+        }
+        let phase_two =
+            EngineHost::of(&shared, now(ctx)?, authentication, EngineSecrets::of(seeds));
         let mut fetches = fetches.into_iter();
         let (responded, overasked) = {
             let mut overasked = false;
@@ -1156,7 +1204,7 @@ pub(crate) async fn run(
                 "phase 2 asked more resources than its first step listed",
             ));
         }
-        let signing = match responded {
+        let mut signing = match responded {
             Ok(signing) => signing,
             Err(outcome) => {
                 match ended(
@@ -1179,40 +1227,59 @@ pub(crate) async fn run(
                 }
             }
         };
-        let asks: Vec<SignAsk> = signing.asks().cloned().collect();
-        let mut signatures = Vec::with_capacity(asks.len());
-        for ask in &asks {
-            signatures.push(sign(ctx, ask).await);
-        }
-        let mut signatures = signatures.into_iter();
-        let built = match signing.sign(
-            |_| {
-                signatures.next().unwrap_or_else(|| {
-                    Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
-                        "phase 2 asked more signatures than it listed"
-                    ))))
-                })
-            },
-            &phase_two,
-        ) {
-            Ok(built) => built,
-            Err(outcome) => {
-                match ended(
-                    ctx,
-                    params,
-                    outcome,
-                    &authenticated,
-                    current,
-                    &acted,
-                    policy,
-                    &host,
-                )
-                .await?
-                {
-                    Next::Ended(ended) => return Ok(ended),
-                    Next::Fallback(findings) => {
-                        informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
-                        continue;
+        // Each round's signatures, then its proofs, each asked of the host before the core's
+        // step that reads its answer (design §10.4).
+        let built = loop {
+            let asks: Vec<SignAsk> = signing.asks().cloned().collect();
+            let format_asks: Vec<FormatAsk> = signing.format_asks().cloned().collect();
+            let mut signatures = Vec::with_capacity(asks.len());
+            for ask in &asks {
+                signatures.push(sign(ctx, ask).await);
+            }
+            let mut outputs = Vec::with_capacity(format_asks.len());
+            for ask in &format_asks {
+                outputs.push(prove(ctx, ask, &zkp_req).await);
+            }
+            let mut signatures = signatures.into_iter();
+            let mut outputs = outputs.into_iter();
+            let round = signing.answer(
+                |_| {
+                    signatures.next().unwrap_or_else(|| {
+                        Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
+                            "phase 2 asked more signatures than it listed"
+                        ))))
+                    })
+                },
+                |_| {
+                    outputs.next().unwrap_or_else(|| {
+                        Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
+                            "phase 2 asked more format asks than it listed"
+                        ))))
+                    })
+                },
+                &phase_two,
+            );
+            match round {
+                Ok(Round::Built(built)) => break *built,
+                Ok(Round::Waiting(next)) => signing = *next,
+                Err(outcome) => {
+                    match ended(
+                        ctx,
+                        params,
+                        outcome,
+                        &authenticated,
+                        current,
+                        &acted,
+                        policy,
+                        &host,
+                    )
+                    .await?
+                    {
+                        Next::Ended(ended) => return Ok(ended),
+                        Next::Fallback(findings) => {
+                            informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
+                            continue 'phases;
+                        }
                     }
                 }
             }
@@ -1288,6 +1355,87 @@ async fn sign(ctx: &FlowContext, ask: &SignAsk) -> Result<Signature, SignFailed>
         Err(HostError::Declined) => Err(SignFailed::Cancelled),
         Err(other) => Err(SignFailed::Fault(crate::fault::caused(
             siros_openid4vp::detail!("the host's signature"),
+            other,
+        ))),
+    }
+}
+
+/// Whether the authenticated request holds a Credential Query of the format `format`. A request
+/// that does not read answers `false`: phase 1 refuses it.
+fn asks_format(authenticated: &Authenticated<'_>, format: &FormatId<'_>) -> bool {
+    Request::authenticated(authenticated).is_ok_and(|request| {
+        request
+            .indexed_queries()
+            .any(|(_, query)| query.format() == format)
+    })
+}
+
+/// The host's `secret_seed` of a credential of the `zkp_req` format; `None` when the End-User
+/// cancelled the keystore prompt. A host that proves answers the ask (`Host::proves`), so
+/// `Unsupported` breaks its contract.
+async fn secret_seed(
+    ctx: &FlowContext,
+    credential: &str,
+) -> Result<Option<SecretSeed>, HandlerError> {
+    let answer = ctx
+        .host()
+        .request_seed(SeedParams {
+            flow_id: ctx.flow_id.clone(),
+            credential_id: credential.to_owned(),
+        })
+        .await;
+    match answer {
+        Ok(answer) => {
+            let bytes = zeroize::Zeroizing::new(
+                URL_SAFE_NO_PAD
+                    .decode(&answer.secret_seed)
+                    .map_err(flow_error)?,
+            );
+            let seed = <[u8; 16]>::try_from(bytes.as_slice()).map_err(|_| {
+                flow_error(format!(
+                    "the seed of {credential} holds {} bytes, where a seed has 16",
+                    bytes.len()
+                ))
+            })?;
+            Ok(Some(SecretSeed::new(zeroize::Zeroizing::new(seed))))
+        }
+        Err(HostError::Declined) => Ok(None),
+        Err(other) => Err(flow_error(other)),
+    }
+}
+
+/// The host prover's answer to a format's ask of the `zkp_req` format, on siros-zkp-catalogues'
+/// wire. A cancelled proof is the End-User's cancellation. The engine answers no other format's
+/// ask.
+async fn prove(
+    ctx: &FlowContext,
+    ask: &FormatAsk,
+    zkp_req: &FormatId<'_>,
+) -> Result<Vec<u8>, SignFailed> {
+    if ask.format() != zkp_req {
+        return Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
+            "the engine answers no ask of the format {format}",
+            format = ask.format().clone()
+        ))));
+    }
+    let answer = ctx
+        .host()
+        .request_proof(ProofParams {
+            flow_id: ctx.flow_id.clone(),
+            credential_id: ask.credential().to_string(),
+            job: URL_SAFE_NO_PAD.encode(ask.input()),
+        })
+        .await;
+    match answer {
+        Ok(answer) => URL_SAFE_NO_PAD.decode(&answer.answer).map_err(|e| {
+            SignFailed::Fault(crate::fault::caused(
+                siros_openid4vp::detail!("the host prover's answer is no base64url"),
+                e,
+            ))
+        }),
+        Err(HostError::Declined) => Err(SignFailed::Cancelled),
+        Err(other) => Err(SignFailed::Fault(crate::fault::caused(
+            siros_openid4vp::detail!("the host's proof"),
             other,
         ))),
     }

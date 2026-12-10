@@ -892,7 +892,16 @@
         "siros-testkit",
         "siros-integration"
       ],
-      "exact": []
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
+        }
+      ]
     },
     {
       "name": "the zkp_req plug-in",
@@ -949,7 +958,7 @@
       ]
     },
     {
-      "name": "the mobile SDK's circuit sources",
+      "name": "the mobile SDK's circuit sources and zkp_req plug-in",
       "crates": [
         {
           "name": "engine-adapter-sdk",
@@ -957,12 +966,16 @@
         }
       ],
       "forbid": [
-        "siros-zkp-catalogues/credential"
+        "siros-zkp-catalogues/test-fixtures"
       ],
       "exact": [
         {
           "name": "siros-zkp-catalogues",
-          "features": []
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
         }
       ]
     }
