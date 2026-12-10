@@ -626,6 +626,7 @@ pub(crate) fn first_match(
 /// The consent shows one transaction per credential: several entries bind when at most one of them
 /// displays a row or a payment header, and the bound transaction is that entry's, else the
 /// first's. A locale failure excludes the credential (View §4).
+#[cfg(feature = "scheme")]
 pub(crate) fn every_match(
     binding: &Binding<'_>,
     render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
