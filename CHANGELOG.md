@@ -214,7 +214,7 @@ All notable changes to this workspace. The format follows
   - engine-oid4vp registers siros-zkp-catalogues' `zkp_req` format for a host that proves. It
     asks the chosen credentials' seeds after the End-User's authentication, and each proof after
     the device key signs. A host that does not prove keeps a request with a `zkp_req` query on
-    the engine's own flow, before any End-User ask.
+    the engine's own flow, once phase 1's request rules accept it and before any End-User ask.
   - engine-adapter-sdk adds the callback interface `ProofHost` and `create_engine_with_proofs`.
     engine-adapter-wasm reads the optional callbacks `seed` and `prove`.
   - siros-zkp-catalogues' `wire` gives a prover's job and its answer as deterministic CBOR.

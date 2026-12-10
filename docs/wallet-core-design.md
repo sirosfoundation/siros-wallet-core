@@ -7632,8 +7632,8 @@ names):
 - engine-oid4vp-legacy holds the module above. Its fixes refuse #332's unverified keys, #334's
   unverified attestation and #335's unbound DID key, and they read #239's `response_code` through
   `RedirectTarget`. It applies nym_auth's non-disclosure rule through siros-mdoc's
-  `NonDisclosure`, as the core path does. Three refusals wait for the End-User's act (#336) where the host answers that
-  port.
+  `NonDisclosure`, as the core path does. Three refusals wait for the End-User's act (#336) where
+  the host answers that port.
 - engine-oid4vp holds the core path, the dispatcher and the hold point. Only its dispatcher and
   its manifest name engine-oid4vp-legacy.
 

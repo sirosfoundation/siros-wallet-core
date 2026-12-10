@@ -91,8 +91,9 @@ pub(crate) struct Setup<'s> {
 pub enum Restart {
     /// A rule of the width list.
     Width(WidthRule),
-    /// The host answers no ask of the core path: the dispatcher's first rule, read at the ask.
-    /// A host that does not prove answers no `request_proof`, read before phase 1.
+    /// The host answers no ask of the core path before the consent: the dispatcher's first rule,
+    /// read at the ask. A host that does not prove answers no `request_proof`, read once phase
+    /// 1's request rules accept the request.
     HostPort(&'static str),
     /// The start is `main`'s parameter form without a `request_uri` and a `client_id`: parameters
     /// or `request` by value, or a bare `request_uri`. `main`'s path reads it.
@@ -810,8 +811,8 @@ impl<T> Step<T> {
 }
 
 /// The step of a request refused before its Verifier is authenticated: a rule of the width
-/// list (U18, U19, unsigned U10, A2, A7, A12), else its reply, held. `body` is the Request Object's
-/// text when the core read one.
+/// list (U18, U19, unsigned U10, A2, A7, A12), else its reply, held. `body` is the Request
+/// Object's text when the core read one.
 fn rejection<T>(
     rejected: &Rejected<'_>,
     body: Option<&str>,
