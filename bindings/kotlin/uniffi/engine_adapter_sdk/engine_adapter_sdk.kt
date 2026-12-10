@@ -1054,6 +1054,12 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1142,8 +1148,14 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,`proofs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
+    fun uniffi_engine_adapter_sdk_fn_func_decode_proof_job(`job`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_ping(
     ): Long
+    fun uniffi_engine_adapter_sdk_fn_func_register_credential(`credential`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_run_pre_authorized_flow(`http`: Long,`host`: Long,`issuerUrl`: RustBuffer.ByValue,
     ): Long
     fun ffi_engine_adapter_sdk_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1266,7 +1278,13 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_decode_proof_job(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_ping(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_register_credential(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow(
     ): Short
@@ -1385,7 +1403,16 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer() != 4178.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_ping() != 18660.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542.toShort()) {
@@ -1487,7 +1514,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_decrypt_credential_response() != 59020.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_progress() != 34788.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_progress() != 45848.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403.toShort()) {
@@ -3870,7 +3897,13 @@ data class HttpResponse (
     /**
      * The response's body.
      */
-    var `body`: kotlin.ByteArray
+    var `body`: kotlin.ByteArray, 
+    /**
+     * The response's header fields, in the order received, each name as the server sent it.
+     * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+     * resource. Its absence fails a request by reference.
+     */
+    var `headers`: List<HeaderPair> = listOf()
 ) {
     
     companion object
@@ -3884,17 +3917,20 @@ public object FfiConverterTypeHttpResponse: FfiConverterRustBuffer<HttpResponse>
         return HttpResponse(
             FfiConverterUShort.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterSequenceTypeHeaderPair.read(buf),
         )
     }
 
     override fun allocationSize(value: HttpResponse) = (
             FfiConverterUShort.allocationSize(value.`status`) +
-            FfiConverterByteArray.allocationSize(value.`body`)
+            FfiConverterByteArray.allocationSize(value.`body`) +
+            FfiConverterSequenceTypeHeaderPair.allocationSize(value.`headers`)
     )
 
     override fun write(value: HttpResponse, buf: ByteBuffer) {
             FfiConverterUShort.write(value.`status`, buf)
             FfiConverterByteArray.write(value.`body`, buf)
+            FfiConverterSequenceTypeHeaderPair.write(value.`headers`, buf)
     }
 }
 
@@ -4267,6 +4303,127 @@ public object FfiConverterTypeMlsKeyPackage: FfiConverterRustBuffer<MlsKeyPackag
             FfiConverterString.write(value.`id`, buf)
             FfiConverterLong.write(value.`cipherSuite`, buf)
             FfiConverterString.write(value.`keyPackage`, buf)
+    }
+}
+
+
+
+/**
+ * A prover's job, each value rebuilt and checked as the wallet's chain builds it (system
+ * rulebooks, Section 7, step 1): the credential holds at `proof_time`, the seed opens its
+ * commitment, and the device signature verifies under the MSO's device key.
+ */
+data class ProofJob (
+    /**
+     * The system's identifier (zkp_req, Section 4.3): the circuits the proof proves.
+     */
+    var `systemId`: kotlin.String, 
+    /**
+     * The proof backend the system runs on.
+     */
+    var `proofBackend`: kotlin.String, 
+    /**
+     * `inputs.issuer_key_set[0]`: the Document Signer certificate, DER, with the issuer key.
+     */
+    var `issuerCertificate`: kotlin.ByteArray, 
+    /**
+     * T, `YYYY-MM-DDThh:mm:ssZ` (system rulebooks, Section 3).
+     */
+    var `proofTime`: kotlin.String, 
+    /**
+     * E, the earliest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+     */
+    var `earliest`: kotlin.String?, 
+    /**
+     * C, the latest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+     */
+    var `cutoff`: kotlin.String?, 
+    /**
+     * `verifier_input` of the `pseudonym` item, 32 bytes.
+     */
+    var `verifierInput`: kotlin.ByteArray, 
+    /**
+     * The SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1).
+     */
+    var `sessionTranscript`: kotlin.ByteArray, 
+    /**
+     * e2: the SHA-256 of the message the device key signed, 32 bytes.
+     */
+    var `challengeDigest`: kotlin.ByteArray, 
+    /**
+     * The credential's IssuerSigned, as issued.
+     */
+    var `issuerSigned`: kotlin.ByteArray, 
+    /**
+     * The 16-byte `secret_seed` that opens the credential's commitment.
+     */
+    var `secretSeed`: kotlin.ByteArray, 
+    /**
+     * The 10 ASCII bytes `YYYY-MM-DD` of the `birth_date` that nym_auth 0.7's `bsc` commits to, a
+     * private input of its hash circuit; absent for the v1 items' `ssc`.
+     */
+    var `birthDate`: kotlin.ByteArray?, 
+    /**
+     * The device key's ES256 signature on the data to sign, `r ‖ s`.
+     */
+    var `deviceSignature`: kotlin.ByteArray
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProofJob: FfiConverterRustBuffer<ProofJob> {
+    override fun read(buf: ByteBuffer): ProofJob {
+        return ProofJob(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ProofJob) = (
+            FfiConverterString.allocationSize(value.`systemId`) +
+            FfiConverterString.allocationSize(value.`proofBackend`) +
+            FfiConverterByteArray.allocationSize(value.`issuerCertificate`) +
+            FfiConverterString.allocationSize(value.`proofTime`) +
+            FfiConverterOptionalString.allocationSize(value.`earliest`) +
+            FfiConverterOptionalString.allocationSize(value.`cutoff`) +
+            FfiConverterByteArray.allocationSize(value.`verifierInput`) +
+            FfiConverterByteArray.allocationSize(value.`sessionTranscript`) +
+            FfiConverterByteArray.allocationSize(value.`challengeDigest`) +
+            FfiConverterByteArray.allocationSize(value.`issuerSigned`) +
+            FfiConverterByteArray.allocationSize(value.`secretSeed`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`birthDate`) +
+            FfiConverterByteArray.allocationSize(value.`deviceSignature`)
+    )
+
+    override fun write(value: ProofJob, buf: ByteBuffer) {
+            FfiConverterString.write(value.`systemId`, buf)
+            FfiConverterString.write(value.`proofBackend`, buf)
+            FfiConverterByteArray.write(value.`issuerCertificate`, buf)
+            FfiConverterString.write(value.`proofTime`, buf)
+            FfiConverterOptionalString.write(value.`earliest`, buf)
+            FfiConverterOptionalString.write(value.`cutoff`, buf)
+            FfiConverterByteArray.write(value.`verifierInput`, buf)
+            FfiConverterByteArray.write(value.`sessionTranscript`, buf)
+            FfiConverterByteArray.write(value.`challengeDigest`, buf)
+            FfiConverterByteArray.write(value.`issuerSigned`, buf)
+            FfiConverterByteArray.write(value.`secretSeed`, buf)
+            FfiConverterOptionalByteArray.write(value.`birthDate`, buf)
+            FfiConverterByteArray.write(value.`deviceSignature`, buf)
     }
 }
 
@@ -4686,6 +4843,102 @@ public object FfiConverterTypeSigningKeyResult: FfiConverterRustBuffer<SigningKe
 
     override fun write(value: SigningKeyResult, buf: ByteBuffer) {
             FfiConverterString.write(value.`jwk`, buf)
+    }
+}
+
+
+
+/**
+ * A credential as the app stores it, with what the app resolved beside it.
+ */
+data class StoredCredential (
+    /**
+     * The app's id of the credential: its id in the wallet the core reads.
+     */
+    var `id`: kotlin.String, 
+    /**
+     * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+     * "Non-disclosure").
+     */
+    var `format`: kotlin.String, 
+    /**
+     * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+     * IssuerSigned, Document or one-document DeviceResponse.
+     */
+    var `data`: kotlin.String, 
+    /**
+     * The id of the key the credential binds, when the app holds it. A credential without one
+     * registers unbound.
+     */
+    var `keyId`: kotlin.String?, 
+    /**
+     * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+     * resolved.
+     */
+    var `typeMetadata`: kotlin.String? = null, 
+    /**
+     * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+     */
+    var `extends`: List<kotlin.String> = listOf(), 
+    /**
+     * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+     */
+    var `issuerDisplay`: kotlin.String? = null, 
+    /**
+     * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+     * JSON object.
+     */
+    var `configuration`: kotlin.String? = null, 
+    /**
+     * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+     */
+    var `response`: kotlin.String? = null
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStoredCredential: FfiConverterRustBuffer<StoredCredential> {
+    override fun read(buf: ByteBuffer): StoredCredential {
+        return StoredCredential(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StoredCredential) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`format`) +
+            FfiConverterString.allocationSize(value.`data`) +
+            FfiConverterOptionalString.allocationSize(value.`keyId`) +
+            FfiConverterOptionalString.allocationSize(value.`typeMetadata`) +
+            FfiConverterSequenceString.allocationSize(value.`extends`) +
+            FfiConverterOptionalString.allocationSize(value.`issuerDisplay`) +
+            FfiConverterOptionalString.allocationSize(value.`configuration`) +
+            FfiConverterOptionalString.allocationSize(value.`response`)
+    )
+
+    override fun write(value: StoredCredential, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`format`, buf)
+            FfiConverterString.write(value.`data`, buf)
+            FfiConverterOptionalString.write(value.`keyId`, buf)
+            FfiConverterOptionalString.write(value.`typeMetadata`, buf)
+            FfiConverterSequenceString.write(value.`extends`, buf)
+            FfiConverterOptionalString.write(value.`issuerDisplay`, buf)
+            FfiConverterOptionalString.write(value.`configuration`, buf)
+            FfiConverterOptionalString.write(value.`response`, buf)
     }
 }
 
@@ -5704,6 +5957,277 @@ public object FfiConverterTypeMlsException : FfiConverterRustBuffer<MlsException
 
 
 /**
+ * A prover's answer to a job.
+ */
+sealed class ProofAnswer {
+    
+    /**
+     * The proof, as its backend's specification defines `zk_proof`, and the 32-byte pseudonym it
+     * establishes.
+     */
+    data class Proved(
+        /**
+         * `zk_proof`.
+         */
+        val `zkProof`: kotlin.ByteArray, 
+        /**
+         * The pseudonym.
+         */
+        val `pseudonym`: kotlin.ByteArray) : ProofAnswer() {
+        companion object
+    }
+    
+    /**
+     * The prover's refusal.
+     */
+    data class Refused(
+        /**
+         * Why.
+         */
+        val `refusal`: ProverRefusal) : ProofAnswer() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProofAnswer : FfiConverterRustBuffer<ProofAnswer>{
+    override fun read(buf: ByteBuffer): ProofAnswer {
+        return when(buf.getInt()) {
+            1 -> ProofAnswer.Proved(
+                FfiConverterByteArray.read(buf),
+                FfiConverterByteArray.read(buf),
+                )
+            2 -> ProofAnswer.Refused(
+                FfiConverterTypeProverRefusal.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: ProofAnswer) = when(value) {
+        is ProofAnswer.Proved -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterByteArray.allocationSize(value.`zkProof`)
+                + FfiConverterByteArray.allocationSize(value.`pseudonym`)
+            )
+        }
+        is ProofAnswer.Refused -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeProverRefusal.allocationSize(value.`refusal`)
+            )
+        }
+    }
+
+    override fun write(value: ProofAnswer, buf: ByteBuffer) {
+        when(value) {
+            is ProofAnswer.Proved -> {
+                buf.putInt(1)
+                FfiConverterByteArray.write(value.`zkProof`, buf)
+                FfiConverterByteArray.write(value.`pseudonym`, buf)
+                Unit
+            }
+            is ProofAnswer.Refused -> {
+                buf.putInt(2)
+                FfiConverterTypeProverRefusal.write(value.`refusal`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+
+/**
+ * Why the wire gave no job or took no answer.
+ */
+sealed class ProofWireException: kotlin.Exception() {
+    
+    /**
+     * The bytes hold no job, or a check of the job fails. The app's prover answers `refusal`.
+     */
+    class JobUnread(
+        
+        /**
+         * The first member that does not read, or the first check that fails.
+         */
+        val `reason`: kotlin.String, 
+        
+        /**
+         * The refusal a prover answers for this job.
+         */
+        val `refusal`: ProverRefusal
+        ) : ProofWireException() {
+        override val message
+            get() = "reason=${ `reason` }, refusal=${ `refusal` }"
+    }
+    
+    /**
+     * The answer's pseudonym holds this many bytes, where a pseudonym holds 32.
+     */
+    class PseudonymLength(
+        
+        /**
+         * The length.
+         */
+        val `length`: kotlin.ULong
+        ) : ProofWireException() {
+        override val message
+            get() = "length=${ `length` }"
+    }
+    
+    /**
+     * The CBOR encoder refused the answer.
+     */
+    class Encoding(
+        
+        /**
+         * The encoder's reason.
+         */
+        val `reason`: kotlin.String
+        ) : ProofWireException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<ProofWireException> {
+        override fun lift(error_buf: RustBuffer.ByValue): ProofWireException = FfiConverterTypeProofWireError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProofWireError : FfiConverterRustBuffer<ProofWireException> {
+    override fun read(buf: ByteBuffer): ProofWireException {
+        
+
+        return when(buf.getInt()) {
+            1 -> ProofWireException.JobUnread(
+                FfiConverterString.read(buf),
+                FfiConverterTypeProverRefusal.read(buf),
+                )
+            2 -> ProofWireException.PseudonymLength(
+                FfiConverterULong.read(buf),
+                )
+            3 -> ProofWireException.Encoding(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: ProofWireException): ULong {
+        return when(value) {
+            is ProofWireException.JobUnread -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+                + FfiConverterTypeProverRefusal.allocationSize(value.`refusal`)
+            )
+            is ProofWireException.PseudonymLength -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.`length`)
+            )
+            is ProofWireException.Encoding -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: ProofWireException, buf: ByteBuffer) {
+        when(value) {
+            is ProofWireException.JobUnread -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`reason`, buf)
+                FfiConverterTypeProverRefusal.write(value.`refusal`, buf)
+                Unit
+            }
+            is ProofWireException.PseudonymLength -> {
+                buf.putInt(2)
+                FfiConverterULong.write(value.`length`, buf)
+                Unit
+            }
+            is ProofWireException.Encoding -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+/**
+ * Why a prover made no proof: the codes of `zkp_req`, Section 5, and of the system rulebooks'
+ * Section 9.
+ */
+
+enum class ProverRefusal {
+    
+    /**
+     * `credential_form`: the credential lies outside the form the system reads.
+     */
+    CREDENTIAL_FORM,
+    /**
+     * `prover_cancelled`: the End-User or the app cancelled.
+     */
+    CANCELLED,
+    /**
+     * `prover_unavailable`: the system's artifacts or prover are not available.
+     */
+    UNAVAILABLE,
+    /**
+     * `prover_failed`: proving failed.
+     */
+    FAILED;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProverRefusal: FfiConverterRustBuffer<ProverRefusal> {
+    override fun read(buf: ByteBuffer) = try {
+        ProverRefusal.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: ProverRefusal) = 4UL
+
+    override fun write(value: ProverRefusal, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * The redirect policy. Mirrors `engine_ports::RedirectPolicy`.
  */
 sealed class RedirectPolicy {
@@ -5773,6 +6297,119 @@ public object FfiConverterTypeRedirectPolicy : FfiConverterRustBuffer<RedirectPo
 }
 
 
+
+
+
+
+
+/**
+ * Why a credential gave no registration.
+ */
+sealed class RegistrationException: kotlin.Exception() {
+    
+    /**
+     * The trust store is no siros-trust record: the reason.
+     */
+    class TrustStore(
+        
+        val v1: kotlin.String
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * `now` lies before the Unix epoch.
+     */
+    class BeforeEpoch(
+        
+        val v1: kotlin.Long
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * The credential, or a document resolved beside it, does not register: the reason.
+     */
+    class Refused(
+        
+        val v1: kotlin.String
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RegistrationException> {
+        override fun lift(error_buf: RustBuffer.ByValue): RegistrationException = FfiConverterTypeRegistrationError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<RegistrationException> {
+    override fun read(buf: ByteBuffer): RegistrationException {
+        
+
+        return when(buf.getInt()) {
+            1 -> RegistrationException.TrustStore(
+                FfiConverterString.read(buf),
+                )
+            2 -> RegistrationException.BeforeEpoch(
+                FfiConverterLong.read(buf),
+                )
+            3 -> RegistrationException.Refused(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RegistrationException): ULong {
+        return when(value) {
+            is RegistrationException.TrustStore -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is RegistrationException.BeforeEpoch -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterLong.allocationSize(value.v1)
+            )
+            is RegistrationException.Refused -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: RegistrationException, buf: ByteBuffer) {
+        when(value) {
+            is RegistrationException.TrustStore -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is RegistrationException.BeforeEpoch -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.v1, buf)
+                Unit
+            }
+            is RegistrationException.Refused -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
 
 
 
@@ -6217,7 +6854,9 @@ public interface Host {
     suspend fun `requestDecryptCredentialResponse`(`params`: DecryptCredentialResponseParams): DecryptCredentialResponseResult
     
     /**
-     * Reports progress on a flow.
+     * Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+     * the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+     * `WmpEngine::read_notification` answer.
      */
     fun `progress`(`flowId`: kotlin.String, `step`: kotlin.String, `detail`: kotlin.String?)
     
@@ -7859,6 +8498,44 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
     
 
         /**
+         * The job that `job` holds on siros-zkp-catalogues' wire: the bytes of `ProofParams::job`,
+         * base64url-decoded.
+         *
+         * # Errors
+         *
+         * [`ProofWireError::JobUnread`]: the first member that does not read or the first check that
+         * fails, and the refusal the app's prover answers with [`encode_proof_answer`].
+         */
+    @Throws(ProofWireException::class) fun `decodeProofJob`(`job`: kotlin.ByteArray): ProofJob {
+            return FfiConverterTypeProofJob.lift(
+    uniffiRustCallWithError(ProofWireException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_decode_proof_job(
+        FfiConverterByteArray.lower(`job`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `answer` on siros-zkp-catalogues' wire: the bytes of `ProofResult::answer`, before their
+         * base64url.
+         *
+         * # Errors
+         *
+         * [`ProofWireError::PseudonymLength`] for a pseudonym of another length than 32 bytes, and
+         * [`ProofWireError::Encoding`] when the CBOR encoder refuses.
+         */
+    @Throws(ProofWireException::class) fun `encodeProofAnswer`(`answer`: ProofAnswer): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(ProofWireException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(
+        FfiConverterTypeProofAnswer.lower(`answer`),_status)
+}
+    )
+    }
+    
+
+        /**
          * A smoke that needs no host.
          */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -7874,6 +8551,31 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+        /**
+         * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
+         * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
+         * for a format the core path holds no plug-in for: the app leaves that credential out, and so
+         * does it a credential its status check revokes.
+         *
+         * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
+         * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
+         * is the time in seconds since the Unix epoch, at which the issuer chain and the credential's
+         * validity resolve.
+         *
+         * # Errors
+         *
+         * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+         */
+    @Throws(RegistrationException::class) fun `registerCredential`(`credential`: StoredCredential, `trustStore`: kotlin.String?, `now`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCallWithError(RegistrationException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_register_credential(
+        FfiConverterTypeStoredCredential.lower(`credential`),FfiConverterOptionalString.lower(`trustStore`),FfiConverterLong.lower(`now`),_status)
+}
+    )
+    }
+    
 
         /**
          * Drives one flow through both ports, end to end. This is the P0.4

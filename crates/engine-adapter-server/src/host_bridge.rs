@@ -77,7 +77,10 @@ pub mod ask {
 enum Outcome {
     /// The client's `wmp.flow.complete` result.
     Done(Box<RawValue>),
-    /// The client's `wmp.flow.error`.
+    /// The client's `wmp.flow.error` with `data.reason` `rejected`: the responder declined
+    /// (WMP Core §6.2; WMP OpenID4x §3.2.6).
+    Rejected,
+    /// The client's other `wmp.flow.error`.
     Failed(i64, String),
     /// The client's `wmp.flow.cancel` — the child stopped.
     Cancelled,
@@ -181,6 +184,7 @@ impl WmpHostBridge {
         // completion resolves, an error or cancel refuses.
         match tokio::time::timeout(timeout, receiver).await {
             Ok(Ok(Outcome::Done(result))) => Ok(result),
+            Ok(Ok(Outcome::Rejected)) => Err(HostBridgeError::Rejected),
             Ok(Ok(Outcome::Failed(code, message))) => {
                 Err(HostBridgeError::Failed { code, message })
             }
@@ -270,9 +274,14 @@ impl Profile for WmpHostBridge {
         self.deliver(&params.flow_id, outcome);
     }
 
-    /// The child flow's error: the ask's refusal.
+    /// The child flow's error: the responder's decline when `data.reason` is `rejected` (WMP
+    /// Core §6.2: "The responder declined the flow"), else the ask's failure.
     fn handle_error(&self, _ctx: &RequestContext, params: &FlowErrorParams) {
-        let outcome = Outcome::Failed(params.code, params.message.clone());
+        let outcome = if rejected(params) {
+            Outcome::Rejected
+        } else {
+            Outcome::Failed(params.code, params.message.clone())
+        };
         self.deliver(&params.flow_id, outcome);
     }
 
@@ -289,6 +298,23 @@ impl Profile for WmpHostBridge {
     }
 }
 
+/// Whether a child flow's error is the responder's decline: its `data` is an object whose
+/// `reason` is `rejected` (WMP Core §6.2's well-known reasons). Data that is no such object is
+/// a failure.
+fn rejected(params: &FlowErrorParams) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Reason<'a> {
+        #[serde(borrow)]
+        reason: Option<std::borrow::Cow<'a, str>>,
+    }
+    params
+        .data
+        .as_deref()
+        .and_then(|data| serde_json::from_str::<Reason<'_>>(data.get()).ok())
+        .and_then(|data| data.reason)
+        .is_some_and(|reason| reason == "rejected")
+}
+
 /// Why an ask could not be answered.
 #[derive(Debug, thiserror::Error)]
 pub enum HostBridgeError {
@@ -298,6 +324,9 @@ pub enum HostBridgeError {
     /// The start could not be sent.
     #[error("the ask could not be sent")]
     Send,
+    /// The client declined the ask: its error's `data.reason` is `rejected`.
+    #[error("the ask was declined")]
+    Rejected,
     /// The client refused the ask.
     #[error("the ask was refused: {code} {message}")]
     Failed {
@@ -323,6 +352,7 @@ impl HostBridgeError {
         match self {
             Self::Invalid(reason) => engine_ports::HostError::Cannot(reason),
             Self::Send => engine_ports::HostError::Cannot("the ask could not be sent".to_owned()),
+            Self::Rejected => engine_ports::HostError::Declined,
             Self::Failed { code, message } => {
                 engine_ports::HostError::Cannot(format!("the ask was refused: {code} {message}"))
             }

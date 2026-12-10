@@ -106,10 +106,13 @@ pub(crate) fn write_map<V: Serialize>(
         let path = at.display().to_string();
         move |source| WriteError::Io { step, path, source }
     };
-    let mut file = std::fs::File::create(&tmp).map_err(io("write", &tmp))?;
-    file.write_all(&bytes).map_err(io("write", &tmp))?;
-    file.sync_all().map_err(io("sync", &tmp))?;
-    drop(file);
+    // The file closes at the block's end, before the rename: Windows refuses to rename an open
+    // file. A target whose `File` holds no handle, wasm32's, closes nothing.
+    {
+        let mut file = std::fs::File::create(&tmp).map_err(io("write", &tmp))?;
+        file.write_all(&bytes).map_err(io("write", &tmp))?;
+        file.sync_all().map_err(io("sync", &tmp))?;
+    }
     std::fs::rename(&tmp, path).map_err(io("rename", path))?;
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,

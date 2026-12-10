@@ -7629,7 +7629,15 @@ names):
 4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
    (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
    answers zkp_req through `main`'s `request_vp`, so no feature is lost.
-5. Every other refusal of the core is final.
+5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
+   `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
+   start every presentation in that form.
+   - Members that are all strings, with a `request_uri` and a `client_id` (RFC 9101 §5.2), make
+     the link `openid4vp://?` and their form-encoded query. The core path reads it as any link.
+   - Any other parameter form restarts on `main`'s path before the core path reads it:
+     parameters or `request` by value, a bare `request_uri`, or a member that is no string.
+     `main`'s path reads each.
+6. Every other refusal of the core is final.
 
 **The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
 that feature:
@@ -7707,6 +7715,14 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof`; a page with both proves. The proving module's
   `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
   Worker.
+- engine-adapter-sdk exports `register_credential`, and engine-adapter-wasm `registerCredential`.
+  Each is engine-host-match's `register` over one stored credential: its view and document, its
+  Trusted Authorities values from the app's trust store, its binding and its validity at a time.
+  The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
+  OpenID4VCI's display. The answer is one member of `WalletResult::credentials`.
+- engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
+  job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as
+  `ProofAnswer::encode` does. An unreadable job gives the refusal the app's prover answers.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).
@@ -7746,6 +7762,31 @@ The findings are `main`'s:
 - `intended_use_mismatch` and `over_request`: the PDP's reports.
 
 `Answered::reason` holds the port's answer and the finding, which the engine reports to its host.
+
+**The proxy's rule for `main`'s attestation question.** `main`'s path puts the trust of a
+Verifier Attestation's issuer to the `Pdp` port as a question of its own (#334;
+engine-oid4vp-legacy's `attestation.rs`). The port's request holds:
+
+- `subject`: the attestation's `iss`;
+- `resource_type`: the action `verifier-attestation`;
+- `key_material`: the JSON array of the attestation's `x5c`, or nothing without one;
+- `context`: `attestation_jwt`, the attestation as received, and `kid` when its header names one.
+
+engine-adapter-server's `BackendProxyPdp` sends it to the backend's `/v1/evaluate` as:
+
+```json
+{
+  "subject": { "type": "key", "id": "<iss>" },
+  "resource": { "type": "x5c", "id": "<iss>", "key": ["<base64 DER>", "..."] },
+  "action": { "name": "verifier-attestation" },
+  "context": { "attestation_jwt": "<the JWT>", "kid": "<the kid>" }
+}
+```
+
+Without `x5c`, `resource.key` is `null`. A trusted answer without `x5c` states the issuer's key as
+`context.jwk`. The deployment's proxy must allow the action `verifier-attestation`. A proxy whose
+rules refuse it answers 403, and every `verifier_attestation` presentation on `main`'s path fails.
+An SDK app's `Pdp` gets the same request through `evaluate`.
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the

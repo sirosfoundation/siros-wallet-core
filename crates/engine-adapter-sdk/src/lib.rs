@@ -41,6 +41,8 @@ pub mod engine;
 #[cfg(feature = "mls")]
 pub mod mls;
 pub mod ports;
+pub mod proving;
+pub mod registration;
 
 // ─── UniFFI-compatible types (mirror the engine-ports types) ─────────────
 
@@ -172,6 +174,11 @@ pub struct HttpResponse {
     pub status: u16,
     /// The response's body.
     pub body: Vec<u8>,
+    /// The response's header fields, in the order received, each name as the server sent it.
+    /// The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+    /// resource. Its absence fails a request by reference.
+    #[uniffi(default = [])]
+    pub headers: Vec<HeaderPair>,
 }
 
 impl From<engine_ports::HttpResponse> for HttpResponse {
@@ -179,6 +186,11 @@ impl From<engine_ports::HttpResponse> for HttpResponse {
         Self {
             status: r.status,
             body: r.body,
+            headers: r
+                .headers
+                .into_iter()
+                .map(|(name, value)| HeaderPair { name, value })
+                .collect(),
         }
     }
 }
@@ -788,7 +800,9 @@ pub trait Host: Send + Sync {
         ))
     }
 
-    /// Reports progress on a flow.
+    /// Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+    /// the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+    /// `WmpEngine::read_notification` answer.
     fn progress(&self, flow_id: String, step: String, detail: Option<String>);
 }
 

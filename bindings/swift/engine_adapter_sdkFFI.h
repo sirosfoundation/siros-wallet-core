@@ -649,10 +649,25 @@ void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(
 void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, uint64_t proofs, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_DECODE_PROOF_JOB
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_DECODE_PROOF_JOB
+RustBuffer uniffi_engine_adapter_sdk_fn_func_decode_proof_job(RustBuffer job, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_ENCODE_PROOF_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_ENCODE_PROOF_ANSWER
+RustBuffer uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(RustBuffer answer, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PING
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PING
 uint64_t uniffi_engine_adapter_sdk_fn_func_ping(void
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIAL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIAL
+RustBuffer uniffi_engine_adapter_sdk_fn_func_register_credential(RustBuffer credential, RustBuffer trust_store, int64_t now, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_RUN_PRE_AUTHORIZED_FLOW
@@ -964,9 +979,27 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_DECODE_PROOF_JOB
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_DECODE_PROOF_JOB
+uint16_t uniffi_engine_adapter_sdk_checksum_func_decode_proof_job(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_ENCODE_PROOF_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_ENCODE_PROOF_ANSWER
+uint16_t uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 uint16_t uniffi_engine_adapter_sdk_checksum_func_ping(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
+uint16_t uniffi_engine_adapter_sdk_checksum_func_register_credential(void
     
 );
 #endif

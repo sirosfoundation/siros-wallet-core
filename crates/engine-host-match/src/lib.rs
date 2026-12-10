@@ -20,7 +20,9 @@
 //! - whether it is usable now: inside its `nbf` and `exp`, or its MSO's `validFrom` and
 //!   `validUntil`.
 //!
-//! The wallet-state path registers one instance per batch, the least used (C5).
+//! The wallet-state path registers one instance per batch, the least used (C5). A host that
+//! registers each credential itself calls [`register`], with what it resolved beside the
+//! credential ([`Resolved`]): engine-adapter-sdk and engine-adapter-wasm export it to their apps.
 
 #![cfg_attr(
     not(test),
@@ -40,9 +42,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_ports::{HeldAuthority, RegisteredCredential, RegisteredDocument};
 use siros_mdoc::stored::StoredMdoc;
+use siros_openid4vp::claims::kit::IssuedMetadata;
 use siros_openid4vp::host::Timestamp;
-use siros_openid4vp::ids::AuthorityType;
-use siros_openid4vp::json::{JsonError, Node};
+use siros_openid4vp::ids::{AuthorityType, CredentialType};
+use siros_openid4vp::json::{JsonError, Node, Object};
 use siros_openid4vp::wallet::{DerCertificate, Holder};
 use siros_trust::{ChainError, IssuerChain, IssuerFacts, StoreType, TrustStore};
 use siros_wallet_state::WalletState;
@@ -74,6 +77,23 @@ pub struct Provisioned<'a> {
     pub trust: &'a TrustStore,
     /// The time the registration resolves issuer chains and validity at.
     pub now: Timestamp,
+}
+
+/// What the host resolved beside a stored credential, each document as JSON text. Each member is
+/// optional; the view's `metadata` merges those given (SD-JWT VC §8; OpenID4VCI 1.0 §12.2.4).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Resolved<'a> {
+    /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), an object, its `extends` resolved.
+    pub type_metadata: Option<&'a str>,
+    /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+    pub extends: &'a [String],
+    /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), an array.
+    pub issuer_display: Option<&'a str>,
+    /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), an
+    /// object.
+    pub configuration: Option<&'a str>,
+    /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), an object.
+    pub response: Option<&'a str>,
 }
 
 /// A credential the registration refuses, by its id in the wallet.
@@ -115,6 +135,16 @@ pub enum ProjectionError {
         #[source]
         cause: ChainError,
     },
+    /// A resolved document is no JSON of its shape, or belongs to another format.
+    #[error("credential {credential}: the resolved {member}: {cause}")]
+    Resolved {
+        /// The credential.
+        credential: String,
+        /// The member of [`Resolved`].
+        member: &'static str,
+        /// The reason.
+        cause: String,
+    },
     /// The view a plug-in wrote does not read.
     #[error("credential {credential}: its view: {cause}")]
     View {
@@ -136,17 +166,7 @@ pub fn store_wallet(
 ) -> Result<Vec<RegisteredCredential>, ProjectionError> {
     store
         .iter()
-        .filter_map(|record| {
-            let key = record.binding_kid.is_some();
-            register(
-                &record.store_id,
-                &record.format,
-                &record.data,
-                key,
-                provisioned,
-            )
-            .transpose()
-        })
+        .filter_map(|record| register(record, &Resolved::default(), provisioned).transpose())
         .collect()
 }
 
@@ -168,7 +188,15 @@ pub fn state_wallet(
             let id = entry.credential_id().value().to_string();
             let format = entry.format()?.as_str();
             let key = entry.key_id().is_some();
-            register(&id, format, entry.data().as_str(), key, provisioned).transpose()
+            registered(
+                &id,
+                format,
+                entry.data().as_str(),
+                key,
+                &Resolved::default(),
+                provisioned,
+            )
+            .transpose()
         })
         .collect()
 }
@@ -183,18 +211,41 @@ struct Registration {
     validity: (Option<f64>, Option<f64>),
 }
 
+/// The store's credential as its format's plug-in registers it, with what the host resolved
+/// beside it: the registration of the module documentation. `None` for a format the core holds
+/// no plug-in for.
+///
+/// # Errors
+///
+/// [`ProjectionError`]: the credential, or a resolved document, does not register.
+pub fn register(
+    credential: &StoreCredential,
+    resolved: &Resolved<'_>,
+    provisioned: Provisioned<'_>,
+) -> Result<Option<RegisteredCredential>, ProjectionError> {
+    registered(
+        &credential.store_id,
+        &credential.format,
+        &credential.data,
+        credential.binding_kid.is_some(),
+        resolved,
+        provisioned,
+    )
+}
+
 /// The credential `id` as its format's plug-in registers it, `None` for a format the core holds
 /// no plug-in for. `key`: the host holds the key the credential binds.
-fn register(
+fn registered(
     id: &str,
     format: &str,
     data: &str,
     key: bool,
+    resolved: &Resolved<'_>,
     provisioned: Provisioned<'_>,
 ) -> Result<Option<RegisteredCredential>, ProjectionError> {
     let registration = match format {
-        SD_JWT_VC | "vc+sd-jwt" => sd_jwt(id, data)?,
-        MSO_MDOC => mdoc(id, data)?,
+        SD_JWT_VC | "vc+sd-jwt" => sd_jwt(id, data, resolved)?,
+        MSO_MDOC => mdoc(id, data, resolved)?,
         _ => return Ok(None),
     };
     let holder = match (key, registration.holder) {
@@ -238,14 +289,72 @@ fn register(
     }))
 }
 
+/// The parsed document of a [`Resolved`] member.
+fn resolved_node<'d>(
+    id: &str,
+    member: &'static str,
+    text: Option<&'d str>,
+) -> Result<Option<Node<'d>>, ProjectionError> {
+    text.map(|text| {
+        Node::parse(text).map_err(|e| ProjectionError::Resolved {
+            credential: id.to_owned(),
+            member,
+            cause: e.to_string(),
+        })
+    })
+    .transpose()
+}
+
+/// The object of a [`Resolved`] member.
+fn resolved_object<'d>(
+    id: &str,
+    member: &'static str,
+    text: Option<&'d str>,
+) -> Result<Option<Object<'d>>, ProjectionError> {
+    match resolved_node(id, member, text)? {
+        None => Ok(None),
+        Some(Node::Object(object)) => Ok(Some(object)),
+        Some(_) => Err(ProjectionError::Resolved {
+            credential: id.to_owned(),
+            member,
+            cause: "no JSON object".to_owned(),
+        }),
+    }
+}
+
+/// OpenID4VCI's display metadata of `resolved`, which both formats' views merge.
+fn issued<'d>(id: &str, resolved: &Resolved<'d>) -> Result<IssuedMetadata<'d>, ProjectionError> {
+    Ok(IssuedMetadata {
+        issuer_display: resolved_node(id, "issuer_display", resolved.issuer_display)?,
+        configuration: resolved_object(id, "configuration", resolved.configuration)?,
+        response: resolved_object(id, "response", resolved.response)?,
+    })
+}
+
 /// The SD-JWT VC registration, its `x5c` chain and the `validity` of its view.
-fn sd_jwt(id: &str, data: &str) -> Result<Registration, ProjectionError> {
+fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration, ProjectionError> {
     let refused = |cause: siros_sdjwt::RegistrationError| ProjectionError::SdJwt {
         credential: id.to_owned(),
         cause,
     };
-    let registered =
-        siros_sdjwt::Registered::of(data, &siros_sdjwt::Resolved::default()).map_err(refused)?;
+    let extends = resolved
+        .extends
+        .iter()
+        .map(|kind| {
+            CredentialType::parse(kind.as_str()).map_err(|e| ProjectionError::Resolved {
+                credential: id.to_owned(),
+                member: "extends",
+                cause: e.to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let resolved = siros_sdjwt::Resolved {
+        metadata: resolved_object(id, "type_metadata", resolved.type_metadata)?,
+        issued: issued(id, resolved)?,
+        extends,
+        issuer_curve: None,
+    };
+    let registered = siros_sdjwt::Registered::of(data, &resolved).map_err(refused)?;
     let parsed = siros_sdjwt::SdJwt::parse(data).map_err(|e| refused(e.into()))?;
     let chain = match parsed.x5c() {
         Some(certificates) => chain(id, certificates)?,
@@ -268,7 +377,20 @@ fn sd_jwt(id: &str, data: &str) -> Result<Registration, ProjectionError> {
 
 /// The mdoc registration: the `zkp_req` plug-in's for a nym_auth attestation, else siros-mdoc's;
 /// the MSO's validity and the `x5chain`. An mdoc binds its device key (ISO/IEC 18013-5 §9.1.2.4).
-fn mdoc(id: &str, data: &str) -> Result<Registration, ProjectionError> {
+/// SD-JWT VC's Type Metadata and `extends` belong to no mdoc. A nym_auth credential's view holds
+/// its docType alone, so no display metadata registers with it.
+fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration, ProjectionError> {
+    let misplaced = |member: &'static str| ProjectionError::Resolved {
+        credential: id.to_owned(),
+        member,
+        cause: "an SD-JWT VC's, given for an mdoc".to_owned(),
+    };
+    if resolved.type_metadata.is_some() {
+        return Err(misplaced("type_metadata"));
+    }
+    if !resolved.extends.is_empty() {
+        return Err(misplaced("extends"));
+    }
     let stored = StoredMdoc::parse(data).map_err(|cause| ProjectionError::Mdoc {
         credential: id.to_owned(),
         cause: siros_mdoc::registration::RegistrationError::Stored(cause),
@@ -281,13 +403,30 @@ fn mdoc(id: &str, data: &str) -> Result<Registration, ProjectionError> {
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
     let (format, view, document) =
         match nym_auth::Registered::of(data) {
-            Ok(nym) => (
-                ZKP_REQ,
-                nym.view().as_bytes().to_vec(),
-                (nym_auth::DOCUMENT, nym.document().as_bytes().to_vec()),
-            ),
+            Ok(nym) => {
+                let displayed = [
+                    ("issuer_display", resolved.issuer_display),
+                    ("configuration", resolved.configuration),
+                    ("response", resolved.response),
+                ];
+                if let Some((member, _)) = displayed.iter().find(|(_, text)| text.is_some()) {
+                    return Err(ProjectionError::Resolved {
+                        credential: id.to_owned(),
+                        member,
+                        cause: "display metadata, given for a nym_auth credential".to_owned(),
+                    });
+                }
+                (
+                    ZKP_REQ,
+                    nym.view().as_bytes().to_vec(),
+                    (nym_auth::DOCUMENT, nym.document().as_bytes().to_vec()),
+                )
+            }
             Err(nym_auth::RegistrationError::NoLayout) => {
-                let resolved = siros_mdoc::registration::Resolved::default();
+                let resolved = siros_mdoc::registration::Resolved {
+                    issued: issued(id, resolved)?,
+                    ..siros_mdoc::registration::Resolved::default()
+                };
                 let registered = siros_mdoc::registration::Registered::of(data, &resolved)
                     .map_err(|cause| ProjectionError::Mdoc {
                         credential: id.to_owned(),

@@ -3191,6 +3191,12 @@ public struct HttpResponse {
      * The response's body.
      */
     public var body: Data
+    /**
+     * The response's header fields, in the order received, each name as the server sent it.
+     * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+     * resource. Its absence fails a request by reference.
+     */
+    public var headers: [HeaderPair]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3200,9 +3206,15 @@ public struct HttpResponse {
          */status: UInt16, 
         /**
          * The response's body.
-         */body: Data) {
+         */body: Data, 
+        /**
+         * The response's header fields, in the order received, each name as the server sent it.
+         * The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+         * resource. Its absence fails a request by reference.
+         */headers: [HeaderPair] = []) {
         self.status = status
         self.body = body
+        self.headers = headers
     }
 }
 
@@ -3216,12 +3228,16 @@ extension HttpResponse: Equatable, Hashable {
         if lhs.body != rhs.body {
             return false
         }
+        if lhs.headers != rhs.headers {
+            return false
+        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(status)
         hasher.combine(body)
+        hasher.combine(headers)
     }
 }
 
@@ -3234,13 +3250,15 @@ public struct FfiConverterTypeHttpResponse: FfiConverterRustBuffer {
         return
             try HttpResponse(
                 status: FfiConverterUInt16.read(from: &buf), 
-                body: FfiConverterData.read(from: &buf)
+                body: FfiConverterData.read(from: &buf), 
+                headers: FfiConverterSequenceTypeHeaderPair.read(from: &buf)
         )
     }
 
     public static func write(_ value: HttpResponse, into buf: inout [UInt8]) {
         FfiConverterUInt16.write(value.status, into: &buf)
         FfiConverterData.write(value.body, into: &buf)
+        FfiConverterSequenceTypeHeaderPair.write(value.headers, into: &buf)
     }
 }
 
@@ -3988,6 +4006,245 @@ public func FfiConverterTypeMlsKeyPackage_lift(_ buf: RustBuffer) throws -> MlsK
 #endif
 public func FfiConverterTypeMlsKeyPackage_lower(_ value: MlsKeyPackage) -> RustBuffer {
     return FfiConverterTypeMlsKeyPackage.lower(value)
+}
+
+
+/**
+ * A prover's job, each value rebuilt and checked as the wallet's chain builds it (system
+ * rulebooks, Section 7, step 1): the credential holds at `proof_time`, the seed opens its
+ * commitment, and the device signature verifies under the MSO's device key.
+ */
+public struct ProofJob {
+    /**
+     * The system's identifier (zkp_req, Section 4.3): the circuits the proof proves.
+     */
+    public var systemId: String
+    /**
+     * The proof backend the system runs on.
+     */
+    public var proofBackend: String
+    /**
+     * `inputs.issuer_key_set[0]`: the Document Signer certificate, DER, with the issuer key.
+     */
+    public var issuerCertificate: Data
+    /**
+     * T, `YYYY-MM-DDThh:mm:ssZ` (system rulebooks, Section 3).
+     */
+    public var proofTime: String
+    /**
+     * E, the earliest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+     */
+    public var earliest: String?
+    /**
+     * C, the latest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+     */
+    public var cutoff: String?
+    /**
+     * `verifier_input` of the `pseudonym` item, 32 bytes.
+     */
+    public var verifierInput: Data
+    /**
+     * The SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1).
+     */
+    public var sessionTranscript: Data
+    /**
+     * e2: the SHA-256 of the message the device key signed, 32 bytes.
+     */
+    public var challengeDigest: Data
+    /**
+     * The credential's IssuerSigned, as issued.
+     */
+    public var issuerSigned: Data
+    /**
+     * The 16-byte `secret_seed` that opens the credential's commitment.
+     */
+    public var secretSeed: Data
+    /**
+     * The 10 ASCII bytes `YYYY-MM-DD` of the `birth_date` that nym_auth 0.7's `bsc` commits to, a
+     * private input of its hash circuit; absent for the v1 items' `ssc`.
+     */
+    public var birthDate: Data?
+    /**
+     * The device key's ES256 signature on the data to sign, `r ‖ s`.
+     */
+    public var deviceSignature: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The system's identifier (zkp_req, Section 4.3): the circuits the proof proves.
+         */systemId: String, 
+        /**
+         * The proof backend the system runs on.
+         */proofBackend: String, 
+        /**
+         * `inputs.issuer_key_set[0]`: the Document Signer certificate, DER, with the issuer key.
+         */issuerCertificate: Data, 
+        /**
+         * T, `YYYY-MM-DDThh:mm:ssZ` (system rulebooks, Section 3).
+         */proofTime: String, 
+        /**
+         * E, the earliest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+         */earliest: String?, 
+        /**
+         * C, the latest birth date, `YYYY-MM-DD`; absent for the system's widest value.
+         */cutoff: String?, 
+        /**
+         * `verifier_input` of the `pseudonym` item, 32 bytes.
+         */verifierInput: Data, 
+        /**
+         * The SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1).
+         */sessionTranscript: Data, 
+        /**
+         * e2: the SHA-256 of the message the device key signed, 32 bytes.
+         */challengeDigest: Data, 
+        /**
+         * The credential's IssuerSigned, as issued.
+         */issuerSigned: Data, 
+        /**
+         * The 16-byte `secret_seed` that opens the credential's commitment.
+         */secretSeed: Data, 
+        /**
+         * The 10 ASCII bytes `YYYY-MM-DD` of the `birth_date` that nym_auth 0.7's `bsc` commits to, a
+         * private input of its hash circuit; absent for the v1 items' `ssc`.
+         */birthDate: Data?, 
+        /**
+         * The device key's ES256 signature on the data to sign, `r ‖ s`.
+         */deviceSignature: Data) {
+        self.systemId = systemId
+        self.proofBackend = proofBackend
+        self.issuerCertificate = issuerCertificate
+        self.proofTime = proofTime
+        self.earliest = earliest
+        self.cutoff = cutoff
+        self.verifierInput = verifierInput
+        self.sessionTranscript = sessionTranscript
+        self.challengeDigest = challengeDigest
+        self.issuerSigned = issuerSigned
+        self.secretSeed = secretSeed
+        self.birthDate = birthDate
+        self.deviceSignature = deviceSignature
+    }
+}
+
+
+
+extension ProofJob: Equatable, Hashable {
+    public static func ==(lhs: ProofJob, rhs: ProofJob) -> Bool {
+        if lhs.systemId != rhs.systemId {
+            return false
+        }
+        if lhs.proofBackend != rhs.proofBackend {
+            return false
+        }
+        if lhs.issuerCertificate != rhs.issuerCertificate {
+            return false
+        }
+        if lhs.proofTime != rhs.proofTime {
+            return false
+        }
+        if lhs.earliest != rhs.earliest {
+            return false
+        }
+        if lhs.cutoff != rhs.cutoff {
+            return false
+        }
+        if lhs.verifierInput != rhs.verifierInput {
+            return false
+        }
+        if lhs.sessionTranscript != rhs.sessionTranscript {
+            return false
+        }
+        if lhs.challengeDigest != rhs.challengeDigest {
+            return false
+        }
+        if lhs.issuerSigned != rhs.issuerSigned {
+            return false
+        }
+        if lhs.secretSeed != rhs.secretSeed {
+            return false
+        }
+        if lhs.birthDate != rhs.birthDate {
+            return false
+        }
+        if lhs.deviceSignature != rhs.deviceSignature {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(systemId)
+        hasher.combine(proofBackend)
+        hasher.combine(issuerCertificate)
+        hasher.combine(proofTime)
+        hasher.combine(earliest)
+        hasher.combine(cutoff)
+        hasher.combine(verifierInput)
+        hasher.combine(sessionTranscript)
+        hasher.combine(challengeDigest)
+        hasher.combine(issuerSigned)
+        hasher.combine(secretSeed)
+        hasher.combine(birthDate)
+        hasher.combine(deviceSignature)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProofJob: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProofJob {
+        return
+            try ProofJob(
+                systemId: FfiConverterString.read(from: &buf), 
+                proofBackend: FfiConverterString.read(from: &buf), 
+                issuerCertificate: FfiConverterData.read(from: &buf), 
+                proofTime: FfiConverterString.read(from: &buf), 
+                earliest: FfiConverterOptionString.read(from: &buf), 
+                cutoff: FfiConverterOptionString.read(from: &buf), 
+                verifierInput: FfiConverterData.read(from: &buf), 
+                sessionTranscript: FfiConverterData.read(from: &buf), 
+                challengeDigest: FfiConverterData.read(from: &buf), 
+                issuerSigned: FfiConverterData.read(from: &buf), 
+                secretSeed: FfiConverterData.read(from: &buf), 
+                birthDate: FfiConverterOptionData.read(from: &buf), 
+                deviceSignature: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProofJob, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.systemId, into: &buf)
+        FfiConverterString.write(value.proofBackend, into: &buf)
+        FfiConverterData.write(value.issuerCertificate, into: &buf)
+        FfiConverterString.write(value.proofTime, into: &buf)
+        FfiConverterOptionString.write(value.earliest, into: &buf)
+        FfiConverterOptionString.write(value.cutoff, into: &buf)
+        FfiConverterData.write(value.verifierInput, into: &buf)
+        FfiConverterData.write(value.sessionTranscript, into: &buf)
+        FfiConverterData.write(value.challengeDigest, into: &buf)
+        FfiConverterData.write(value.issuerSigned, into: &buf)
+        FfiConverterData.write(value.secretSeed, into: &buf)
+        FfiConverterOptionData.write(value.birthDate, into: &buf)
+        FfiConverterData.write(value.deviceSignature, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProofJob_lift(_ buf: RustBuffer) throws -> ProofJob {
+    return try FfiConverterTypeProofJob.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProofJob_lower(_ value: ProofJob) -> RustBuffer {
+    return FfiConverterTypeProofJob.lower(value)
 }
 
 
@@ -4808,6 +5065,197 @@ public func FfiConverterTypeSigningKeyResult_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeSigningKeyResult_lower(_ value: SigningKeyResult) -> RustBuffer {
     return FfiConverterTypeSigningKeyResult.lower(value)
+}
+
+
+/**
+ * A credential as the app stores it, with what the app resolved beside it.
+ */
+public struct StoredCredential {
+    /**
+     * The app's id of the credential: its id in the wallet the core reads.
+     */
+    public var id: String
+    /**
+     * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+     * "Non-disclosure").
+     */
+    public var format: String
+    /**
+     * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+     * IssuerSigned, Document or one-document DeviceResponse.
+     */
+    public var data: String
+    /**
+     * The id of the key the credential binds, when the app holds it. A credential without one
+     * registers unbound.
+     */
+    public var keyId: String?
+    /**
+     * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+     * resolved.
+     */
+    public var typeMetadata: String?
+    /**
+     * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+     */
+    public var extends: [String]
+    /**
+     * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+     */
+    public var issuerDisplay: String?
+    /**
+     * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+     * JSON object.
+     */
+    public var configuration: String?
+    /**
+     * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+     */
+    public var response: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The app's id of the credential: its id in the wallet the core reads.
+         */id: String, 
+        /**
+         * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+         * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+         * "Non-disclosure").
+         */format: String, 
+        /**
+         * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+         * IssuerSigned, Document or one-document DeviceResponse.
+         */data: String, 
+        /**
+         * The id of the key the credential binds, when the app holds it. A credential without one
+         * registers unbound.
+         */keyId: String?, 
+        /**
+         * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+         * resolved.
+         */typeMetadata: String? = nil, 
+        /**
+         * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+         */extends: [String] = [], 
+        /**
+         * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+         */issuerDisplay: String? = nil, 
+        /**
+         * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+         * JSON object.
+         */configuration: String? = nil, 
+        /**
+         * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+         */response: String? = nil) {
+        self.id = id
+        self.format = format
+        self.data = data
+        self.keyId = keyId
+        self.typeMetadata = typeMetadata
+        self.extends = extends
+        self.issuerDisplay = issuerDisplay
+        self.configuration = configuration
+        self.response = response
+    }
+}
+
+
+
+extension StoredCredential: Equatable, Hashable {
+    public static func ==(lhs: StoredCredential, rhs: StoredCredential) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.format != rhs.format {
+            return false
+        }
+        if lhs.data != rhs.data {
+            return false
+        }
+        if lhs.keyId != rhs.keyId {
+            return false
+        }
+        if lhs.typeMetadata != rhs.typeMetadata {
+            return false
+        }
+        if lhs.extends != rhs.extends {
+            return false
+        }
+        if lhs.issuerDisplay != rhs.issuerDisplay {
+            return false
+        }
+        if lhs.configuration != rhs.configuration {
+            return false
+        }
+        if lhs.response != rhs.response {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(format)
+        hasher.combine(data)
+        hasher.combine(keyId)
+        hasher.combine(typeMetadata)
+        hasher.combine(extends)
+        hasher.combine(issuerDisplay)
+        hasher.combine(configuration)
+        hasher.combine(response)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStoredCredential: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StoredCredential {
+        return
+            try StoredCredential(
+                id: FfiConverterString.read(from: &buf), 
+                format: FfiConverterString.read(from: &buf), 
+                data: FfiConverterString.read(from: &buf), 
+                keyId: FfiConverterOptionString.read(from: &buf), 
+                typeMetadata: FfiConverterOptionString.read(from: &buf), 
+                extends: FfiConverterSequenceString.read(from: &buf), 
+                issuerDisplay: FfiConverterOptionString.read(from: &buf), 
+                configuration: FfiConverterOptionString.read(from: &buf), 
+                response: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StoredCredential, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.format, into: &buf)
+        FfiConverterString.write(value.data, into: &buf)
+        FfiConverterOptionString.write(value.keyId, into: &buf)
+        FfiConverterOptionString.write(value.typeMetadata, into: &buf)
+        FfiConverterSequenceString.write(value.extends, into: &buf)
+        FfiConverterOptionString.write(value.issuerDisplay, into: &buf)
+        FfiConverterOptionString.write(value.configuration, into: &buf)
+        FfiConverterOptionString.write(value.response, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStoredCredential_lift(_ buf: RustBuffer) throws -> StoredCredential {
+    return try FfiConverterTypeStoredCredential.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStoredCredential_lower(_ value: StoredCredential) -> RustBuffer {
+    return FfiConverterTypeStoredCredential.lower(value)
 }
 
 
@@ -6499,6 +6947,291 @@ extension MlsException: Foundation.LocalizedError {
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * A prover's answer to a job.
+ */
+
+public enum ProofAnswer {
+    
+    /**
+     * The proof, as its backend's specification defines `zk_proof`, and the 32-byte pseudonym it
+     * establishes.
+     */
+    case proved(
+        /**
+         * `zk_proof`.
+         */zkProof: Data, 
+        /**
+         * The pseudonym.
+         */pseudonym: Data
+    )
+    /**
+     * The prover's refusal.
+     */
+    case refused(
+        /**
+         * Why.
+         */refusal: ProverRefusal
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProofAnswer: FfiConverterRustBuffer {
+    typealias SwiftType = ProofAnswer
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProofAnswer {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .proved(zkProof: try FfiConverterData.read(from: &buf), pseudonym: try FfiConverterData.read(from: &buf)
+        )
+        
+        case 2: return .refused(refusal: try FfiConverterTypeProverRefusal.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProofAnswer, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .proved(zkProof,pseudonym):
+            writeInt(&buf, Int32(1))
+            FfiConverterData.write(zkProof, into: &buf)
+            FfiConverterData.write(pseudonym, into: &buf)
+            
+        
+        case let .refused(refusal):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeProverRefusal.write(refusal, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProofAnswer_lift(_ buf: RustBuffer) throws -> ProofAnswer {
+    return try FfiConverterTypeProofAnswer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProofAnswer_lower(_ value: ProofAnswer) -> RustBuffer {
+    return FfiConverterTypeProofAnswer.lower(value)
+}
+
+
+
+extension ProofAnswer: Equatable, Hashable {}
+
+
+
+
+/**
+ * Why the wire gave no job or took no answer.
+ */
+public enum ProofWireError {
+
+    
+    
+    /**
+     * The bytes hold no job, or a check of the job fails. The app's prover answers `refusal`.
+     */
+    case JobUnread(
+        /**
+         * The first member that does not read, or the first check that fails.
+         */reason: String, 
+        /**
+         * The refusal a prover answers for this job.
+         */refusal: ProverRefusal
+    )
+    /**
+     * The answer's pseudonym holds this many bytes, where a pseudonym holds 32.
+     */
+    case PseudonymLength(
+        /**
+         * The length.
+         */length: UInt64
+    )
+    /**
+     * The CBOR encoder refused the answer.
+     */
+    case Encoding(
+        /**
+         * The encoder's reason.
+         */reason: String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProofWireError: FfiConverterRustBuffer {
+    typealias SwiftType = ProofWireError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProofWireError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .JobUnread(
+            reason: try FfiConverterString.read(from: &buf), 
+            refusal: try FfiConverterTypeProverRefusal.read(from: &buf)
+            )
+        case 2: return .PseudonymLength(
+            length: try FfiConverterUInt64.read(from: &buf)
+            )
+        case 3: return .Encoding(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProofWireError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .JobUnread(reason,refusal):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(reason, into: &buf)
+            FfiConverterTypeProverRefusal.write(refusal, into: &buf)
+            
+        
+        case let .PseudonymLength(length):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(length, into: &buf)
+            
+        
+        case let .Encoding(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+extension ProofWireError: Equatable, Hashable {}
+
+extension ProofWireError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why a prover made no proof: the codes of `zkp_req`, Section 5, and of the system rulebooks'
+ * Section 9.
+ */
+
+public enum ProverRefusal {
+    
+    /**
+     * `credential_form`: the credential lies outside the form the system reads.
+     */
+    case credentialForm
+    /**
+     * `prover_cancelled`: the End-User or the app cancelled.
+     */
+    case cancelled
+    /**
+     * `prover_unavailable`: the system's artifacts or prover are not available.
+     */
+    case unavailable
+    /**
+     * `prover_failed`: proving failed.
+     */
+    case failed
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProverRefusal: FfiConverterRustBuffer {
+    typealias SwiftType = ProverRefusal
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProverRefusal {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .credentialForm
+        
+        case 2: return .cancelled
+        
+        case 3: return .unavailable
+        
+        case 4: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProverRefusal, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .credentialForm:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unavailable:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProverRefusal_lift(_ buf: RustBuffer) throws -> ProverRefusal {
+    return try FfiConverterTypeProverRefusal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProverRefusal_lower(_ value: ProverRefusal) -> RustBuffer {
+    return FfiConverterTypeProverRefusal.lower(value)
+}
+
+
+
+extension ProverRefusal: Equatable, Hashable {}
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * The redirect policy. Mirrors `engine_ports::RedirectPolicy`.
  */
 
@@ -6571,6 +7304,93 @@ public func FfiConverterTypeRedirectPolicy_lower(_ value: RedirectPolicy) -> Rus
 extension RedirectPolicy: Equatable, Hashable {}
 
 
+
+
+/**
+ * Why a credential gave no registration.
+ */
+public enum RegistrationError {
+
+    
+    
+    /**
+     * The trust store is no siros-trust record: the reason.
+     */
+    case TrustStore(String
+    )
+    /**
+     * `now` lies before the Unix epoch.
+     */
+    case BeforeEpoch(Int64
+    )
+    /**
+     * The credential, or a document resolved beside it, does not register: the reason.
+     */
+    case Refused(String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRegistrationError: FfiConverterRustBuffer {
+    typealias SwiftType = RegistrationError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RegistrationError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .TrustStore(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .BeforeEpoch(
+            try FfiConverterInt64.read(from: &buf)
+            )
+        case 3: return .Refused(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RegistrationError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .TrustStore(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .BeforeEpoch(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(v1, into: &buf)
+            
+        
+        case let .Refused(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+extension RegistrationError: Equatable, Hashable {}
+
+extension RegistrationError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
 
 
 /**
@@ -7046,7 +7866,9 @@ public protocol Host : AnyObject {
     func requestDecryptCredentialResponse(params: DecryptCredentialResponseParams) async throws  -> DecryptCredentialResponseResult
     
     /**
-     * Reports progress on a flow.
+     * Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+     * the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+     * `WmpEngine::read_notification` answer.
      */
     func progress(flowId: String, step: String, detail: String?) 
     
@@ -9034,6 +9856,38 @@ public func createEngineWithProofs(config: EngineConfig, http: HttpClient, host:
 })
 }
 /**
+ * The job that `job` holds on siros-zkp-catalogues' wire: the bytes of `ProofParams::job`,
+ * base64url-decoded.
+ *
+ * # Errors
+ *
+ * [`ProofWireError::JobUnread`]: the first member that does not read or the first check that
+ * fails, and the refusal the app's prover answers with [`encode_proof_answer`].
+ */
+public func decodeProofJob(job: Data)throws  -> ProofJob {
+    return try  FfiConverterTypeProofJob.lift(try rustCallWithError(FfiConverterTypeProofWireError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_decode_proof_job(
+        FfiConverterData.lower(job),$0
+    )
+})
+}
+/**
+ * `answer` on siros-zkp-catalogues' wire: the bytes of `ProofResult::answer`, before their
+ * base64url.
+ *
+ * # Errors
+ *
+ * [`ProofWireError::PseudonymLength`] for a pseudonym of another length than 32 bytes, and
+ * [`ProofWireError::Encoding`] when the CBOR encoder refuses.
+ */
+public func encodeProofAnswer(answer: ProofAnswer)throws  -> Data {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeProofWireError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(
+        FfiConverterTypeProofAnswer.lower(answer),$0
+    )
+})
+}
+/**
  * A smoke that needs no host.
  */
 public func ping()async  -> String {
@@ -9050,6 +9904,30 @@ public func ping()async  -> String {
             errorHandler: nil
             
         )
+}
+/**
+ * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
+ * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
+ * for a format the core path holds no plug-in for: the app leaves that credential out, and so
+ * does it a credential its status check revokes.
+ *
+ * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
+ * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
+ * is the time in seconds since the Unix epoch, at which the issuer chain and the credential's
+ * validity resolve.
+ *
+ * # Errors
+ *
+ * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+ */
+public func registerCredential(credential: StoredCredential, trustStore: String?, now: Int64)throws  -> String? {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeRegistrationError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_register_credential(
+        FfiConverterTypeStoredCredential.lower(credential),
+        FfiConverterOptionString.lower(trustStore),
+        FfiConverterInt64.lower(now),$0
+    )
+})
 }
 /**
  * Drives one flow through both ports, end to end. This is the P0.4
@@ -9097,7 +9975,16 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer() != 4178) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542) {
@@ -9199,7 +10086,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_decrypt_credential_response() != 59020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 34788) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 45848) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403) {

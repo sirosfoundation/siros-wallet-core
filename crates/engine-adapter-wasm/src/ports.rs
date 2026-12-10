@@ -62,12 +62,13 @@ pub struct JsHttpRequest {
     /// The body, as raw bytes.
     pub body: Vec<u8>,
     /// The fetch purpose the engine declared (for the page's
-    /// logging and policy).
-    pub purpose: String,
+    /// logging and policy): its variant's name, such as
+    /// `"RequestObject"`.
+    pub purpose: engine_ports::FetchPurpose,
     /// The response size limit the engine declared.
     pub max_response_bytes: u64,
-    /// The redirect policy the engine declared: `"none"` or
-    /// `"max:N"`.
+    /// The redirect policy the engine declared: `"none"`, or
+    /// `"max:N"` for at most N hops.
     pub redirects: String,
     /// Whether the engine allows plaintext http.
     pub allow_plaintext: bool,
@@ -100,20 +101,25 @@ pub struct JsFetchHttp {
     fetch: js_sys::Function,
 }
 
-/// The serializer every value that crosses INTO JavaScript uses: maps
-/// become plain objects, never `Map` (a JS host reading
-/// `params.dcql_query.credentials` sees `undefined` against a `Map`,
-/// `Object.keys(aMap)` answers `[]` and `JSON.stringify(Map)` answers
-/// `{}` — found live in the realeyes demo: every raw-JSON member of a
-/// host ask arrived as a nested `Map` and the whole DCQL read as
-/// empty). The raw-JSON members still carry serde_json's
-/// `arbitrary_precision` number tags when the build enables it
-/// (jose-rs does, feature-additively) — a JS host unwraps those at its
-/// own boundary; maps-as-objects is the boundary's share.
-pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(
-    value: &T,
-) -> Result<wasm_bindgen::JsValue, serde_wasm_bindgen::Error> {
-    value.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+/// The serializer every value that crosses into JavaScript uses: JSON text, then `JSON.parse`,
+/// as [`crate::WasmEngine::request`] answers its results. A map becomes a plain object, which a
+/// JS host reads by property (`params.dcql_query.credentials`). A number becomes a JavaScript
+/// number (RFC 8259 §6). serde_wasm_bindgen's serializer writes serde_json's arbitrary-precision
+/// number as `{"$serde_json::private::Number": "0"}`, and jose-rs turns that feature on in this
+/// build.
+pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(value: &T) -> Result<JsValue, String> {
+    let text = serde_json::to_string(value).map_err(|err| err.to_string())?;
+    js_sys::JSON::parse(&text).map_err(|err| format!("JSON.parse refused the value: {err:?}"))
+}
+
+/// Whether a callback's rejection is the End-User's decline or cancellation: an object whose
+/// `declined` member is `true`. The engine reads it as [`HostError::Declined`].
+fn declined(rejection: &JsValue) -> bool {
+    rejection.is_object()
+        && js_sys::Reflect::get(rejection, &JsValue::from_str("declined"))
+            .ok()
+            .and_then(|member| member.as_bool())
+            == Some(true)
 }
 
 impl JsFetchHttp {
@@ -137,9 +143,12 @@ impl HttpClient for JsFetchHttp {
             url: request.url,
             headers,
             body: request.body,
-            purpose: format!("{:?}", request.purpose),
+            purpose: request.purpose,
             max_response_bytes: request.max_response_bytes as u64,
-            redirects: format!("{:?}", request.redirects),
+            redirects: match request.redirects {
+                engine_ports::RedirectPolicy::None => "none".to_owned(),
+                engine_ports::RedirectPolicy::Max(hops) => format!("max:{hops}"),
+            },
             allow_plaintext: request.allow_plaintext,
             timeout_ms: request.timeout_ms,
         };
@@ -158,17 +167,18 @@ impl HttpClient for JsFetchHttp {
                 serde_wasm_bindgen::from_value(answer).map_err(|err| {
                     js_error(format!("the fetch answer is not the engine's shape: {err}"))
                 })?;
-            let mut headers = Vec::new();
-            let flat = &response.headers;
-            let mut index = 0;
-            while index + 1 < flat.len() {
-                let pair = (
-                    flat.get(index).cloned().unwrap_or_default(),
-                    flat.get(index + 1).cloned().unwrap_or_default(),
-                );
-                headers.push(pair);
-                index += 2;
+            let (pairs, rest) = response.headers.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(js_error(format!(
+                    "the fetch answer's headers hold {} items, where a flat [name, value, ...] \
+                     array holds pairs",
+                    response.headers.len()
+                )));
             }
+            let headers = pairs
+                .iter()
+                .map(|[name, value]| (name.clone(), value.clone()))
+                .collect();
             Ok(HttpResponse {
                 status: response.status,
                 headers,
@@ -200,7 +210,8 @@ pub struct JsHost {
     pub dpop_proof: js_sys::Function,
     #[allow(missing_docs)]
     pub attestation: js_sys::Function,
-    #[allow(missing_docs)]
+    /// The optional `progress(payload)`, which the engine calls on no flow: each flow's
+    /// progress reaches the page through the config's `onNotification`.
     pub progress: Option<js_sys::Function>,
     /// The optional `signingKey(params) -> Promise<{jwk}>`: the public
     /// JWK of the key the engine is about to sign with, for the proof
@@ -264,7 +275,13 @@ impl JsHost {
                 .map_err(|err| host_error(format!("the callback refused: {err:?}")))?;
             let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                 .await
-                .map_err(|err| host_error(format!("the callback failed: {err:?}")))?;
+                .map_err(|err| {
+                    if declined(&err) {
+                        HostError::Declined
+                    } else {
+                        host_error(format!("the callback failed: {err:?}"))
+                    }
+                })?;
             serde_wasm_bindgen::from_value(answer).map_err(|err| {
                 host_error(format!(
                     "the callback's answer is not the engine's shape: {err}"
@@ -641,8 +658,8 @@ impl KeyValue for JsKeyValue {
     }
 }
 
-/// The no-op telemetry: the page observes through the progress
-/// callback.
+/// The no-op telemetry: the page observes the flows through the
+/// config's `onNotification`.
 pub struct NoTelemetry;
 
 impl engine_ports::Telemetry for NoTelemetry {

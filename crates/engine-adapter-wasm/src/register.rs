@@ -1,0 +1,104 @@
+//! The registration of a page's stored credentials as the presentation core's wallet: the
+//! `credentials` member of the page's `wallet` answer (design §10.4). engine-host-match holds
+//! every rule, as engine-adapter-sdk's `register_credential` exports them to the native apps.
+
+use engine_host_match::{register, Provisioned, Resolved, StoreCredential};
+use siros_openid4vp::host::Timestamp;
+use siros_trust::TrustStore;
+use wasm_bindgen::prelude::*;
+
+/// A credential as the page stores it, with what the page resolved beside it. Each resolved
+/// document is JSON text, as the page received it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCredential {
+    /// The page's id of the credential: its id in the wallet the core reads.
+    id: String,
+    /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+    /// or `mso_mdoc`.
+    format: String,
+    /// The compact SD-JWT, or the base64url of an mdoc's IssuerSigned, Document or one-document
+    /// DeviceResponse.
+    data: String,
+    /// The id of the key the credential binds, when the page holds it.
+    #[serde(default)]
+    key_id: Option<String>,
+    /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6).
+    #[serde(default)]
+    type_metadata: Option<String>,
+    /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+    #[serde(default)]
+    extends: Vec<String>,
+    /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    issuer_display: Option<String>,
+    /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    configuration: Option<String>,
+    /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3).
+    #[serde(default)]
+    response: Option<String>,
+}
+
+/// `registerCredential(credential, trustStore, now)`: the registration of the page's stored
+/// credential as the core reads it, engine-ports' `RegisteredCredential`. `null` for a format
+/// the core path holds no plug-in for: the page leaves that credential out, and so does it a
+/// credential its status check revokes.
+///
+/// - `credential`: `{id, format, data, key_id?, type_metadata?, extends?, issuer_display?,
+///   configuration?, response?}`, each resolved document JSON text.
+/// - `trustStore`: siros-trust's record of the page's trust store of credential issuers, an
+///   array of `{type, value, certificates}` as JSON text, or `undefined` for none.
+/// - `now`: seconds since the Unix epoch, at which the issuer chain and the credential's
+///   validity resolve.
+///
+/// # Errors
+///
+/// A string: the credential's shape, the trust store, the time, or the registration's refusal.
+#[wasm_bindgen(
+    js_name = registerCredential,
+    unchecked_return_type = "RegisteredCredential | null"
+)]
+pub fn register_credential(
+    #[wasm_bindgen(unchecked_param_type = "StoredCredential")] credential: JsValue,
+    trust_store: Option<String>,
+    now: f64,
+) -> Result<JsValue, JsValue> {
+    let refused = |reason: String| JsValue::from_str(&reason);
+    let StoredCredential {
+        id,
+        format,
+        data,
+        key_id,
+        type_metadata,
+        extends,
+        issuer_display,
+        configuration,
+        response,
+    } = serde_wasm_bindgen::from_value(credential)
+        .map_err(|e| refused(format!("the stored credential: {e}")))?;
+    let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
+        .map_err(|e| refused(format!("the trust store: {e}")))?;
+    let now = crate::unix_seconds(now)
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .map(Timestamp)
+        .ok_or_else(|| refused(format!("{now} is no time after the Unix epoch")))?;
+    let resolved = Resolved {
+        type_metadata: type_metadata.as_deref(),
+        extends: &extends,
+        issuer_display: issuer_display.as_deref(),
+        configuration: configuration.as_deref(),
+        response: response.as_deref(),
+    };
+    let store = StoreCredential {
+        store_id: id,
+        format,
+        data,
+        binding_kid: key_id,
+    };
+    match register(&store, &resolved, Provisioned { trust: &trust, now }) {
+        Ok(Some(registered)) => crate::ports::to_js_value(&registered).map_err(refused),
+        Ok(None) => Ok(JsValue::NULL),
+        Err(e) => Err(refused(e.to_string())),
+    }
+}

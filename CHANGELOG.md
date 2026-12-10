@@ -5,6 +5,20 @@ All notable changes to this workspace. The format follows
 
 ## [Unreleased]
 
+### Deployment
+
+- The legacy OpenID4VP flow asks the PDP whether it trusts a Verifier Attestation's issuer, as a
+  question of its own (#334). Through the backend's proxy (`/v1/evaluate`) the request holds:
+  - `subject`: `{"type": "key", "id": <iss>}`;
+  - `resource`: `{"type": "x5c", "id": <iss>, "key": [<the attestation's x5c>]}`, its `key`
+    `null` without `x5c`;
+  - `action`: `{"name": "verifier-attestation"}`;
+  - `context`: `attestation_jwt`, and `kid` when the attestation names one.
+
+  The proxy must allow the action `verifier-attestation`. go-wallet-backend's default SPOCP rules
+  refuse it with 403, so every `verifier_attestation` presentation fails until the deployment
+  allows it. Design section 10.4 states the request.
+
 ### Security
 
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
@@ -36,6 +50,19 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- The registration of an app's stored credential, as `request_wallet` answers it: engine-host-match's
+  `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
+  it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
+  answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
+  plug-in for. A nym_auth mdoc registers under `zkp_req`.
+- The npm package declares its JS surface in TypeScript: `WasmEngineConfig`, the host's
+  callbacks with each ask and answer in engine-ports' serde shapes, the PDP, the flow stash,
+  the fetch request and answer, and `registerCredential`'s `StoredCredential`. The constructor
+  takes `WasmEngineConfig`, and `request` answers `Promise<unknown>`.
+- engine-adapter-sdk exports the wire of an app's `zkp_req` prover over UniFFI.
+  `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
+  value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
+  writes a `ProofAnswer`, a proof or a `ProverRefusal`, as `ProofAnswer::encode` writes it.
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
@@ -1057,6 +1084,38 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- engine-adapter-sdk's `HttpResponse` carries the app's header fields as `headers`, its last
+  member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
+  §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
+- engine-adapter-wasm refuses a fetch answer whose flat header array holds an odd count of items.
+- The engine images build again: Dockerfile and Dockerfile.headless copy `xtask/`, a workspace
+  member since the build gates moved into it. Cargo refused the workspace without it.
+- `cargo clippy -p engine-adapter-wasm --target wasm32-unknown-unknown -- -D warnings` passes, and
+  CI's WASM job runs it. siros-openid4vp's `Reply` expects `clippy::large_enum_variant` on 64-bit
+  targets alone, and wmp-core's `write_map` closes its file by scope.
+- engine-adapter-wasm hands each value it gives the page through JSON text and `JSON.parse`, as
+  `request` answers. A number in an ask reads as a JavaScript number. serde_wasm_bindgen wrote it
+  as `{"$serde_json::private::Number": "0"}`, so the consent screens' `selected` indices arrived
+  tagged.
+- A page's callback declines by rejecting with an object whose `declined` member is `true`.
+  engine-adapter-wasm reads it as `HostError::Declined`, which the core path answers the Verifier
+  as `access_denied` (OpenID4VP 1.0 §8.5). Every rejection was a failure, so a cancelled consent
+  ended with -31006 and no answer to the Verifier.
+- engine-adapter-wasm's fetch request names its redirect policy `"none"` or `"max:N"`, as its
+  documentation states. It wrote Rust's debug form, `"None"` or `"Max(N)"`. `purpose` is the
+  `FetchPurpose` variant's serde name, the same text as before.
+- The wasm config's documentation names the fetch request's members as the wire holds them:
+  `max_response_bytes`, `allow_plaintext` and `timeout_ms`. It states that each flow's progress
+  reaches the page through `onNotification`: no flow calls `host.progress`. engine-ports' and
+  engine-adapter-sdk's `Host::progress` state the same.
+- engine-adapter-server's host bridge reads a child flow's `wmp.flow.error` whose `data.reason` is
+  `rejected` as the wallet's decline (WMP Core §6.2, WMP OpenID4x §3.2.6). `main`'s flow then
+  answers the Verifier `access_denied`. It read every child error as a failure.
+- engine-oid4vp reads a flow start that is an object without `origin` as `main`'s parameter
+  form: the link's query members, which the SDKs' `startPresentation` sends. Members with a
+  `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path
+  reads. Any other parameter form restarts on `main`'s path. The core path read every object as a
+  DC API request, and ended these starts with -31006 "the DC API request names no origin".
 - The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
   It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
   wasm's check.

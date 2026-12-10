@@ -140,7 +140,11 @@ impl From<crate::HttpResponse> for engine_ports::HttpResponse {
     fn from(r: crate::HttpResponse) -> Self {
         Self {
             status: r.status,
-            headers: Vec::new(),
+            headers: r
+                .headers
+                .into_iter()
+                .map(|header| (header.name, header.value))
+                .collect(),
             body: r.body,
         }
     }

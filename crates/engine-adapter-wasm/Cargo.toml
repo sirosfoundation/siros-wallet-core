@@ -47,6 +47,10 @@ ciborium = { workspace = true }
 # The presentation core's wallet: the mini host registers its PID and mDL as the profiles do.
 siros-sdjwt = { workspace = true }
 siros-mdoc = { workspace = true }
+# `registerCredential`: engine-host-match's registration, and the trust store and time it reads.
+engine-host-match = { path = "../engine-host-match" }
+siros-trust = { workspace = true }
+siros-openid4vp = { workspace = true }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -56,6 +60,8 @@ sha2 = { workspace = true }
 # The mDL test's COSE_Sign1 reader and its Sig_structure (RFC 9052 §4.4),
 # independent of the mini host's encoder.
 coset = { workspace = true }
+# The registration test's SD-JWT VC, from the test issuer.
+siros-testkit = { workspace = true }
 
 # The dispatcher's host-target tests: the routing, the capability gate
 # and the session plumbing, driven with the conformance runner's
