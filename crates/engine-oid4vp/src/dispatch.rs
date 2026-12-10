@@ -30,6 +30,12 @@ use crate::replay::Replaying;
 use crate::trust::TrustService;
 use crate::wallet::WalletData;
 
+/// Whether `main`'s path verifies a Request Object signed under `alg`: the width list's A7 reads
+/// it (engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS`).
+pub(crate) fn main_verifies(alg: &str) -> bool {
+    engine_oid4vp_legacy::request::verifies(alg)
+}
+
 /// The engine's OpenID4VP flow: the dispatcher between the core path and `main`'s.
 pub struct Oid4vpFlow {
     trust: Option<Arc<dyn TrustService>>,

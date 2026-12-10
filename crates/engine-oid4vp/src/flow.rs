@@ -810,7 +810,7 @@ impl<T> Step<T> {
 }
 
 /// The step of a request refused before its Verifier is authenticated: a rule of the width
-/// list (U18, U19, unsigned U10, A2, A12), else its reply, held. `body` is the Request Object's
+/// list (U18, U19, unsigned U10, A2, A7, A12), else its reply, held. `body` is the Request Object's
 /// text when the core read one.
 fn rejection<T>(
     rejected: &Rejected<'_>,

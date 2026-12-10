@@ -238,6 +238,47 @@ async fn a_did_request_no_resolved_key_verifies_refuses() {
     assert!(pdp.evaluations.lock().expect("lock").is_empty());
 }
 
+/// Catches an HMAC-signed Request Object verified under a key the DID
+/// document publishes: anyone who reads the document holds that key, so
+/// anyone could sign. RFC 8725 §3.1: the verifier checks the algorithm
+/// against the ones its keys admit; an HMAC (RFC 7518 §3.2) needs a key
+/// only the Verifier holds.
+#[tokio::test]
+async fn an_hmac_request_under_a_published_key_refuses() {
+    let mut secret = jose_rs::jwk::generate::generate_symmetric(32).expect("a key");
+    secret.alg = Some("HS256".to_owned());
+    let mut header = jose_rs::header::JoseHeader::new("HS256");
+    header.typ = Some("oauth-authz-req+jwt".to_owned());
+    header.kid = Some("did:web:verifier.example#key-1".to_owned());
+    let body = serde_json::to_vec(&json!({
+        "client_id": "did:web:verifier.example",
+        "nonce": "nonce-1",
+        "response_uri": "https://verifier.example/response",
+        "response_mode": "direct_post",
+    }))
+    .expect("the payload serializes");
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let jwt = jose_rs::jws::compact::sign_with_jwk_options(&secret, &body, &header, &options)
+        .expect("the request object signs");
+    let published: serde_json::Value =
+        serde_json::from_str(&secret.to_json().expect("the JWK serializes")).expect("JSON");
+    let pdp = RecordingPdp {
+        document: Some(did_document(&published)),
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    let request = did_request("did:web:verifier.example", Some(jwt));
+
+    let refusal = run(&pdp, &request).await.expect_err("HS256 is refused");
+    assert!(
+        matches!(refusal, TrustError::Did(DidRefusal::Signature { .. })),
+        "{refusal:?}"
+    );
+    assert!(pdp.evaluations.lock().expect("lock").is_empty());
+}
+
 /// The request shapes the Go engine refuses: a did scheme whose
 /// client_id names no DID, and a did-schemed request that is not
 /// JWT-secured.

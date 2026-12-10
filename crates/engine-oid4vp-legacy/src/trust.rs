@@ -598,7 +598,7 @@ fn kid_key(
         .ok_or_else(|| DidRefusal::Jwk {
             kid: kid.to_owned(),
         })?;
-    jose_rs::jws::compact::verify_with_jwk(&jwk, jwt).map_err(|_| DidRefusal::Signature {
+    crate::request::verify_with_jwk(&jwk, jwt).map_err(|_| DidRefusal::Signature {
         kid: kid.to_owned(),
     })?;
     serde_json::to_value(&jwk).map_err(|_| DidRefusal::Jwk {

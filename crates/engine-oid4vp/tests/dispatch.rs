@@ -105,7 +105,13 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
     let rsa = json!({"kty": "RSA", "kid": "1", "alg": "RSA-OAEP-256", "use": "enc",
         "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
         "e": "AQAB"});
-    let rows: [(&str, String, Option<HttpResponse>); 8] = [
+    let es384 = signed_under(
+        "ES384",
+        &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("a P-384 key"),
+        Some(48),
+        &payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), ""),
+    );
+    let rows: [(&str, String, Option<HttpResponse>); 9] = [
         ("U18: parameters by value", parameters, None),
         ("U19: request by value", by_value, None),
         (
@@ -124,6 +130,7 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             )
             .expect("signs")),
         ),
+        ("A7: ES384", link(SAN), jwt(es384)),
         (
             "A12: no response_uri",
             link(SAN),
@@ -281,6 +288,140 @@ async fn each_start_form_takes_the_path_that_reads_it() {
                 line.starts_with("http") || (line.starts_with("ask") && line != "ask wallet")
             });
             assert!(!acted, "{row}: {:?}", ran.log);
+        }
+    }
+}
+
+/// A Verifier leaf for `client.example.org` on the key `pair`, self-signed, as `x5c` holds it.
+fn leaf_of(pair: &rcgen::KeyPair) -> String {
+    use base64::Engine;
+    let certificate = rcgen::CertificateParams::new(vec![common::DNS.to_owned()])
+        .expect("the parameters")
+        .self_signed(pair)
+        .expect("the leaf");
+    base64::engine::general_purpose::STANDARD.encode(certificate.der())
+}
+
+/// The fixed-width `r ‖ s` of an ECDSA signature in DER (RFC 3279 §2.2.3), as JOSE writes it
+/// (RFC 7518 §3.4).
+fn fixed(der: &[u8], width: usize) -> Vec<u8> {
+    let integer = |at: usize| -> (Vec<u8>, usize) {
+        assert_eq!(der[at], 0x02, "an INTEGER");
+        let length = usize::from(der[at + 1]);
+        let value = &der[at + 2..at + 2 + length];
+        let value = value.strip_prefix(&[0]).unwrap_or(value);
+        let mut padded = vec![0; width - value.len()];
+        padded.extend_from_slice(value);
+        (padded, at + 2 + length)
+    };
+    assert_eq!(der[0], 0x30, "a SEQUENCE");
+    let (r, next) = integer(2);
+    let (s, _) = integer(next);
+    [r, s].concat()
+}
+
+/// The Request Object of `payload`, signed under `alg` by `pair`, its leaf in `x5c`; `width` is
+/// an ECDSA coordinate's octets, `None` for EdDSA.
+fn signed_under(alg: &str, pair: &rcgen::KeyPair, width: Option<usize>, payload: &str) -> String {
+    use rcgen::SigningKey as _;
+    let header = json!({"alg": alg, "typ": "oauth-authz-req+jwt", "x5c": [leaf_of(pair)]});
+    let input = format!(
+        "{}.{}",
+        base64_url(&header.to_string()),
+        base64_url(payload)
+    );
+    let signature = pair.sign(input.as_bytes()).expect("signs");
+    let signature = width.map_or(signature.clone(), |width| fixed(&signature, width));
+    use base64::Engine;
+    format!(
+        "{input}.{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature)
+    )
+}
+
+/// Catches a Request Object `main` presented that the core path refuses finally: one signed under
+/// an `alg` outside HAIP's ES256 (HAIP §7). `main` verified ES384 Request Objects (5212b846), and
+/// its path verifies every asymmetric JOSE `alg` under the key the prefix binds; the restart
+/// keeps them. An `alg` neither path verifies stays final.
+#[tokio::test]
+async fn a_request_signed_outside_haip_presents_on_mains_path() {
+    let payload = payload(SAN, "direct_post", &p256_key(), &pid_query(), "");
+    let p384 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("a P-384 key");
+    let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key");
+    let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a P-256 key");
+    // (row, the Request Object, main's path presents it)
+    let rows = [
+        (
+            "ES384 under a P-384 leaf",
+            signed_under("ES384", &p384, Some(48), &payload),
+            true,
+        ),
+        (
+            "EdDSA under an Ed25519 leaf",
+            signed_under("EdDSA", &ed25519, None, &payload),
+            true,
+        ),
+        (
+            "HS256, which neither path verifies",
+            signed_under("HS256", &p256, Some(32), &payload),
+            false,
+        ),
+    ];
+    for (row, object, presents) in rows {
+        let log = Arc::new(Log::default());
+        let http = Arc::new(Http::new(
+            Arc::clone(&log),
+            vec![
+                (
+                    REQUEST_URI.to_owned(),
+                    ok("application/oauth-authz-req+jwt", object),
+                ),
+                (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
+            ],
+        ));
+        let mut host = WalletHost::new(
+            Arc::clone(&log),
+            Some(wallet(&[pid("1990-01-01")])),
+            Acts::Return,
+        );
+        host.legacy_birthdate = Some("1990-01-01".to_owned());
+        let sink = Arc::new(Sink::default());
+        let ctx = context(Arc::new(host), Arc::clone(&http), Arc::clone(&sink));
+        engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(Trust::permitting(Arc::clone(&log)))))
+            .start_flow(&ctx, &start(json!(link(SAN))))
+            .await
+            .unwrap_or_else(|e| panic!("{row}: {e:?} {:?}", log.lines()));
+        let completion = sink.completion().unwrap_or(Value::Null);
+        let lines = log.lines();
+        if presents {
+            assert_eq!(
+                completion["presented"],
+                json!(true),
+                "{row}: {completion} {lines:?}"
+            );
+            assert!(
+                lines.contains(&"ask vp".to_owned()),
+                "{row}: main's path: {lines:?}"
+            );
+            let posted = http.posted();
+            let [form] = posted.as_slice() else {
+                panic!("{row}: one answer, got {posted:?}")
+            };
+            assert!(
+                form.iter().any(|(name, _)| name == "vp_token"),
+                "{row}: {form:?}"
+            );
+        } else {
+            // A7's code (RFC 9101 §6.2): the request object is invalid.
+            assert_eq!(
+                completion["reason"],
+                json!("invalid_request_object"),
+                "{row}: {completion}"
+            );
+            assert!(
+                !lines.contains(&"match".to_owned()),
+                "{row}: final: {lines:?}"
+            );
         }
     }
 }

@@ -138,6 +138,9 @@ All notable changes to this workspace. The format follows
     issuer's Permit gives (#334).
   - A DID request's `kid` names one verification method of the client id. The request verifies
     under that key alone, and `authentication` or `assertionMethod` must reference it (#335).
+  - A Request Object verifies under an asymmetric JOSE algorithm alone: ECDSA, RSA or EdDSA
+    (RFC 8725 §3.1). An HMAC Request Object verified under a key that a DID document publishes,
+    so anyone could sign one.
 - **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
 - **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
 - **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce stays anonymous instead, because the nonce authenticates it (wmp-invitation §4.2 step 6).
@@ -209,7 +212,8 @@ All notable changes to this workspace. The format follows
 - engine-oid4vp runs the engine's OpenID4VP flow over siros-openid4vp (design §10.4):
   - `Oid4vpFlow` dispatches each flow to the core path or to the engine's own flow, which
     engine-oid4vp-legacy holds. A request outside the core's width restarts on the own flow
-    before any reply.
+    before any reply. Such a request is one signed under ES384, ES512, EdDSA or another `alg`
+    outside HAIP's ES256 that the own flow verifies (width rule A7).
   - The engine implements the core's `Haip` and `RequestDecryption` over p256, jose-rs and
     aes-gcm.
   - `TrustService` is the seam for the deployment's PDP mapping. `PdpTrust` implements it over

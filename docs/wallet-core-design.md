@@ -7671,9 +7671,13 @@ that feature:
 | U19 | `request` by value (HAIP §5.1) |
 | U10 | an unsigned Request Object: a JSON body, or `alg` `none` |
 | A2 | a prefix the core path registers no plug-in for: `redirect_uri`, `verifier_attestation`, `openid_federation`, a bare `https` id, a pre-registered client |
+| A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, ES256K, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
 | A12 | a request without a `response_uri` |
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
+
+engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
+`main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
 
 The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
 `zkp_req` format for a host that proves. siros-direct-post's

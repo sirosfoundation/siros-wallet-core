@@ -331,7 +331,7 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
             .map(|der| {
                 let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&der)
                     .map_err(|_| RequestError::RequestObjectSignature)?;
-                jose_rs::jws::compact::verify_with_jwk(&jwk, &compact_form)
+                verify_with_jwk(&jwk, &compact_form)
                     .map_err(|_| RequestError::RequestObjectSignature)?;
                 Ok::<Vec<u8>, RequestError>(der)
             });
@@ -413,6 +413,41 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
     })
 }
 
+/// The JWS algorithms `main`'s path verifies a Request Object under, each through jose-rs under
+/// the public key its Client Identifier Prefix binds: ECDSA (RFC 7518 §3.4, RFC 8812 §3.2), RSA
+/// (§3.3, §3.5) and EdDSA (RFC 8037 §3.1; RFC 9864 §2.2). An HMAC (RFC 7518 §3.2) needs a key the
+/// Verifier shares, which no prefix gives: a public key read as one lets anyone sign (RFC 8725
+/// §2.1, §3.1).
+pub const REQUEST_OBJECT_ALGORITHMS: [&str; 13] = [
+    "ES256", "ES384", "ES512", "ES256K", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+    "EdDSA", "Ed25519", "Ed448",
+];
+
+/// Whether `main`'s path verifies a Request Object signed under `alg`
+/// ([`REQUEST_OBJECT_ALGORITHMS`]).
+#[must_use]
+pub fn verifies(alg: &str) -> bool {
+    REQUEST_OBJECT_ALGORITHMS.contains(&alg)
+}
+
+/// A Request Object's compact JWS verified under `jwk`, its `alg` one that `main`'s path verifies
+/// ([`verifies`]; RFC 8725 §3.1).
+///
+/// # Errors
+///
+/// The header does not read, its `alg` is none [`verifies`] names, or the signature does not
+/// verify.
+pub(crate) fn verify_with_jwk(
+    jwk: &jose_rs::jwk::Jwk,
+    token: &str,
+) -> Result<Vec<u8>, jose_rs::JoseError> {
+    let header = jose_rs::jws::compact::decode_header(token)?;
+    if !verifies(&header.alg) {
+        return Err(jose_rs::JoseError::UnsupportedAlgorithm(header.alg));
+    }
+    jose_rs::jws::compact::verify_with_jwk(jwk, token)
+}
+
 fn parse_request_object(text: &str) -> Result<AuthorizationRequest, RequestError> {
     // The JWS JSON Serialization (RFC 7515 §7.2): the general form with
     // a `signatures` array — the multi-signed request object (OpenID4VP
@@ -470,8 +505,7 @@ fn parse_request_object(text: &str) -> Result<AuthorizationRequest, RequestError
             let der = decode_base64(cert).ok_or(RequestError::NotRecognized)?;
             let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&der)
                 .map_err(|_| RequestError::RequestObjectSignature)?;
-            jose_rs::jws::compact::verify_with_jwk(&jwk, text)
-                .map_err(|_| RequestError::RequestObjectSignature)?;
+            verify_with_jwk(&jwk, text).map_err(|_| RequestError::RequestObjectSignature)?;
             leaf_der = Some(der);
         }
         let attestation_jwt = header
@@ -649,8 +683,7 @@ fn validate_verifier_attestation(
 
     // The request JWT's signature under the attestation's cnf key —
     // the binding that makes the attestation speak for this request.
-    jose_rs::jws::compact::verify_with_jwk(&cnf, request_text)
-        .map_err(|_| RequestError::AttestationSignature)?;
+    verify_with_jwk(&cnf, request_text).map_err(|_| RequestError::AttestationSignature)?;
 
     // The attestation's subject is the client_id without the scheme
     // prefix (§5.9.3.4: the attestation is about the verifier named in

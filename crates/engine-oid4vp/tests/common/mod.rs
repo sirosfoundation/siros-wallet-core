@@ -17,7 +17,7 @@ use engine_ports::{
     EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
     KeyHolder, KnowledgeMethod, MatchParams, MatchResult, Pdp, PdpError, ProofParams, ProofResult,
     RegisteredCredential, RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SeedParams,
-    SeedResult, SignParams, SignResult, WalletParams, WalletResult, Wording,
+    SeedResult, SignParams, SignResult, VpParams, VpResult, WalletParams, WalletResult, Wording,
 };
 use serde_json::{json, Value};
 use siros_openid4vp::effects::{Decision, Evaluation};
@@ -322,6 +322,25 @@ impl Host for WalletHost {
         }
         Ok(ConsentResult {
             consented: matches!(self.acts, Acts::Return),
+        })
+    }
+
+    /// `main`'s presentation: one token per selection, newline-separated.
+    async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
+        if self.legacy_birthdate.is_none() {
+            return Err(HostError::Cannot(
+                "the core path asks no legacy presentation".to_owned(),
+            ));
+        }
+        self.ask("vp");
+        Ok(VpResult {
+            vp_token: params
+                .selections
+                .iter()
+                .map(|selection| format!("vp-{}", selection.credential_query_id))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            refusal: None,
         })
     }
 
