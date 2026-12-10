@@ -14,9 +14,11 @@ pub mod encryption;
 pub mod entitlement;
 pub mod issuer;
 pub mod key_algorithm;
+pub mod key_attestation;
 pub mod nonce;
 pub mod notification;
 pub mod offer;
+pub mod proof_type;
 pub mod selection;
 pub mod token;
 pub mod trust;
@@ -390,6 +392,8 @@ impl FlowHandler for Oid4vciFlow {
         // replaced.
         let key_preference = key_algorithm::KeyPreference::of_params(&offer_params)
             .map_err(|err| flow_error(err.to_string()))?;
+        let proof_types = proof_type::ProofTypePreference::of_params(&offer_params)
+            .map_err(|err| flow_error(err.to_string()))?;
         let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&offer_params)
             .map_err(|err| flow_error(err.to_string()))?;
         let dpop_key = if renewal_token.is_some() {
@@ -482,6 +486,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &proof_types,
             )
             .await?;
 
@@ -543,6 +548,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &proof_types,
             )
             .await?;
 
@@ -1137,6 +1143,8 @@ async fn resume_authorization_code(
     // is what makes the DPoP binding hold.
     let key_preference = key_algorithm::KeyPreference::of_params(&stash.offer_params)
         .map_err(|err| flow_error(err.to_string()))?;
+    let proof_types = proof_type::ProofTypePreference::of_params(&stash.offer_params)
+        .map_err(|err| flow_error(err.to_string()))?;
     let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&stash.offer_params)
         .map_err(|err| flow_error(err.to_string()))?;
     let dpop_key = dpop::DpopKey::generate(
@@ -1252,6 +1260,7 @@ async fn resume_authorization_code(
         stash.dpop_key_id.as_deref(),
         None,
         &key_preference,
+        &proof_types,
     )
     .await?;
 
@@ -1340,6 +1349,9 @@ struct DeliverParams<'a> {
     /// The wallet's key algorithms, most preferred first: the proof's algorithm is the first
     /// the configuration accepts.
     key_preference: &'a key_algorithm::KeyPreference,
+    /// The wallet's proof types, most preferred first: the proof's type is the first the
+    /// configuration lists.
+    proof_types: &'a proof_type::ProofTypePreference,
     /// The credential configuration's secret delivery (Credential
     /// Auxiliary Data v0.1), when it advertised one: the to_issuer
     /// entries ride the proof, the to_wallet entries ride the
@@ -1397,6 +1409,7 @@ async fn issue_the_set(
     dpop_key_id: Option<&str>,
     reissuance_kid: Option<&str>,
     key_preference: &key_algorithm::KeyPreference,
+    proof_types: &proof_type::ProofTypePreference,
 ) -> Result<(Vec<IssuedCredential>, Vec<IssuanceFailure>), HandlerError> {
     let mut issued: Vec<IssuedCredential> = Vec::new();
     let mut failures: Vec<IssuanceFailure> = Vec::new();
@@ -1532,6 +1545,7 @@ async fn issue_the_set(
                 dpop_key_id,
                 reissuance_kid: (position == 0).then_some(reissuance_kid).flatten(),
                 key_preference,
+                proof_types,
             },
         )
         .await;
@@ -1820,6 +1834,7 @@ async fn request_and_deliver(
         }),
         reissuance_kid: deliver.reissuance_kid,
         key_preference: Some(deliver.key_preference),
+        proof_types: Some(deliver.proof_types),
         now_unix: ctx.clock().now_unix(),
         request_encryption: ctx.ports.request_encryption,
     };

@@ -268,6 +268,44 @@ pub struct SigningKeyResult {
     pub jwk: serde_json::Value,
 }
 
+/// The key-attestation ask: the Key Attestation an `attestation` key proof is (OpenID4VCI 1.0
+/// Appendix F.3, Appendix D.1). The host draws `count` fresh keys in its WSCD and obtains their
+/// attestation from its wallet provider. The engine sends the attestation as the proof, and
+/// checks it first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyAttestationParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The credential configuration whose credentials bind to the attested keys.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer the attestation goes to.
+    pub credential_issuer: String,
+    /// The issuer's `c_nonce`: the attestation carries it as its `nonce` (Appendix F.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    /// How many keys the attestation attests: one credential binds to each (the batch size,
+    /// Appendix E.1).
+    pub count: usize,
+    /// The JWS algorithm of the attested keys.
+    pub algorithm: String,
+    /// The issuer's `key_attestations_required` for the `attestation` proof type, verbatim:
+    /// the `key_storage` and `user_authentication` levels it accepts (Appendix D.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_attestations_required: Option<serde_json::Value>,
+    /// The `to_issuer` Credential Auxiliary Data entries the attestation carries as its
+    /// `auxiliary_data` claim (Credential Auxiliary Data §6.3). Empty when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auxiliary_data: Vec<serde_json::Value>,
+}
+
+/// The key-attestation answer: the Key Attestation, a compact JWT of type
+/// `key-attestation+jwt` (OpenID4VCI 1.0 Appendix D.1).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyAttestationResult {
+    /// The Key Attestation.
+    pub key_attestation: String,
+}
+
 /// The response-encryption key ask (issue #59): the host generates a
 /// fresh P-256 pair for one credential request's encryption offer —
 /// the Go wallet-frontend's client-held key — and answers with the
@@ -912,6 +950,17 @@ pub trait Host: Send + Sync {
         Err(HostError::Cannot(
             "client attestation not supported by this host".to_owned(),
         ))
+    }
+
+    /// Asks the host for a Key Attestation of fresh keys, for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): the WSCD draws the keys, and the wallet provider attests
+    /// them. The default answers [`HostError::Unsupported`]: a flow whose `proof_types` names
+    /// `attestation` then fails on such a host.
+    async fn request_key_attestation(
+        &self,
+        _params: KeyAttestationParams,
+    ) -> Result<KeyAttestationResult, HostError> {
+        Err(HostError::Unsupported)
     }
 
     /// Asks the host's user to pick the SUBSET of the offered credential

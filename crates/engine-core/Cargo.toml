@@ -18,6 +18,8 @@ jose-rs = { version = "0.13.1", default-features = false }
 kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The Key Attestation's segments (RFC 7515 §2's base64url).
+base64 = { workspace = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 async-trait = "0.1"

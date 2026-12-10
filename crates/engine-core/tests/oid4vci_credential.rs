@@ -284,6 +284,7 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             key_preference: None,
             now_unix: 1_000,
             request_encryption: Default::default(),
+            proof_types: None,
         }),
         Some("nonce-1"),
     )
@@ -446,6 +447,7 @@ async fn an_encrypted_answer_to_the_offer_decrypts() {
             key_preference: None,
             now_unix: 1_000,
             request_encryption: Default::default(),
+            proof_types: None,
         }),
         Some("nonce-1"),
     )
@@ -485,6 +487,7 @@ async fn a_plain_answer_after_the_offer_refuses() {
                 key_preference: None,
                 now_unix: 1_000,
                 request_encryption: Default::default(),
+                proof_types: None,
             }),
             Some("nonce-1"),
         )
@@ -819,6 +822,7 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
             dpop_nonce: None,
         }),
         request_encryption: Default::default(),
+        proof_types: None,
     };
     request_credential(
         &http,
@@ -920,6 +924,7 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
             dpop_nonce: None,
         }),
         request_encryption: Default::default(),
+        proof_types: None,
     };
     let response = request_credential(
         &http,
@@ -1003,6 +1008,7 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
         now_unix: 1_000,
         dpop: None,
         request_encryption: Default::default(),
+        proof_types: None,
     };
     request_credential(
         &http,
@@ -1108,6 +1114,7 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
             dpop_nonce: None,
         }),
         request_encryption: Default::default(),
+        proof_types: None,
     };
     // A Bearer token: the Bearer scheme, and no DPoP header even
     // with the key available.
@@ -1335,6 +1342,7 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             key_preference: None,
             now_unix: 1_000,
             request_encryption: Default::default(),
+            proof_types: None,
         }),
         Some("nonce-1"),
     )
@@ -1404,6 +1412,7 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             key_preference: None,
             now_unix: 1_000,
             request_encryption: Default::default(),
+            proof_types: None,
         }),
         Some("nonce-1"),
     )

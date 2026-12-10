@@ -225,6 +225,11 @@ pub struct JsHost {
     /// (the Go engine's `awaiting_selection` and `select_credential`). Absent, a
     /// multi-configuration offer under that policy fails closed.
     pub credential_selection: Option<js_sys::Function>,
+    /// The optional `keyAttestation(params) -> Promise<{key_attestation}>`: the Key Attestation
+    /// of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0 Appendix F.3).
+    /// The page draws the keys and obtains the attestation from its wallet provider. Absent, a
+    /// flow whose `proof_types` names `attestation` fails at the proof.
+    pub key_attestation: Option<js_sys::Function>,
     /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
     /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
     /// presentation on `main`'s path.
@@ -374,6 +379,13 @@ impl Host for JsHost {
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
         Self::call(&self.attestation, &params).await
+    }
+
+    async fn request_key_attestation(
+        &self,
+        params: engine_ports::KeyAttestationParams,
+    ) -> Result<engine_ports::KeyAttestationResult, HostError> {
+        Self::optional(self.key_attestation.as_ref(), &params).await
     }
 
     async fn request_credential_selection(

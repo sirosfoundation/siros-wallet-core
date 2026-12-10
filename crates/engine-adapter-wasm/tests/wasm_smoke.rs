@@ -264,6 +264,7 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         progress: None,
         signing_key: None,
         credential_selection: None,
+        key_attestation: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
         presentation: PresentationCallbacks::default(),
@@ -756,4 +757,136 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
     )
     .await;
     assert_eq!(recorded("__kv_ttls"), ["lives=600", "stays=undefined"]);
+}
+
+/// A page whose issuer lists the `attestation` proof type, and whose `keyAttestation` callback
+/// attests `count` keys with the nonce `nonce` (JS text: `params.nonce` for the issuer's). The
+/// fetch records each credential request's `proofs` in `globalThis[record]`.
+fn attestation_config(record: &str, nonce: &str) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{ Pid: {{
+                format: "dc+sd-jwt", vct: "urn:eudi:pid:1",
+                proof_types_supported: {{ attestation: {{ proof_signing_alg_values_supported: ["ES256"] }} }}
+            }} }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-att", token_type: "Bearer", c_nonce: "n-att" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            record.push(JSON.stringify(body.proofs));
+            return json({{ credential: "attested-pid" }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    let attest = js_sys::Function::new_with_args(
+        "params",
+        &format!(
+            r#"
+        const segment = (value) => btoa(JSON.stringify(value))
+            .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        const key = {{ kty: "EC", crv: "P-256",
+            x: "PrFW9c4Y65Xu5lpKLRCpWs09L-0Ncls6CzjsbLphBeE",
+            y: "pwtQj6DVTT2vH87uqzLmRBhGlVVeK7Pk9iu5liBzttw" }};
+        const attestation = segment({{ alg: "ES256", typ: "key-attestation+jwt" }}) + "." +
+            segment({{ iat: 1700000000, nonce: {nonce},
+                attested_keys: Array.from({{ length: params.count }}, () => key) }}) + ".c2ln";
+        globalThis["{record}-attested"] = attestation;
+        globalThis["{record}-nonce"] = params.nonce;
+        return Promise.resolve({{ key_attestation: attestation }});
+        "#
+        ),
+    );
+    js_sys::Reflect::set(&host, &JsValue::from_str("keyAttestation"), &attest)
+        .expect("set the attestation callback");
+    config.into()
+}
+
+/// Starts the attestation issuer's pre-authorized flow, the wallet preferring `attestation`.
+async fn start_attestation_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-attestation", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Pid"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-attestation"
+                    }}}},
+                    "proof_types": ["attestation", "jwt"]
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The page attests the credential's key, and the engine sends that Key Attestation as the
+/// request's one proof (OpenID4VCI 1.0 Appendix F.3), carrying the issuer's `c_nonce`.
+#[wasm_bindgen_test]
+async fn the_page_attests_the_credentials_key() {
+    let engine = WasmEngine::new(attestation_config("__attested", "params.nonce"))
+        .expect("the engine builds");
+    start_attestation_flow(&engine)
+        .await
+        .expect("the attested credential issues");
+    assert_eq!(recorded_text("__attested-nonce"), "n-att");
+    let attestation = recorded_text("__attested-attested");
+    assert_eq!(
+        recorded("__attested"),
+        [serde_json::json!({ "attestation": [attestation] }).to_string()]
+    );
+}
+
+/// An attestation without the issuer's `c_nonce` is refused before the credential request.
+#[wasm_bindgen_test]
+async fn an_attestation_without_the_nonce_is_never_sent() {
+    let engine = WasmEngine::new(attestation_config("__unbound", r#""another""#))
+        .expect("the engine builds");
+    let err = start_attestation_flow(&engine)
+        .await
+        .expect_err("the stale attestation is refused");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    assert!(
+        detail
+            .to_string()
+            .contains("the key attestation does not carry the issuer's c_nonce"),
+        "the refusal was {detail}"
+    );
+    assert!(recorded("__unbound").is_empty());
 }

@@ -156,6 +156,15 @@ Aligned after the conformance milestones unless noted:
   `credential_notification` flow over the TTL'd, single-use context
   store; the legacy `wmp.credential.notification` method is WS-era and
   does not carry over.
+- Key proof types: Go's client picks `jwt` or `attestation` by its
+  `OPENID4VCI_PROOF_TYPE_PRECEDENCE` (oid4vci.go:2966-3091). The core
+  picks by the flow start's `proof_types`, `jwt` alone by default: the
+  first type the configuration lists. An `attestation` proof is the
+  host's Key Attestation of the batch's keys
+  (`Host::request_key_attestation`, OpenID4VCI 1.0 Appendix F.3). The
+  engine checks its `typ`, signing `alg`, `nonce`, key count and keys
+  before it sends it. engine-adapter-wasm's `keyAttestation` callback
+  answers the ask; the SDK and server adapters answer it `Unsupported`.
 - Decline/no-match OAuth descriptions: Go sends the **same** description
   (`"The wallet did not fulfil the request"`) for decline and no-match so
   the verifier cannot probe which; Rust sends the SAME description on
