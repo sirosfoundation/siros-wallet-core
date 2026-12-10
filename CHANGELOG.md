@@ -1064,6 +1064,11 @@ All notable changes to this workspace. The format follows
   member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
   §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
 - engine-adapter-wasm refuses a fetch answer whose flat header array holds an odd count of items.
+- The engine images build again: Dockerfile and Dockerfile.headless copy `xtask/`, a workspace
+  member since the build gates moved into it. Cargo refused the workspace without it.
+- `cargo clippy -p engine-adapter-wasm --target wasm32-unknown-unknown -- -D warnings` passes, and
+  CI's WASM job runs it. siros-openid4vp's `Reply` expects `clippy::large_enum_variant` on 64-bit
+  targets alone, and wmp-core's `write_map` closes its file by scope.
 - engine-adapter-wasm hands each value it gives the page through JSON text and `JSON.parse`, as
   `request` answers. A number in an ask reads as a JavaScript number. serde_wasm_bindgen wrote it
   as `{"$serde_json::private::Number": "0"}`, so the consent screens' `selected` indices arrived
