@@ -192,29 +192,18 @@ pub(crate) struct Relied {
 #[cfg(feature = "resolve")]
 mod verify {
     use siros_openid4vp::detail;
-    use siros_openid4vp::host::{Haip, Platform, Timestamp};
+    use siros_openid4vp::host::{Haip, Platform};
     use siros_openid4vp::ids::FormatId;
-    use siros_openid4vp::jose::{PublicJwk, VerificationKey};
-    use siros_openid4vp::json::Node;
     use siros_openid4vp::plugins::Fault;
     use siros_openid4vp::request::Request;
     use siros_openid4vp::wallet::Credential;
-    use siros_x509::X5c;
 
     use super::{AdhocFailure, AdhocJwt, AdhocRefusal, Read, Relied, TYP, jwts};
     use crate::caused;
-    use crate::document::{DOCUMENT, Issuer, PasoDocument};
+    use crate::document::{DOCUMENT, PasoDocument};
     use crate::modules::IssuerTrust;
     use crate::rulebook::PasoType;
-
-    /// The wallet's modules a JWT verifies through: HAIP's signature verification, the trust
-    /// store of credential issuers, and the clock.
-    #[derive(Clone, Copy)]
-    pub(crate) struct Modules<'m> {
-        pub(crate) haip: &'m dyn Haip,
-        pub(crate) trust: &'m dyn IssuerTrust,
-        pub(crate) now: Timestamp,
-    }
+    use crate::signed::{self, Bound, Modules, Step};
 
     impl<'m> Modules<'m> {
         /// The host's modules.
@@ -239,77 +228,43 @@ mod verify {
         pub(crate) kind: &'b PasoType<'b>,
     }
 
+    impl From<Step> for AdhocFailure {
+        fn from(step: Step) -> Self {
+            match step {
+                Step::Typ(typ) => Self::Typ { typ },
+                Step::Untrusted => Self::Untrusted,
+                Step::UnknownKey => Self::UnknownKey,
+                Step::Signature => Self::Signature,
+                Step::Issuer => Self::Issuer,
+                Step::Expired => Self::Expired,
+                Step::Binding => Self::Binding,
+                Step::ForeignChain => Self::ForeignChain,
+            }
+        }
+    }
+
     impl Read<'_> {
-        /// §5.3's steps, in order; step 3 finds the key step 2 verifies under, so a key that
-        /// fails step 3 is refused before the signature is checked.
+        /// §5.3's steps, in order: §7's steps 1 to 6 ([`signed::steps`]), then step 7.
         pub(crate) fn verify(
             &self,
             binding: &Binding<'_>,
             modules: Modules<'_>,
         ) -> Result<(), AdhocFailure> {
-            let header = self.jws.header();
-            if header.typ().map(|typ| typ.as_str()) != Some(TYP) {
-                return Err(AdhocFailure::Typ {
-                    typ: header.typ().map(|typ| typ.as_str().to_owned()),
-                });
-            }
-            let x5c = header.member("x5c").is_some();
-            let kid = header.kid();
-            let (key, chain) = match &binding.document.issuer {
-                Issuer::Chain { root, subject, .. } => {
-                    if kid.is_some() || !x5c {
-                        return Err(AdhocFailure::Untrusted);
-                    }
-                    let chain = X5c::of(header).map_err(|_| AdhocFailure::Untrusted)?;
-                    let anchor = modules
-                        .trust
-                        .anchor(&chain, modules.now)
-                        .ok_or(AdhocFailure::Untrusted)?;
-                    let key = chain.leaf().key().map_err(|_| AdhocFailure::Untrusted)?;
-                    let leaf = chain
-                        .leaf()
-                        .subject()
-                        .map_err(|_| AdhocFailure::Untrusted)?;
-                    let foreign = anchor.der() != root.bytes() || leaf != subject.bytes();
-                    (key, Some(foreign))
-                }
-                Issuer::KeySet { keys, .. } => {
-                    let jwk = kid
-                        .filter(|_| !x5c)
-                        .and_then(|kid| keys.get(kid.as_str()))
-                        .ok_or(AdhocFailure::UnknownKey)?;
-                    let jwk =
-                        PublicJwk::parse(jwk.clone()).map_err(|_| AdhocFailure::UnknownKey)?;
-                    (VerificationKey::of(jwk), None)
-                }
+            signed::steps(
+                &self.jws,
+                &self.payload,
+                TYP,
+                &Bound {
+                    issuer: &binding.document.issuer,
+                    credential_type: binding.document.credential_type,
+                    format: binding.format.as_str(),
+                },
+                modules,
+            )?;
+            let text = |name: &str| {
+                self.member(name)
+                    .and_then(siros_openid4vp::json::Node::as_str)
             };
-            let signed = self.jws.signed();
-            if !modules.haip.verifies().accepts(header.alg())
-                || modules.haip.verify(&key, &signed).is_err()
-            {
-                return Err(AdhocFailure::Signature);
-            }
-            let text = |name: &str| self.member(name).and_then(Node::as_str);
-            if text("iss") != Some(binding.document.issuer.iss()) {
-                return Err(AdhocFailure::Issuer);
-            }
-            let live = match self.member("exp") {
-                Some(Node::Number(exp)) if exp.is_integer() => {
-                    exp.as_u64().is_some_and(|exp| modules.now.0 < exp)
-                }
-                _ => false,
-            };
-            if !live {
-                return Err(AdhocFailure::Expired);
-            }
-            if text("sub") != Some(binding.document.credential_type)
-                || text("format") != Some(binding.format.as_str())
-            {
-                return Err(AdhocFailure::Binding);
-            }
-            if chain == Some(true) {
-                return Err(AdhocFailure::ForeignChain);
-            }
             if text("transaction_data_type") != Some(binding.kind.as_str()) {
                 return Err(AdhocFailure::TransactionType);
             }
@@ -409,6 +364,8 @@ mod verify {
 }
 
 #[cfg(feature = "resolve")]
-pub use verify::Verified;
+pub(crate) use crate::signed::Modules;
 #[cfg(feature = "resolve")]
-pub(crate) use verify::{Binding, Modules};
+pub(crate) use verify::Binding;
+#[cfg(feature = "resolve")]
+pub use verify::Verified;

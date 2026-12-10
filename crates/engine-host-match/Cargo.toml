@@ -14,6 +14,9 @@ siros-openid4vp = { workspace = true, features = ["resolve", "claims"] }
 siros-sdjwt = { workspace = true }
 siros-mdoc = { workspace = true }
 siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+# The `ts12` document of an SCA attestation, from its Type Metadata (TS12 §3, §4.1).
+siros-ts12 = { path = "../siros-ts12", default-features = false }
+siros-syntax = { workspace = true }
 # The issuer facts at registration (TR3) and the least-used instance of a batch (C5).
 siros-trust = { workspace = true }
 siros-wallet-state = { workspace = true }

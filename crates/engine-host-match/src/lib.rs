@@ -4,7 +4,9 @@
 //! in the private data container's wallet state (privatedata 3.1 §6).
 //!
 //! Each credential registers through its format's plug-in, as the core reads it:
-//! - `dc+sd-jwt`, and `vc+sd-jwt` as wallet states name it: siros-sdjwt's registration;
+//! - `dc+sd-jwt`, and `vc+sd-jwt` as wallet states name it: siros-sdjwt's registration, and the
+//!   `ts12` document siros-ts12 writes for an SCA attestation from its Type Metadata (TS12 §3,
+//!   §4.1);
 //! - `mso_mdoc` holding a nym_auth attestation: the `zkp_req` plug-in's registration, under the
 //!   format `zkp_req` alone (nym_auth rulebook, "Non-disclosure");
 //! - any other `mso_mdoc`: siros-mdoc's registration.
@@ -49,6 +51,7 @@ use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::ids::{AuthorityType, CredentialType};
 use siros_openid4vp::json::{JsonError, Node, Object};
 use siros_openid4vp::wallet::{DerCertificate, Holder};
+use siros_syntax::Keyed;
 use siros_trust::{ChainError, IssuerChain, IssuerFacts, StoreType, TrustStore};
 use siros_wallet_state::WalletState;
 use siros_zkp_catalogues::plugin as nym_auth;
@@ -86,6 +89,8 @@ pub struct Provisioned<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Resolved<'a> {
     /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), an object, its `extends` resolved.
+    /// An SCA attestation's metadata holds its `transaction_data_types` (TS12 §4.1), each
+    /// `claims_uri` and `ui_labels_uri` resolved into its member.
     pub type_metadata: Option<&'a str>,
     /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
     pub extends: &'a [String],
@@ -191,6 +196,16 @@ pub enum ProjectionError {
         /// The reason.
         cause: String,
     },
+    /// siros-ts12 writes no `ts12` document from the Type Metadata: its `transaction_data_types`
+    /// break TS12 §3.3 or §4.1.
+    #[error("credential {credential}: {cause}")]
+    Ts12 {
+        /// The credential.
+        credential: String,
+        /// siros-ts12's refusal.
+        #[source]
+        cause: siros_ts12::ComposeError,
+    },
     /// The view a plug-in wrote does not read.
     #[error("credential {credential}: its view: {cause}")]
     View {
@@ -233,11 +248,11 @@ pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projec
         .collect()
 }
 
-/// A registration's parts: its format, view and document, and what its stored form states.
+/// A registration's parts: its format, view and documents, and what its stored form states.
 struct Parts {
     format: &'static str,
     view: Vec<u8>,
-    document: (&'static str, Vec<u8>),
+    documents: Vec<(&'static str, Vec<u8>)>,
     holder: Holder,
     chain: Option<IssuerChain>,
     validity: (Option<f64>, Option<f64>),
@@ -302,15 +317,18 @@ fn registered(
         credential: id.to_owned(),
         cause: e.to_string(),
     })?;
-    let (key, document) = registration.document;
     Ok(Some(RegisteredCredential {
         id: id.to_owned(),
         format: registration.format.to_owned(),
         view,
-        documents: vec![RegisteredDocument {
-            key: key.to_owned(),
-            content: URL_SAFE_NO_PAD.encode(document),
-        }],
+        documents: registration
+            .documents
+            .into_iter()
+            .map(|(key, document)| RegisteredDocument {
+                key: key.to_owned(),
+                content: URL_SAFE_NO_PAD.encode(document),
+            })
+            .collect(),
         bound: holder == Holder::Bound,
         authorities,
         usable,
@@ -390,12 +408,16 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
     };
     let view = registered.view().as_bytes().to_vec();
     let validity = view_validity(id, &view)?;
+    let mut documents = vec![(
+        siros_sdjwt::DOCUMENT,
+        registered.document().as_bytes().to_vec(),
+    )];
+    if let Some(metadata) = &resolved.metadata {
+        documents.extend(ts12(id, &view, metadata)?.map(|ts12| (siros_ts12::DOCUMENT, ts12)));
+    }
     Ok(Parts {
         format: SD_JWT_VC,
-        document: (
-            siros_sdjwt::DOCUMENT,
-            registered.document().as_bytes().to_vec(),
-        ),
+        documents,
         view,
         holder: registered.holder(),
         chain,
@@ -478,11 +500,43 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     Ok(Parts {
         format,
         view,
-        document,
+        documents: vec![document],
         holder: Holder::Bound,
         chain,
         validity,
     })
+}
+
+/// The `ts12` document of an SD-JWT VC whose Type Metadata `metadata` makes it an SCA attestation
+/// (TS12 §3): siros-ts12's composition over the types its view names, its `vct` and each type it
+/// extends. The host serves TS12 for every SCA attestation (`Served::Every`), as `main`'s hosts
+/// did. `None` for another credential.
+fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Option<Vec<u8>>, ProjectionError> {
+    let unreadable = |cause: String| ProjectionError::View {
+        credential: id.to_owned(),
+        cause,
+    };
+    let text = std::str::from_utf8(view).map_err(|e| unreadable(e.to_string()))?;
+    let node = Node::parse(text).map_err(|e: JsonError| unreadable(e.to_string()))?;
+    let kind = node
+        .get("type")
+        .and_then(Node::as_str)
+        .ok_or_else(|| unreadable("no type".to_owned()))?;
+    let extends = match node.get("extends") {
+        None => Vec::new(),
+        Some(extends) => extends
+            .as_array()
+            .and_then(|types| types.iter().map(Node::as_str).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| unreadable("extends is no array of types".to_owned()))?,
+    };
+    let types: Vec<&str> = std::iter::once(kind).chain(extends).collect();
+    let own = Node::Object(metadata.clone());
+    siros_ts12::compose(&own, &types, siros_ts12::Served::Every, &Keyed::empty())
+        .map(|composed| composed.map(|document| document.content().as_bytes().to_vec()))
+        .map_err(|cause| ProjectionError::Ts12 {
+            credential: id.to_owned(),
+            cause,
+        })
 }
 
 /// The issuer chain of `certificates`, the signer's first; `None` without one.

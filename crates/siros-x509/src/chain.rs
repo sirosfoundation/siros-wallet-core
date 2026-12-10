@@ -127,6 +127,33 @@ impl X5c {
         })
     }
 
+    /// The chain of these DER certificates, the leaf first: a credential's own chain, as its
+    /// format holds it.
+    ///
+    /// # Errors
+    ///
+    /// No certificate, or one that is no DER certificate.
+    pub fn from_der<'d>(
+        certificates: impl IntoIterator<Item = &'d [u8]>,
+    ) -> Result<Self, X509Refusal> {
+        let mut certificates = certificates
+            .into_iter()
+            .enumerate()
+            .map(|(item, der)| {
+                ChainCertificate::from_der(der).map_err(|cause| X509Refusal::Certificate {
+                    item: X5cItem(item),
+                    cause,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter();
+        let leaf = certificates.next().ok_or(X509Refusal::X5cEmpty)?;
+        Ok(Self {
+            leaf,
+            rest: certificates.collect(),
+        })
+    }
+
     /// The leaf.
     #[must_use]
     pub const fn leaf(&self) -> &ChainCertificate {

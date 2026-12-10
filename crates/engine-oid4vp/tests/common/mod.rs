@@ -577,6 +577,17 @@ impl Transport for Sink {
 }
 
 impl Sink {
+    /// The flow's progress notes of `step`, each its payload.
+    pub fn progress(&self, step: &str) -> Vec<Value> {
+        self.0
+            .lock()
+            .expect("messages")
+            .iter()
+            .filter(|message| message["params"]["step"] == step)
+            .map(|message| message["params"].clone())
+            .collect()
+    }
+
     /// The flow's completion: the result of its `wmp.flow.complete`.
     pub fn completion(&self) -> Option<Value> {
         self.0
@@ -690,9 +701,21 @@ pub fn context_with(
     context_at(host, http, sink, pdp, policy, NOW)
 }
 
+/// The flow's context over the ports of any host, as [`context`] gives it.
+pub fn context_ports(host: Arc<dyn Host>, http: Arc<Http>, sink: Arc<Sink>) -> FlowContext {
+    context_at(
+        host,
+        http,
+        sink,
+        Arc::new(Permitting),
+        engine_ports::RegistrationPolicyMode::Notify,
+        NOW,
+    )
+}
+
 /// The flow's context of [`context_with`], its clock reading `now`.
 pub fn context_at(
-    host: Arc<WalletHost>,
+    host: Arc<dyn Host>,
     http: Arc<Http>,
     sink: Arc<Sink>,
     pdp: Arc<dyn Pdp>,
@@ -774,9 +797,8 @@ pub fn pid(birthdate: &str) -> Held {
 
 /// The host's wallet: the credentials as registered, the test app's English wording.
 pub fn wallet(held: &[Held]) -> WalletResult {
-    WalletResult {
-        credentials: held
-            .iter()
+    wallet_of(
+        held.iter()
             .map(|held| RegisteredCredential {
                 id: held.id.clone(),
                 format: held.format.clone(),
@@ -794,6 +816,13 @@ pub fn wallet(held: &[Held]) -> WalletResult {
                 usable: true,
             })
             .collect(),
+    )
+}
+
+/// The host's wallet of these registrations, with the test app's English wording.
+pub fn wallet_of(credentials: Vec<RegisteredCredential>) -> WalletResult {
+    WalletResult {
+        credentials,
         wording: Wording {
             locales: vec!["en".to_owned()],
             sources: Language::English

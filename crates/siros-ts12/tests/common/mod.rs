@@ -16,7 +16,7 @@ use siros_syntax::{AllOf, Keyed, checked};
 use siros_testkit::fixtures::{request_of, signed, signed_data, unsigned};
 use siros_testkit::render::Language;
 use siros_testkit::verifier;
-use siros_ts12::{AttestationType, ComposeError, SCHEME, compose};
+use siros_ts12::{AttestationType, ComposeError, DOCUMENT, SCHEME, Served, compose};
 
 /// CS-12 §7.2's `sca-iban` type metadata.
 pub const CS12_IBAN: &str = include_str!("../data/cs12-sca-iban.json");
@@ -24,6 +24,9 @@ pub const CS12_IBAN: &str = include_str!("../data/cs12-sca-iban.json");
 pub const CS12_USER: &str = include_str!("../data/cs12-sca-user.json");
 /// WE BUILD's test bed's `sca-iban` configuration (nxd-wallet-conformance-backend 179507e).
 pub const TESTBED_IBAN: &str = include_str!("../data/testbed-sca-iban.json");
+/// An account attestation's type metadata for TS12 §4.3.3's and §4.3.4's types, in TS12 §3.3's
+/// form.
+pub const SCA_ACCOUNT: &str = include_str!("../data/sca-account.json");
 
 /// CS-12 §7.1 item 2's three base types.
 pub const BASE_TYPES: [AttestationType; 3] = [
@@ -55,8 +58,13 @@ pub fn composed(own: &str) -> Result<Option<Vec<u8>>, ComposeError> {
         .filter_map(|member| metadata.get(member).and_then(Node::as_str))
         .collect();
     let configured = AllOf::new(BASE_TYPES.to_vec()).expect("three types");
-    compose(&metadata, &types, &configured, &Keyed::empty())
-        .map(|composed| composed.map(|composed| composed.content().as_bytes().to_vec()))
+    compose(
+        &metadata,
+        &types,
+        Served::Types(&configured),
+        &Keyed::empty(),
+    )
+    .map(|composed| composed.map(|composed| composed.content().as_bytes().to_vec()))
 }
 
 /// The document the wallet writes for a metadata text.
@@ -74,7 +82,7 @@ pub fn credential(document: Option<&[u8]>) -> Credential<'_> {
         br#"{"answers":["q"],"alg":"A"}"#,
         document
             .map(|content| Document {
-                key: DocumentKey::parse(SCHEME.document).expect("the key"),
+                key: DocumentKey::parse(DOCUMENT).expect("the key"),
                 content,
             })
             .into_iter()

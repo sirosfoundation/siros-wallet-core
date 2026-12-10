@@ -223,6 +223,12 @@ pub enum Unsupported {
         #[explain(skip)]
         at: ArrayAt,
     },
+    /// A scheme's `payment` parameter that names no counterparty, amount and required claims,
+    /// each a path of member names.
+    #[cfg(feature = "scheme")]
+    #[error("the payment parameter breaks its form")]
+    #[explain(id = "unsupported.payment")]
+    Payment,
 }
 
 impl Unsupported {
@@ -250,6 +256,8 @@ impl Unsupported {
             Self::Reserved { .. } => "View §3 template",
             Self::NotGeneric { .. } => "Generic §1",
             Self::NotMandate { .. } => "Mandate §1",
+            #[cfg(feature = "scheme")]
+            Self::Payment => "Proof Metadata §3; Payment §1",
         })
     }
 }
@@ -499,6 +507,27 @@ pub enum NotCompatible {
         #[from]
         failure: AdhocFailure,
     },
+    /// A claim a scheme's requirement asks while another claim is present, or absent, is absent
+    /// (`scheme::Requirement`).
+    #[cfg(feature = "scheme")]
+    #[error(
+        "claim {} is absent while {} is {}",
+        .claim.repr_text(),
+        .condition.repr_text(),
+        if *.present { "present" } else { "absent" }
+    )]
+    #[explain(id = "not_compatible.required")]
+    Required {
+        /// The claim's path.
+        claim: ReprItem,
+        /// The path of the claim the requirement depends on.
+        condition: ReprItem,
+        /// Whether the requirement holds while that claim is present.
+        present: bool,
+        /// The clause that states the requirement.
+        #[explain(skip)]
+        cited: &'static str,
+    },
 }
 
 impl NotCompatible {
@@ -536,6 +565,8 @@ impl NotCompatible {
             Self::NoEncryptionKey => "Risk Signals §7.3",
             Self::Lacks { .. } => "Risk Signals §7.6",
             Self::Adhoc { .. } => "Proof Metadata §5.3",
+            #[cfg(feature = "scheme")]
+            Self::Required { cited, .. } => cited,
         })
     }
 }

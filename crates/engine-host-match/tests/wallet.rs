@@ -2,12 +2,14 @@
 //! The store's credentials as the core reads them: the seven OpenID4VP 1.0 DCQL examples
 //! (`siros-openid4vp/tests/data/spec_vectors`) answered as §6.1 to §6.4 and §7 state, issuer
 //! admission by the trust store (§6.1.1), the least-used instance of a batch (C5), the legacy
-//! `vc+sd-jwt` typ presented, and another typ unusable beside a credential that registers.
+//! `vc+sd-jwt` typ presented, another typ unusable beside a credential that registers, and an SCA
+//! attestation's TS12 metadata that siros-ts12 cannot write.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_host_match::{
-    state_wallet, store_wallet, Projection, ProjectionError, Provisioned, StoreCredential,
+    register, state_wallet, store_wallet, Projection, ProjectionError, Provisioned, Registration,
+    Resolved, StoreCredential,
 };
 use engine_ports::RegisteredCredential;
 use serde_json::{json, Value};
@@ -28,6 +30,7 @@ use siros_testkit::sd_jwt_reading::{read, Read};
 use siros_testkit::x509::{ca_root, certificate, point, Leaf};
 use siros_testkit::{render, TestHaip, TestPlatform, TestRequestDecryption};
 use siros_trust::TrustStore;
+use siros_ts12::ComposeError;
 use siros_wallet_state::WalletState;
 
 /// A credential the wallet holds: its label, its format, its type and its claims.
@@ -842,4 +845,62 @@ fn the_legacy_typ_registers_and_presents() {
             }
         }
     }
+}
+
+/// TS12 §4.1: a `claims_uri` names a document the wallet fetches at registration. Type Metadata
+/// whose `_uri` member the app did not resolve leaves the SCA attestation unusable, naming the URL
+/// (`ProjectionError::Ts12`), and the app's other credentials register.
+#[test]
+fn an_sca_attestation_whose_ts12_document_does_not_compose_is_unusable() {
+    const SCA: &str = "https://bank.example/sca/account/1.0";
+    const URL: &str = "https://bank.example/sca/claims.json";
+    let metadata = format!(
+        r#"{{"vct": "{SCA}", "category": "urn:eu:europa:ec:eudi:sua:sca",
+            "transaction_data_types": {{"urn:eudi:sca:account_access:1": {{
+              "claims_uri": "{URL}",
+              "ui_labels": {{"affirmative_action_label": [{{"lang": "en", "value": "Allow"}}]}}}}}}}}"#
+    );
+    let held = Held {
+        label: "sca",
+        mdoc: false,
+        kind: SCA,
+        values: r#"{"iban": "NL91ABNA0417164300"}"#,
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let provisioned = Provisioned {
+        trust: &trust,
+        now: NOW,
+    };
+    let resolved = Resolved {
+        type_metadata: Some(&metadata),
+        ..Resolved::default()
+    };
+    let registration = register(&stored(&held, false), &resolved, provisioned);
+    let Some(Registration::Unusable(ProjectionError::Ts12 { credential, cause })) = &registration
+    else {
+        panic!("unusable: {registration:?}");
+    };
+    assert_eq!(credential, "sca");
+    assert!(
+        matches!(cause, ComposeError::Unfetched { url } if url.ascii() == URL),
+        "{cause:?}"
+    );
+    let resolved = metadata.replace(
+        &format!(r#""claims_uri": "{URL}""#),
+        r#""claims": [{"path": ["payload", "description"], "display": [{"lang": "en", "label": "Access"}]}]"#,
+    );
+    let resolved = Resolved {
+        type_metadata: Some(&resolved),
+        ..Resolved::default()
+    };
+    let Some(Registration::Registered(registered)) =
+        register(&stored(&held, false), &resolved, provisioned)
+    else {
+        panic!("the resolved metadata registers");
+    };
+    let keys: Vec<String> = documents(&registered)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
 }

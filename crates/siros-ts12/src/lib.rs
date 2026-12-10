@@ -1,12 +1,15 @@
-//! TS12's transaction data for the SIROS wallet: `urn:eudi:sca:payment:1` and
-//! `urn:eudi:sca:login_risk_transaction:1`, rendered by siros-paso's engine as the [`SCHEME`] of a
-//! [`siros_paso::scheme::SchemeProfile`]. The crate does the wallet's part alone; a matcher
-//! registers a `SchemeProfile` of the scheme's settings, without this crate.
+//! TS12's transaction data for the SIROS wallet: TS12 §4.3's four types, rendered by siros-paso's
+//! engine as the [`SCHEME`] of a [`siros_paso::scheme::SchemeProfile`]. The crate does the
+//! wallet's part alone; a matcher registers a `SchemeProfile` of the scheme's settings, without
+//! this crate.
 //!
+//! - TS12 §4.3: each type as a PaSO metadata document, `types/*.json` ([`mod@base`]).
 //! - TS12 §3.3 and §4.1: the registration document, each served type's display definitions
-//!   written as PaSO metadata at registration ([`document`], [`translate`]).
-//! - The scheme's settings: TS12 §3.3.3's label limits, TS12 §3.6's Key Binding JWT claims, and
-//!   the request rules of CS-12 §8.1 ([`SCHEME`]).
+//!   written as PaSO metadata over its base document at registration ([`document`],
+//!   [`translate`]).
+//! - The scheme's settings: TS12 §3.3.3's label limits, TS12 §3.6's Key Binding JWT claims, the
+//!   request rules of CS-12 §8.1, and TS12 §4.3's requirements that PaSO's metadata cannot state
+//!   ([`SCHEME`], [`REQUIREMENTS`]).
 #![cfg_attr(
     feature = "resolve",
     doc = "- Phase 2: the https images the matcher had not fetched, the authentication need and \
@@ -72,8 +75,8 @@
 
 #[cfg(feature = "resolve")]
 pub mod amr;
+pub mod base;
 pub mod document;
-pub mod field;
 #[cfg(feature = "resolve")]
 mod phase2;
 pub mod translate;
@@ -81,15 +84,14 @@ pub mod translate;
 use siros_openid4vp::plugins::Member;
 use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
-use siros_paso::rulebook::PaymentClaims;
-use siros_paso::scheme::{Rule, Scheme, SchemePayment};
+use siros_paso::scheme::{Condition, Requirement, Rule, Scheme, Source, Types};
 
 #[cfg(feature = "resolve")]
 pub use amr::{AmrCategory, AmrMethod, amr};
+pub use base::{BaseError, FieldPath};
 pub use document::{
-    ComposeError, ComposedDocument, FetchedDocument, Ts12Type, TwinnedMember, compose,
+    ComposeError, ComposedDocument, FetchedDocument, Served, TwinnedMember, compose,
 };
-pub use field::FieldPath;
 #[cfg(feature = "resolve")]
 pub use phase2::Ts12Profile;
 pub use translate::MetadataError;
@@ -115,16 +117,73 @@ pub static KEY_BINDING: [Member; 5] = [
     Member::claim("transaction_data_hashes_alg"),
 ];
 
+/// The key of the registration document [`compose`] writes.
+pub const DOCUMENT: &str = "ts12";
+
+const ACCOUNT_ACCESS: &str = "urn:eudi:sca:account_access:1";
+const EMANDATE: &str = "urn:eudi:sca:emandate:1";
+
+/// TS12 §4.3's requirements that PaSO's unconditional `mandatory` cannot state (Proof Metadata
+/// §3.1), each a rule of the TS12 plug-in:
+/// - an `account_access` entry's `aisp` holds its `legal_name`, `brand_name` and `domain_name`
+///   (TS12 §4.3.3);
+/// - an `emandate` entry without `payment_payload` holds `purpose` (TS12 §4.3.4);
+/// - an `emandate` entry's `payment_payload` holds the claims PaSO's Payment rulebook requires:
+///   `amount`, `payee.name` and `payee.id` (TS12 §4.3.4 names TS12 §4.3.1's type; Payment §1).
+pub const REQUIREMENTS: [Requirement; 7] = [
+    Requirement {
+        kind: ACCOUNT_ACCESS,
+        claim: &["aisp", "legal_name"],
+        when: Condition::Present(&["aisp"]),
+        cited: "TS12 §4.3.3",
+    },
+    Requirement {
+        kind: ACCOUNT_ACCESS,
+        claim: &["aisp", "brand_name"],
+        when: Condition::Present(&["aisp"]),
+        cited: "TS12 §4.3.3",
+    },
+    Requirement {
+        kind: ACCOUNT_ACCESS,
+        claim: &["aisp", "domain_name"],
+        when: Condition::Present(&["aisp"]),
+        cited: "TS12 §4.3.3",
+    },
+    Requirement {
+        kind: EMANDATE,
+        claim: &["purpose"],
+        when: Condition::Absent(&["payment_payload"]),
+        cited: "TS12 §4.3.4",
+    },
+    Requirement {
+        kind: EMANDATE,
+        claim: &["payment_payload", "amount"],
+        when: Condition::Present(&["payment_payload"]),
+        cited: "TS12 §4.3.4; Payment §1",
+    },
+    Requirement {
+        kind: EMANDATE,
+        claim: &["payment_payload", "payee", "name"],
+        when: Condition::Present(&["payment_payload"]),
+        cited: "TS12 §4.3.4; Payment §1",
+    },
+    Requirement {
+        kind: EMANDATE,
+        claim: &["payment_payload", "payee", "id"],
+        when: Condition::Present(&["payment_payload"]),
+        cited: "TS12 §4.3.4; Payment §1",
+    },
+];
+
 /// TS12's settings of siros-paso's engine: types under `urn:eudi:sca:`, the registration document
-/// `ts12` that [`compose`] writes, TS12 §3.3.3's label limits, TS12 §3.6's Key Binding JWT claims
-/// and none for a name space (TS12 §1.2), and CS-12 §8.1's request rules: an entry holds
+/// [`DOCUMENT`] that [`compose`] writes, TS12 §3.3.3's label limits, TS12 §3.6's Key Binding JWT
+/// claims and none for a name space (TS12 §1.2), CS-12 §8.1's request rules: an entry holds
 /// `transaction_data_hashes_alg` (TS12 §4.2), a request one entry, an entry one credential id,
-/// its query one presentation; one SCA attestation per request (CS-12 §7.3 item 7). A payment
-/// (TS12 §4.3.1) presents as PaSO's Payment rulebook presents one: `payee.name` and `amount` in
-/// its header, `amount`, `payee.name` and `payee.id` required.
+/// its query one presentation; one SCA attestation per request (CS-12 §7.3 item 7); and the
+/// [`REQUIREMENTS`]. A type's base document states whether it presents as a payment.
 pub const SCHEME: Scheme = Scheme {
-    prefix: "urn:eudi:sca:",
-    document: "ts12",
+    types: Types::Prefix("urn:eudi:sca:"),
+    source: Source::Registration(DOCUMENT),
     limits: LIMITS,
     claims: Some(&KEY_BINDING),
     elements: None,
@@ -135,14 +194,7 @@ pub const SCHEME: Scheme = Scheme {
         Rule::OnePresentation,
         Rule::Reserves,
     ],
-    payments: &[SchemePayment {
-        kind: "urn:eudi:sca:payment:1",
-        claims: PaymentClaims {
-            counterparty: &["payee", "name"],
-            amount: &["amount"],
-            required: &[&["amount"], &["payee", "name"], &["payee", "id"]],
-        },
-    }],
+    requirements: &REQUIREMENTS,
 };
 
 /// An attestation type a credential's `types` may name (a `vct` value): non-empty, fixed by the

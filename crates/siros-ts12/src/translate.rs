@@ -1,14 +1,14 @@
 //! The translation of a type's TS12 display definitions into PaSO metadata (section 4.10.2's
-//! display table): claim paths without `payload`, `visualisation` level 4 internal except the
-//! fields a type always shows, value types from TS12's field tables, a JSON number shown through a
-//! value template of siros-paso's `scheme`, `lang` read as PaSO's `locale` under TS12's own
-//! meaning of its tags.
+//! display table) over the type's base document ([`crate::base`]): claim paths without
+//! `payload`, `visualisation` level 4 internal except the fields a type always shows, value
+//! types and value templates from the base document, `lang` read as PaSO's `locale` under TS12's
+//! own meaning of its tags.
 //!
 //! A displayed claim without labels refuses the metadata (TS12 §3.3.1: an unset level is 3, level 3
 //! displays, labels unavailable cease). A payload field the claims metadata omits is written
-//! internal when WE BUILD's own metadata leaves it without claim metadata (`transaction_id`,
-//! `date_time`, `payee.id`, `currency`: CS-12 §7.2, its test bed), and is left out otherwise, so
-//! that PaSO's coverage rule refuses a payload holding it (Core §7.4.2 step 2).
+//! internal when the base document declares it (`transaction_id`, `date_time`, `payee.id`,
+//! `currency`: CS-12 §7.2, its test bed), and is left out otherwise, so that PaSO's coverage rule
+//! refuses a payload holding it (Core §7.4.2 step 2).
 
 use std::borrow::Cow;
 
@@ -17,14 +17,7 @@ use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::known_object;
 use siros_paso::metadata::UiKey;
 
-use crate::document::Ts12Type;
-use crate::field::{
-    ACTION, AMOUNT, AMOUNT_EARMARKED, AMOUNT_ESTIMATED, AMOUNT_VARIABLE, APR, CURRENCY, DATE_TIME,
-    END_DATE, EXECUTION_DATE, FREQUENCY, FieldPath, INITIAL_AMOUNT, INITIAL_AMOUNT_NUMBER,
-    MAX_AMOUNT, MIN_AMOUNT, MIT_OPTIONS, NUMBER, PAYEE, PAYEE_ID, PAYEE_LOGO, PAYEE_NAME,
-    PAYEE_WEBSITE, PISP, PISP_BRAND_NAME, PISP_DOMAIN_NAME, PISP_LEGAL_NAME, RECURRENCE, SCT_INST,
-    SERVICE, START_DATE, TOTAL_AMOUNT, TRANSACTION_ID,
-};
+use crate::base::{BaseError, BaseType, Field, FieldPath, Piece, Role, Shown};
 
 /// A rule of TS12 §3.3 that a type's display definitions break.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
@@ -83,232 +76,6 @@ pub enum MetadataError {
     },
 }
 
-/// What the display rules ask of a leaf field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
-    /// Displayed at every level, and its labels required.
-    Always,
-    /// Displayed under its claim metadata's level; internal when the claims metadata omits it.
-    Declared,
-    /// Displayed under its claim metadata's level; left out when the claims metadata omits it.
-    WhenHeld,
-}
-
-/// How a leaf field's value shows; a field without one is plain text. A JSON number shows
-/// through a value template of siros-paso's `scheme`: an amount with the payment's `currency` as
-/// `iso_currency_amount`, another number as text.
-#[derive(Debug, Clone, Copy)]
-enum ValueType {
-    Amount,
-    Boolean,
-    Currency,
-    Date,
-    DateTime,
-    Frequency,
-    Image,
-    Number,
-    Url,
-}
-
-impl ValueType {
-    /// The `value_type` PaSO's metadata states.
-    const fn wire(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Amount => "template:iso_currency_amount",
-            Self::Boolean => "boolean",
-            Self::Currency => "iso_currency",
-            Self::Date => "iso_date",
-            Self::DateTime => "iso_date_time",
-            Self::Frequency => "frequency",
-            Self::Image => "image",
-            Self::Number => return None,
-            Self::Url => "url",
-        })
-    }
-
-    /// The value template of the claim at `own` in PaSO's `claims`, `currency` the position of
-    /// the type's `currency` claim; `None` for a value the payload writes as PaSO reads it.
-    fn template(self, own: usize, currency: usize) -> Option<String> {
-        match self {
-            Self::Amount => Some(format!("{{{own}}} {{{currency}}}")),
-            Self::Number => Some(format!("{{{own}}}")),
-            Self::Boolean
-            | Self::Currency
-            | Self::Date
-            | Self::DateTime
-            | Self::Frequency
-            | Self::Image
-            | Self::Url => None,
-        }
-    }
-}
-
-/// An object of a field table, shown by its label alone, or a leaf under the display rules.
-#[derive(Debug, Clone, Copy)]
-enum Role {
-    Object,
-    Leaf {
-        value_type: Option<ValueType>,
-        shown: Shown,
-    },
-}
-
-/// A field of a type's table.
-#[derive(Debug)]
-struct Field {
-    path: FieldPath,
-    role: Role,
-}
-
-impl Field {
-    const fn leaf(path: FieldPath, value_type: Option<ValueType>) -> Self {
-        Self::shown_as(path, value_type, Shown::WhenHeld)
-    }
-
-    const fn declared(path: FieldPath, value_type: Option<ValueType>) -> Self {
-        Self::shown_as(path, value_type, Shown::Declared)
-    }
-
-    const fn always(path: FieldPath, value_type: Option<ValueType>) -> Self {
-        Self::shown_as(path, value_type, Shown::Always)
-    }
-
-    const fn shown_as(path: FieldPath, value_type: Option<ValueType>, shown: Shown) -> Self {
-        Self {
-            path,
-            role: Role::Leaf { value_type, shown },
-        }
-    }
-
-    const fn object(path: FieldPath) -> Self {
-        Self {
-            path,
-            role: Role::Object,
-        }
-    }
-
-    const fn is_leaf(&self) -> bool {
-        matches!(self.role, Role::Leaf { .. })
-    }
-
-    fn shown(&self, wanted: Shown) -> bool {
-        matches!(self.role, Role::Leaf { shown, .. } if shown == wanted)
-    }
-
-    /// The value type and value template PaSO's metadata states for the field, the claim at
-    /// `own` in PaSO's `claims`, `currency` the position of the type's `currency` claim.
-    fn value(&self, own: usize, currency: usize) -> (Option<&'static str>, Option<String>) {
-        match self.role {
-            Role::Object => (Some("label_only"), None),
-            Role::Leaf {
-                value_type: Some(value_type),
-                ..
-            } => (value_type.wire(), value_type.template(own, currency)),
-            Role::Leaf {
-                value_type: None, ..
-            } => (None, None),
-        }
-    }
-
-    /// Whether the field is its type's currency, which the value templates of its amounts name.
-    const fn is_currency(&self) -> bool {
-        matches!(
-            self.role,
-            Role::Leaf {
-                value_type: Some(ValueType::Currency),
-                ..
-            }
-        )
-    }
-
-    /// Whether a claim's path below `payload` is the field's.
-    fn is_at(&self, path: &[&str]) -> bool {
-        self.path.steps().eq(path.iter().copied())
-    }
-}
-
-const AMOUNT_VALUE: Option<ValueType> = Some(ValueType::Amount);
-const NUMBER_VALUE: Option<ValueType> = Some(ValueType::Number);
-const BOOLEAN: Option<ValueType> = Some(ValueType::Boolean);
-const CALENDAR: Option<ValueType> = Some(ValueType::Date);
-const TIMESTAMP: Option<ValueType> = Some(ValueType::DateTime);
-
-const PAYMENT_FIELDS: [Field; 30] = [
-    Field::declared(TRANSACTION_ID, None),
-    Field::declared(DATE_TIME, TIMESTAMP),
-    Field::object(PAYEE),
-    Field::always(PAYEE_NAME, None),
-    Field::declared(PAYEE_ID, None),
-    Field::leaf(PAYEE_LOGO, Some(ValueType::Image)),
-    Field::leaf(PAYEE_WEBSITE, Some(ValueType::Url)),
-    Field::object(PISP),
-    Field::leaf(PISP_LEGAL_NAME, None),
-    Field::leaf(PISP_BRAND_NAME, None),
-    Field::leaf(PISP_DOMAIN_NAME, None),
-    Field::leaf(EXECUTION_DATE, CALENDAR),
-    Field::declared(CURRENCY, Some(ValueType::Currency)),
-    Field::always(AMOUNT, AMOUNT_VALUE),
-    Field::leaf(AMOUNT_ESTIMATED, BOOLEAN),
-    Field::leaf(AMOUNT_EARMARKED, BOOLEAN),
-    Field::leaf(SCT_INST, BOOLEAN),
-    Field::object(RECURRENCE),
-    Field::leaf(START_DATE, CALENDAR),
-    Field::leaf(END_DATE, CALENDAR),
-    Field::leaf(NUMBER, NUMBER_VALUE),
-    Field::leaf(FREQUENCY, Some(ValueType::Frequency)),
-    Field::object(MIT_OPTIONS),
-    Field::leaf(AMOUNT_VARIABLE, BOOLEAN),
-    Field::leaf(MIN_AMOUNT, AMOUNT_VALUE),
-    Field::leaf(MAX_AMOUNT, AMOUNT_VALUE),
-    Field::leaf(TOTAL_AMOUNT, AMOUNT_VALUE),
-    Field::leaf(INITIAL_AMOUNT, AMOUNT_VALUE),
-    Field::leaf(INITIAL_AMOUNT_NUMBER, NUMBER_VALUE),
-    Field::leaf(APR, NUMBER_VALUE),
-];
-
-const LOGIN_FIELDS: [Field; 4] = [
-    Field::declared(TRANSACTION_ID, None),
-    Field::declared(DATE_TIME, TIMESTAMP),
-    Field::leaf(SERVICE, None),
-    Field::always(ACTION, None),
-];
-
-/// Whether `table` declares a currency ([`Shown::Declared`]) when it holds an amount:
-/// [`paso_metadata`] then writes the currency claim that each amount's value template names.
-const fn amounts_name_currency(mut table: &[Field]) -> bool {
-    let (mut amount, mut currency) = (false, false);
-    while let [field, rest @ ..] = table {
-        amount |= matches!(
-            field.role,
-            Role::Leaf {
-                value_type: Some(ValueType::Amount),
-                ..
-            }
-        );
-        currency |= matches!(
-            field.role,
-            Role::Leaf {
-                value_type: Some(ValueType::Currency),
-                shown: Shown::Declared,
-            }
-        );
-        table = rest;
-    }
-    !amount || currency
-}
-
-const _: () = assert!(
-    amounts_name_currency(&PAYMENT_FIELDS) && amounts_name_currency(&LOGIN_FIELDS),
-    "a table with an amount declares its currency"
-);
-
-const fn fields(kind: Ts12Type) -> &'static [Field] {
-    match kind {
-        Ts12Type::Payment => &PAYMENT_FIELDS,
-        Ts12Type::LoginRisk => &LOGIN_FIELDS,
-    }
-}
-
 /// What a claim's `visualisation` asks (TS12 §3.3.1): levels 1 to 3, or none, display; 4 hides.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Level {
@@ -317,15 +84,18 @@ enum Level {
 }
 
 impl Level {
-    fn of(claim: &Node<'_>, field: FieldPath) -> Result<Self, MetadataError> {
+    fn of(claim: &Node<'_>, field: &FieldPath) -> Result<Self, MetadataError> {
+        let refused = || MetadataError::Level {
+            field: field.clone(),
+        };
         match claim.get("visualisation") {
             None => Ok(Self::Displayed),
             Some(Node::Number(level)) => match level.as_u64() {
                 Some(1..=3) => Ok(Self::Displayed),
                 Some(4) => Ok(Self::Hidden),
-                _ => Err(MetadataError::Level { field }),
+                _ => Err(refused()),
             },
-            Some(_) => Err(MetadataError::Level { field }),
+            Some(_) => Err(refused()),
         }
     }
 }
@@ -340,8 +110,8 @@ struct Label<'d> {
 /// A claim of the claims metadata: a field of the type's table, and the labels TS12 §3.3.1 displays
 /// it under; `None` for a field that stays internal.
 #[derive(Debug, Clone)]
-struct Claim<'d> {
-    field: &'static Field,
+struct Claim<'d, 'b> {
+    field: &'b Field,
     labels: Option<Vec<Label<'d>>>,
 }
 
@@ -356,17 +126,17 @@ struct Catalogue<'d> {
 
 /// A served type's display definitions under TS12 §3.3.
 #[derive(Debug, Clone)]
-pub(crate) struct TypeMetadata<'d> {
-    table: &'static [Field],
-    claims: Vec<Claim<'d>>,
+pub(crate) struct TypeMetadata<'d, 'b> {
+    base: &'b BaseType,
+    claims: Vec<Claim<'d, 'b>>,
     catalogue: Catalogue<'d>,
 }
 
-impl<'d> TypeMetadata<'d> {
-    /// The display definitions a type's entry writes: its claims metadata and its UI labels
-    /// catalogue.
+impl<'d, 'b> TypeMetadata<'d, 'b> {
+    /// The display definitions a type's entry writes over its base document: its claims
+    /// metadata and its UI labels catalogue.
     pub(crate) fn parse(
-        kind: Ts12Type,
+        base: &'b BaseType,
         claims: Option<&'d Node<'d>>,
         ui_labels: Option<&'d Node<'d>>,
     ) -> Result<Self, MetadataError> {
@@ -381,16 +151,15 @@ impl<'d> TypeMetadata<'d> {
             .map(|claims| claims.as_array().ok_or(MetadataError::ClaimsForm))
             .transpose()?
             .unwrap_or(&[]);
-        let table = fields(kind);
         let claims = written
             .iter()
-            .map(|claim| Claim::parse(claim, table))
+            .map(|claim| Claim::parse(claim, &base.fields))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(unlabelled) = table.iter().find(|field| {
-            field.shown(Shown::Always) && !claims.iter().any(|claim| claim.displays(field.path))
+        if let Some(unlabelled) = base.fields.iter().find(|field| {
+            field.shown(Shown::Always) && !claims.iter().any(|claim| claim.displays(&field.path))
         }) {
             return Err(MetadataError::Labels {
-                field: unlabelled.path,
+                field: unlabelled.path.clone(),
             });
         }
         let ui_label = |element: UiKey, labels: &'d Node<'d>| {
@@ -403,7 +172,7 @@ impl<'d> TypeMetadata<'d> {
                 .transpose()
         };
         Ok(Self {
-            table,
+            base,
             claims,
             catalogue: Catalogue {
                 title: optional(UiKey::TransactionTitle)?,
@@ -415,57 +184,91 @@ impl<'d> TypeMetadata<'d> {
     }
 }
 
-impl<'d> Claim<'d> {
-    fn parse(claim: &'d Node<'d>, table: &'static [Field]) -> Result<Self, MetadataError> {
+impl<'d, 'b> Claim<'d, 'b> {
+    fn parse(claim: &'d Node<'d>, fields: &'b [Field]) -> Result<Self, MetadataError> {
         let written = claim.get("path").ok_or(MetadataError::NoClaimPath)?;
         let field = field_path(written)
-            .and_then(|path| table.iter().find(|field| field.is_at(&path)))
+            .and_then(|path| fields.iter().find(|field| field.is_at(&path)))
             .ok_or_else(|| MetadataError::ClaimPath {
                 path: written.json_compact().to_string(),
             })?;
-        let level = Level::of(claim, field.path)?;
+        let level = Level::of(claim, &field.path)?;
         let display = claim
             .get("display")
             .filter(|display| display.as_array().is_none_or(|labels| !labels.is_empty()));
         if display.is_none() && field.is_leaf() && level != Level::Hidden {
-            return Err(MetadataError::Labels { field: field.path });
+            return Err(MetadataError::Labels {
+                field: field.path.clone(),
+            });
         }
         let labels = display
             .filter(|_| level != Level::Hidden || field.shown(Shown::Always))
             .map(|display| {
                 read_labels(display, "label", || MetadataError::ClaimLabels {
-                    field: field.path,
+                    field: field.path.clone(),
                 })
             })
             .transpose()?;
         Ok(Self { field, labels })
     }
 
-    fn displays(&self, field: FieldPath) -> bool {
-        self.field.path == field && self.labels.is_some()
+    fn displays(&self, field: &FieldPath) -> bool {
+        self.field.path == *field && self.labels.is_some()
     }
 
-    /// The claim in PaSO's form, at `own` in PaSO's `claims`, `currency` the position of the
-    /// type's `currency` claim.
-    fn paso(&self, own: usize, currency: usize) -> Node<'static> {
+    /// The claim in PaSO's form, its value template's placeholders each the position of the
+    /// claim that `position` finds for a field.
+    fn paso(&self, position: &dyn Fn(&FieldPath) -> Option<usize>) -> Option<Node<'static>> {
         let Some(labels) = self.labels.as_deref() else {
-            return internal(self.field.path);
+            return Some(internal(self.field));
         };
-        let (value_type, template) = self.field.value(own, currency);
-        Node::Object(known_object! {
-            "path" => Some(path_node(self.field.path)),
+        let (value_type, template) = match &self.field.role {
+            Role::Object => (Some("label_only"), None),
+            Role::Leaf {
+                value_type,
+                template,
+                ..
+            } => (
+                value_type.as_deref(),
+                match template {
+                    None => None,
+                    Some(pieces) => Some(written(pieces, position)?),
+                },
+            ),
+        };
+        Some(Node::Object(known_object! {
+            "path" => Some(path_node(self.field)),
             "display" => Some(label_nodes(labels, claim_entry)),
-            "value_type" => value_type.map(|value_type| Node::String(Cow::Borrowed(value_type))),
+            "value_type" => value_type.map(|value_type| Node::String(Cow::Owned(value_type.to_owned()))),
             "value_template" => template.map(|template| Node::String(Cow::Owned(template))),
-        })
+        }))
     }
 }
 
-/// The type's metadata in PaSO's form, in the claims metadata's order, each field of
-/// [`Shown::Declared`] it omits appended internal.
-pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
+/// A value template with each placeholder the position `position` finds for its field; `None`
+/// for a field it finds none for.
+fn written(pieces: &[Piece], position: &dyn Fn(&FieldPath) -> Option<usize>) -> Option<String> {
+    let mut out = String::new();
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => out.push_str(text),
+            Piece::Field(field) => out.push_str(&format!("{{{}}}", position(field)?)),
+        }
+    }
+    Some(out)
+}
+
+/// The type's metadata in PaSO's form, in the claims metadata's order, each declared field it
+/// omits appended internal, and the base document's `payment` parameter.
+///
+/// # Errors
+///
+/// [`BaseError::Template`]: a value template names a field the metadata does not write, which
+/// the base document's reading rules out.
+pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_, '_>) -> Result<Object<'static>, BaseError> {
     let omitted: Vec<&Field> = metadata
-        .table
+        .base
+        .fields
         .iter()
         .filter(|field| {
             field.shown(Shown::Declared)
@@ -475,20 +278,21 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
                     .any(|claim| claim.field.path == field.path)
         })
         .collect();
-    // A table with an amount declares its currency (`amounts_name_currency`), which the claims
-    // hold or `omitted` appends: the claims before it count its position.
-    let currency = metadata
+    let order: Vec<&FieldPath> = metadata
         .claims
         .iter()
-        .map(|claim| claim.field)
-        .chain(omitted.iter().copied())
-        .take_while(|field| !field.is_currency())
-        .count();
-    let mut claims = Vec::with_capacity(metadata.claims.len() + omitted.len());
-    for (own, claim) in metadata.claims.iter().enumerate() {
-        claims.push(claim.paso(own, currency));
+        .map(|claim| &claim.field.path)
+        .chain(omitted.iter().map(|field| &field.path))
+        .collect();
+    let position = |field: &FieldPath| order.iter().position(|written| *written == field);
+    let mut claims = Vec::with_capacity(order.len());
+    for claim in &metadata.claims {
+        claims.push(claim.paso(&position).ok_or_else(|| BaseError::Template {
+            kind: metadata.base.kind.clone(),
+            field: claim.field.path.clone(),
+        })?);
     }
-    claims.extend(omitted.into_iter().map(|field| internal(field.path)));
+    claims.extend(omitted.into_iter().map(internal));
     let catalogue = &metadata.catalogue;
     let ui_label = |labels: &[Label<'_>]| label_nodes(labels, ui_entry);
     let ui = known_object! {
@@ -497,10 +301,11 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
         "denial_action_label" => catalogue.denial.as_deref().map(ui_label),
         "security_hint" => catalogue.hint.as_deref().map(ui_label),
     };
-    known_object! {
+    Ok(known_object! {
         "claims" => Some(Node::Array(claims)),
         "ui_labels" => Some(Node::Object(ui)),
-    }
+        "payment" => metadata.base.payment.clone(),
+    })
 }
 
 /// A claim's path below `payload`; `None` for a path elsewhere or of another form.
@@ -511,16 +316,18 @@ fn field_path<'c>(path: &'c Node<'_>) -> Option<Vec<&'c str>> {
         .flatten()
 }
 
-fn path_node(path: FieldPath) -> Node<'static> {
+fn path_node(field: &Field) -> Node<'static> {
     Node::Array(
-        path.steps()
-            .map(|step| Node::String(Cow::Borrowed(step)))
+        field
+            .steps
+            .iter()
+            .map(|step| Node::String(Cow::Owned(step.clone())))
             .collect(),
     )
 }
 
-fn internal(path: FieldPath) -> Node<'static> {
-    Node::Object(known_object! { "path" => Some(path_node(path)) })
+fn internal(field: &Field) -> Node<'static> {
+    Node::Object(known_object! { "path" => Some(path_node(field)) })
 }
 
 /// A claim's label in PaSO's form.

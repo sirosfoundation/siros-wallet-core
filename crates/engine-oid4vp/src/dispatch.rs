@@ -124,7 +124,7 @@ impl FlowHandler for Oid4vpFlow {
             })
             .await;
         let wallet = match answer {
-            Ok(answer) => WalletData::of(answer).map_err(|error| {
+            Ok(answer) => WalletData::of(answer, crate::flow::now(ctx)?).map_err(|error| {
                 HandlerError::Rpc(wmp_core::error::RpcError::new(
                     wmp_core::error::ERR_FLOW_ERROR,
                     Some(json!({ "reason": error.to_string() })),

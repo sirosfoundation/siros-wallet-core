@@ -22,36 +22,112 @@ const MANDATE: &str = "urn:paso:sca:global:mandate";
 /// The prefix of every PaSO type identifier.
 pub const PASO: &str = "urn:paso:sca:";
 
-/// A claim path of member names.
-pub type ClaimKeys = &'static [&'static str];
+/// A claim path of member names: fixed by the build, or read from a scheme's metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClaimKeys<'p> {
+    /// Fixed by the build.
+    Fixed(&'static [&'static str]),
+    /// Read from a scheme's metadata.
+    Read(Vec<&'p str>),
+}
+
+impl<'p> ClaimKeys<'p> {
+    /// The member names.
+    #[must_use]
+    pub fn keys(&self) -> &[&'p str] {
+        match self {
+            Self::Fixed(keys) => keys,
+            Self::Read(keys) => keys,
+        }
+    }
+}
+
+/// The claims a payment's payload holds: fixed by the build, or read from a scheme's metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RequiredClaims<'p> {
+    /// Fixed by the build.
+    Fixed(&'static [&'static [&'static str]]),
+    /// Read from a scheme's metadata.
+    Read(Vec<Vec<&'p str>>),
+}
+
+impl<'p> RequiredClaims<'p> {
+    /// Each claim's member names.
+    pub fn paths(&self) -> impl Iterator<Item = &[&'p str]> {
+        let (fixed, read): (&[&[&str]], &[Vec<&str>]) = match self {
+            Self::Fixed(paths) => (paths, &[]),
+            Self::Read(paths) => (&[], paths),
+        };
+        fixed.iter().copied().chain(read.iter().map(Vec::as_slice))
+    }
+}
 
 /// The claims of a type that presents as a payment: those its header shows as the counterparty
 /// and the amount, and those its payload holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PaymentClaims {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PaymentClaims<'p> {
     /// The claim the header shows as the counterparty.
-    pub counterparty: ClaimKeys,
+    pub counterparty: ClaimKeys<'p>,
     /// The claim the header shows as the amount.
-    pub amount: ClaimKeys,
+    pub amount: ClaimKeys<'p>,
     /// The claims a payload holds.
-    pub required: &'static [ClaimKeys],
+    pub required: RequiredClaims<'p>,
 }
 
 /// The Payment rulebook's claims (Payment §1): `payee.name` and `amount` in the header, `amount`,
 /// `payee.name` and `payee.id` required.
-pub const PAYMENT_CLAIMS: PaymentClaims = PaymentClaims {
-    counterparty: &["payee", "name"],
-    amount: &["amount"],
-    required: &[&["amount"], &["payee", "name"], &["payee", "id"]],
+pub const PAYMENT_CLAIMS: PaymentClaims<'static> = PaymentClaims {
+    counterparty: ClaimKeys::Fixed(&["payee", "name"]),
+    amount: ClaimKeys::Fixed(&["amount"]),
+    required: RequiredClaims::Fixed(&[&["amount"], &["payee", "name"], &["payee", "id"]]),
 };
+
+impl<'p> PaymentClaims<'p> {
+    /// A scheme's `payment` parameter of a type's metadata (Proof Metadata §3: "Additional
+    /// parameters MAY be defined"): `{"counterparty": path, "amount": path, "required": [path]}`,
+    /// each path a non-empty array of member names.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported::Payment`]: the parameter breaks that form.
+    #[cfg(feature = "scheme")]
+    pub(crate) fn read(node: &'p Node<'p>) -> Result<Self, Unsupported> {
+        let path = |member: &str| node.get(member).and_then(member_names);
+        let required = node
+            .get("required")
+            .and_then(Node::as_array)
+            .and_then(|paths| paths.iter().map(member_names).collect::<Option<Vec<_>>>());
+        match (path("counterparty"), path("amount"), required) {
+            (Some(counterparty), Some(amount), Some(required)) if node.as_object().is_some() => {
+                Ok(Self {
+                    counterparty: ClaimKeys::Read(counterparty),
+                    amount: ClaimKeys::Read(amount),
+                    required: RequiredClaims::Read(required),
+                })
+            }
+            _ => Err(Unsupported::Payment),
+        }
+    }
+}
+
+/// A non-empty array of member names.
+#[cfg(feature = "scheme")]
+fn member_names<'p>(node: &'p Node<'p>) -> Option<Vec<&'p str>> {
+    node.as_array()
+        .filter(|names| !names.is_empty())?
+        .iter()
+        .map(Node::as_str)
+        .collect()
+}
 
 /// Which rulebook renders a type: the exact identifier first, then the longest prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
     /// PaSO View §2-4: the generic renderer.
     View,
-    /// The Payment rulebook with its claims: View's rendering; the type presents as a payment.
-    Payment(PaymentClaims),
+    /// The Payment rulebook with its claims ([`PAYMENT_CLAIMS`]): View's rendering; the type
+    /// presents as a payment.
+    Payment,
     /// The Generic rulebook: payload member order, `payment_payload` as a delimited section.
     Generic,
     /// The Mandate rulebook: its own claims, labels and order.
@@ -62,7 +138,7 @@ impl Family {
     /// The rulebook of a type identifier; `None` outside `urn:paso:sca:`.
     fn of(kind: &str) -> Option<Self> {
         if kind == PAYMENT {
-            return Some(Self::Payment(PAYMENT_CLAIMS));
+            return Some(Self::Payment);
         }
         let generic = kind
             .strip_prefix(GENERIC)
@@ -216,19 +292,19 @@ impl MandateSubtype {
 }
 
 /// The rulebook of a type with its subtype: what renders it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Rulebook {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Rulebook<'p> {
     /// PaSO View's generic renderer.
     View,
-    /// The Payment rulebook with its claims.
-    Payment(PaymentClaims),
+    /// The Payment rulebook with its claims: PaSO's own, or those a scheme's metadata names.
+    Payment(PaymentClaims<'p>),
     /// The Generic rulebook and the type's subtype.
     Generic(GenericSubtype),
     /// The Mandate rulebook and the type's subtype.
     Mandate(MandateSubtype),
 }
 
-impl Rulebook {
+impl Rulebook<'_> {
     /// The wallet's transaction title when the metadata gives none (Proof Metadata §3.2).
     #[must_use]
     pub fn title(&self) -> Title {
@@ -288,7 +364,7 @@ impl Rulebook {
         let object = payload.object();
         match self {
             Self::View => Ok(()),
-            Self::Payment(claims) => required(payload.node(), claims.required, |member| {
+            Self::Payment(claims) => required(payload.node(), claims.required.paths(), |member| {
                 NotCompatible::PaymentRequired { member }
             }),
             Self::Generic(_) => {
@@ -321,15 +397,15 @@ impl Rulebook {
 }
 
 /// Each claim of `paths` present in a payment payload: a claim of a non-object is absent.
-fn required(
+fn required<'k>(
     payment: &Node<'_>,
-    paths: &[ClaimKeys],
+    paths: impl Iterator<Item = &'k [&'k str]>,
     absent: fn(ReprItem) -> NotCompatible,
 ) -> Result<(), Outcome> {
     for path in paths {
         let concrete: Vec<Concrete<'_>> = path
             .iter()
-            .map(|key| Concrete::Key((*key).into()))
+            .map(|key| Concrete::Key(Cow::Borrowed(key)))
             .collect();
         let found = match payment {
             Node::Object(_) => at(payment, &concrete).map_err(NotCompatible::from)?,
@@ -346,7 +422,7 @@ fn required(
 /// (Generic §3.2, Mandate §2.2).
 fn embedded(payload: &Object<'_>, absent: fn(ReprItem) -> NotCompatible) -> Result<(), Outcome> {
     payload.get("payment_payload").map_or(Ok(()), |embedded| {
-        required(embedded, PAYMENT_CLAIMS.required, absent)
+        required(embedded, PAYMENT_CLAIMS.required.paths(), absent)
     })
 }
 

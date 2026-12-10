@@ -100,10 +100,7 @@ impl Ts12Profile {
         H: Build,
         Self: HostedProfile<H>,
     {
-        let prefix = siros_openid4vp::ids::TypePrefix::parse(SCHEME.prefix)?;
-        let handle = builder.profile(self);
-        builder.prefix(prefix, handle);
-        Ok(handle)
+        SCHEME.types.register(builder, self)
     }
 }
 

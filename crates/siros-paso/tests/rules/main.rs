@@ -86,6 +86,7 @@ macro_rules! decided {
 
 mod payloads;
 mod signals_and_adhoc;
+mod signed;
 
 #[test]
 fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {

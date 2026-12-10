@@ -132,7 +132,7 @@ fn started(params: &FlowStartParams) -> FlowStartResult {
 }
 
 /// The clock, read when a step begins.
-fn now(ctx: &FlowContext) -> Result<Timestamp, HandlerError> {
+pub(crate) fn now(ctx: &FlowContext) -> Result<Timestamp, HandlerError> {
     let seconds = ctx.clock().now_unix();
     u64::try_from(seconds)
         .map(Timestamp)
@@ -876,6 +876,13 @@ pub(crate) async fn run(
         &json!({ "message": "parsing the authorization request" }),
     )
     .await?;
+    for left in &wallet.excluded {
+        ctx.progress(
+            "credential_excluded",
+            &json!({ "credential": left.credential, "reason": left.failure.to_string() }),
+        )
+        .await?;
+    }
     let mut seed = [0u8; 32];
     if !ctx.rng().fill(&mut seed) {
         return Err(flow_error("the Rng port gave no random bytes"));

@@ -1,13 +1,13 @@
-//! The registration document `ts12`: for a credential that is an SCA attestation of a configured
-//! attestation type, each served type's display definitions as PaSO metadata, the form
-//! siros-paso's [`SchemeProfile`](siros_paso::scheme::SchemeProfile) reads:
-//! `{"transaction_data_types": {type: metadata}}` (TS12 §3, §4.1, §4.1.1).
+//! The registration document `ts12`: for a credential that is an SCA attestation the wallet
+//! serves, each served type's display definitions as PaSO metadata over the type's base document
+//! ([`crate::base`]), the form siros-paso's [`SchemeProfile`](siros_paso::scheme::SchemeProfile)
+//! reads: `{"transaction_data_types": {type: metadata}}` (TS12 §3, §4.1, §4.1.1).
 
 use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_openid4vp::json::{JsonError, Node};
+use siros_openid4vp::json::{JsonError, Node, Object};
 use siros_openid4vp::known_object;
 use siros_openid4vp::plugins::JsonText;
 use siros_openid4vp::rows::HttpsUrl;
@@ -15,47 +15,33 @@ use siros_openid4vp::wallet::DocumentBytes;
 use siros_syntax::{AllOf, Keyed};
 
 use crate::AttestationType;
+use crate::base::{self, BaseError, BaseType};
 use crate::translate::{MetadataError, TypeMetadata, paso_metadata};
 
 /// TS12 §3: the category of an SCA attestation.
 const SCA_CATEGORY: &str = "urn:eu:europa:ec:eudi:sua:sca";
 
-const PAYMENT: &str = "urn:eudi:sca:payment:1";
-const LOGIN_RISK: &str = "urn:eudi:sca:login_risk_transaction:1";
-
-/// The types served (CS-12 §7.1 item 1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Ts12Type {
-    /// `urn:eudi:sca:payment:1` (TS12 §4.3.1).
-    Payment,
-    /// `urn:eudi:sca:login_risk_transaction:1` (TS12 §4.3.2).
-    LoginRisk,
+/// The SCA attestations the wallet serves TS12's types for.
+#[derive(Debug, Clone, Copy)]
+pub enum Served<'s> {
+    /// Every SCA attestation (TS12 §3).
+    Every,
+    /// Those whose types name one of these (CS-12 §7.1 item 2: the three base types).
+    Types(&'s AllOf<AttestationType>),
 }
 
-impl Ts12Type {
-    /// The type a type identifier names; `None` for a type the wallet does not serve.
-    #[must_use]
-    pub fn of(kind: &str) -> Option<Self> {
-        match kind {
-            PAYMENT => Some(Self::Payment),
-            LOGIN_RISK => Some(Self::LoginRisk),
-            _ => None,
-        }
-    }
-
-    /// Its type identifier.
-    #[must_use]
-    pub const fn urn(self) -> &'static str {
+impl Served<'_> {
+    /// Whether the wallet serves a credential of these types.
+    fn serves(self, types: &[&str]) -> bool {
         match self {
-            Self::Payment => PAYMENT,
-            Self::LoginRisk => LOGIN_RISK,
+            Self::Every => true,
+            Self::Types(configured) => types.iter().any(|kind| {
+                configured
+                    .items()
+                    .iter()
+                    .any(|configured| configured.as_str() == *kind)
+            }),
         }
-    }
-}
-
-impl fmt::Display for Ts12Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.urn())
     }
 }
 
@@ -125,11 +111,14 @@ pub enum ComposeError {
     #[explain(id = "compose.metadata")]
     Metadata {
         /// The type.
-        kind: Ts12Type,
+        kind: String,
         /// The rule.
         #[source]
         error: MetadataError,
     },
+    /// A base document the build ships breaks its form.
+    #[error(transparent)]
+    Base(#[from] BaseError),
 }
 
 /// A document the caller fetched at registration for a `claims_uri` or `ui_labels_uri`: a JSON
@@ -162,49 +151,43 @@ impl ComposedDocument {
 }
 
 /// The document of a credential from its own type metadata `own`, its types (its `vct` and each
-/// type it extends), the attestation types the wallet serves (CS-12 §7.1 item 2: the three base
-/// types), and the documents fetched, one per URL; `None` for a credential that is no SCA
-/// attestation (TS12 §3) or whose types name no configured attestation type. The document lists
-/// each served type of `transaction_data_types`; a type that `extends` another contributes its
-/// own members alone: TS12 defines no inheritance for either.
+/// type it extends), the SCA attestations the wallet serves, and the documents fetched, one per
+/// URL; `None` for a credential that is no SCA attestation (TS12 §3), or none the wallet serves.
+/// The document lists each type of `transaction_data_types` that a base document defines; a type
+/// that `extends` another contributes its own members alone: TS12 defines no inheritance for
+/// either.
 ///
 /// # Errors
 ///
 /// [`ComposeError`]: `transaction_data_types` breaks its shape, a member stands beside its `_uri`
-/// twin, a `_uri` member is no https URL, a fetched document is missing, or a served type's display
-/// definitions break TS12 §3.3.
+/// twin, a `_uri` member is no https URL, a fetched document is missing, a served type's display
+/// definitions break TS12 §3.3, or a base document breaks its form.
 pub fn compose(
     own: &Node<'_>,
     types: &[&str],
-    configured: &AllOf<AttestationType>,
+    served: Served<'_>,
     fetched: &Keyed<HttpsUrl, FetchedDocument>,
 ) -> Result<Option<ComposedDocument>, ComposeError> {
     let sca = own.get("category").and_then(Node::as_str) == Some(SCA_CATEGORY);
-    let attested = types.iter().any(|kind| {
-        configured
-            .items()
-            .iter()
-            .any(|configured| configured.as_str() == *kind)
-    });
-    if !sca || !attested {
+    if !sca || !served.serves(types) {
         return Ok(None);
     }
     let entries = own
         .get("transaction_data_types")
         .and_then(Node::as_object)
         .ok_or(ComposeError::Types)?;
+    let bases = base::types()?;
+    let based = |kind: &str| bases.iter().find(|base| base.kind == kind);
     let mut written = entries.clone().into_owned();
-    written.retain(|member| Ts12Type::of(&member.name).is_some());
+    written.retain(|member| based(&member.name).is_some());
     for member in entries.members() {
-        let Some(kind) = Ts12Type::of(&member.name) else {
+        let Some(base) = based(&member.name) else {
             continue;
         };
         let entry = composed_type(&member.value, fetched)?;
-        let metadata = TypeMetadata::parse(kind, entry.get("claims"), entry.get("ui_labels"))
-            .map_err(|error| ComposeError::Metadata { kind, error })?;
         written.set(
-            Cow::Borrowed(kind.urn()),
-            Node::Object(paso_metadata(&metadata)),
+            Cow::Owned(base.kind.clone()),
+            Node::Object(written_type(base, &entry)?),
         );
     }
     let document = known_object! {
@@ -216,6 +199,17 @@ pub fn compose(
             .as_bytes()
             .to_vec(),
     )))
+}
+
+/// A served type's metadata in PaSO's form, from the type's entry with its fetched members.
+fn written_type(base: &BaseType, entry: &Node<'_>) -> Result<Object<'static>, ComposeError> {
+    let metadata = TypeMetadata::parse(base, entry.get("claims"), entry.get("ui_labels")).map_err(
+        |error| ComposeError::Metadata {
+            kind: base.kind.clone(),
+            error,
+        },
+    )?;
+    Ok(paso_metadata(&metadata)?)
 }
 
 /// The type's members with each fetched member replaced by the document it names.

@@ -46,7 +46,7 @@ pub enum DocumentError {
 /// The bytes a document's `issuer.x5c.root` decodes to, which Proof Metadata §7 step 6 compares
 /// byte for byte with the anchor's DER: bytes that are no DER equal no anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChainRoot(Vec<u8>);
+pub struct ChainRoot(pub(crate) Vec<u8>);
 
 impl ChainRoot {
     /// The bytes.
@@ -59,7 +59,7 @@ impl ChainRoot {
 /// The bytes a document's `issuer.x5c.subject` decodes to, which Proof Metadata §7 step 6
 /// compares byte for byte with the leaf's Subject: bytes that are no DER equal no Subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChainSubject(Vec<u8>);
+pub struct ChainSubject(pub(crate) Vec<u8>);
 
 impl ChainSubject {
     /// The bytes.

@@ -1,0 +1,70 @@
+{
+  "transaction_data_types": {
+    "urn:eudi:sca:payment:1": {
+      "payment": {
+        "counterparty": ["payee", "name"],
+        "amount": ["amount"],
+        "required": [["amount"], ["payee", "name"], ["payee", "id"]]
+      },
+      "claims": [
+        { "path": ["transaction_id"], "shown": "declared" },
+        { "path": ["date_time"], "value_type": "iso_date_time", "shown": "declared" },
+        { "path": ["payee"], "value_type": "label_only" },
+        { "path": ["payee", "name"], "shown": "always" },
+        { "path": ["payee", "id"], "shown": "declared" },
+        { "path": ["payee", "logo"], "value_type": "image" },
+        { "path": ["payee", "website"], "value_type": "url" },
+        { "path": ["pisp"], "value_type": "label_only" },
+        { "path": ["pisp", "legal_name"] },
+        { "path": ["pisp", "brand_name"] },
+        { "path": ["pisp", "domain_name"] },
+        { "path": ["execution_date"], "value_type": "iso_date" },
+        { "path": ["currency"], "value_type": "iso_currency", "shown": "declared" },
+        {
+          "path": ["amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{amount} {currency}",
+          "shown": "always"
+        },
+        { "path": ["amount_estimated"], "value_type": "boolean" },
+        { "path": ["amount_earmarked"], "value_type": "boolean" },
+        { "path": ["sct_inst"], "value_type": "boolean" },
+        { "path": ["recurrence"], "value_type": "label_only" },
+        { "path": ["recurrence", "start_date"], "value_type": "iso_date" },
+        { "path": ["recurrence", "end_date"], "value_type": "iso_date" },
+        { "path": ["recurrence", "number"], "value_template": "{recurrence.number}" },
+        { "path": ["recurrence", "frequency"], "value_type": "frequency" },
+        { "path": ["recurrence", "mit_options"], "value_type": "label_only" },
+        { "path": ["recurrence", "mit_options", "amount_variable"], "value_type": "boolean" },
+        {
+          "path": ["recurrence", "mit_options", "min_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{recurrence.mit_options.min_amount} {currency}"
+        },
+        {
+          "path": ["recurrence", "mit_options", "max_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{recurrence.mit_options.max_amount} {currency}"
+        },
+        {
+          "path": ["recurrence", "mit_options", "total_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{recurrence.mit_options.total_amount} {currency}"
+        },
+        {
+          "path": ["recurrence", "mit_options", "initial_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{recurrence.mit_options.initial_amount} {currency}"
+        },
+        {
+          "path": ["recurrence", "mit_options", "initial_amount_number"],
+          "value_template": "{recurrence.mit_options.initial_amount_number}"
+        },
+        {
+          "path": ["recurrence", "mit_options", "apr"],
+          "value_template": "{recurrence.mit_options.apr}"
+        }
+      ]
+    }
+  }
+}
