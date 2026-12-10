@@ -1,23 +1,18 @@
 //! The input vectors of the hash circuit `18d504fe…b073` (`systems/longfellow-nym_auth-0.7.md`,
 //! Sections 4 and 7).
 
-use core_algebra::SupportsU128Conversions as _;
 use runtime_algebra::gf2_128::Gf2_128Field;
-use runtime_algebra::AlgebraicField as _;
 
-use super::{halves, DecoyCredential, DecoyStatement, DecoyWitness, Differences, WitnessError};
+use super::{DecoyCredential, DecoyWitness, Differences, WitnessError};
 use crate::witness::aes128::SboxTrace;
 use crate::witness::bits::BitString;
-use crate::witness::mac::{Challenge, LinkedValues, MacKeys, Tags};
+use crate::witness::mac::{LinkedValues, MacKeys};
 use crate::witness::plucker::pack;
 use crate::witness::sha256::{compress_blocks, padded_blocks, ChainingValue, TRACE_BITS};
 use crate::witness::HashInput;
 
 /// The circuit's private inputs (Section 7, step 2).
 pub const HASH_PRIVATE_INPUTS: usize = 8_916;
-
-/// The circuit's public inputs, the constant 1 included (Section 4).
-pub const HASH_PUBLIC_INPUTS: usize = 267;
 
 /// SHA-256's chaining value after the `Sig_structure`'s first 128 bytes, two blocks that every
 /// credential shares (nym_auth, Compact profile). The circuit compresses the other four blocks
@@ -114,41 +109,6 @@ impl DecoyWitness {
         let mut inputs = Vec::with_capacity(HASH_PRIVATE_INPUTS);
         inputs.extend_from_slice(&self.committed);
         inputs.extend(keys.hash_inputs(field));
-        inputs
-    }
-}
-
-impl DecoyStatement {
-    /// The [`HASH_PUBLIC_INPUTS`] public inputs, in slot order (Section 4):
-    ///
-    /// 1. the constant 1;
-    /// 2. x^(T + 533,333,333,333,328);
-    /// 3. the 256 bits of H;
-    /// 4. the pseudonym's bytes 0–15 and 16–31, each a GF(2^128) element;
-    /// 5. x^(E + 533,333,328) and x^(C + 533,333,328);
-    /// 6. c;
-    /// 7. t_1 … t_4.
-    #[must_use]
-    pub fn hash_public(
-        &self,
-        field: &Gf2_128Field,
-        pseudonym: &[u8; 32],
-        c: &Challenge,
-        tags: &Tags,
-    ) -> Vec<HashInput> {
-        let mut h = BitString::with_capacity(256);
-        h.push_bytes(&self.aes_block);
-        let mut inputs = Vec::with_capacity(HASH_PUBLIC_INPUTS);
-        inputs.extend([field.one(), self.time.slot(field)]);
-        inputs.extend(h.elements(field));
-        inputs
-            .extend(halves(pseudonym).map(|half| field.u128_to_element(u128::from_le_bytes(half))));
-        inputs.extend([
-            self.earliest.slot(field),
-            self.cutoff.slot(field),
-            c.hash_input(field),
-        ]);
-        inputs.extend(tags.hash_inputs(field));
         inputs
     }
 }

@@ -35,8 +35,9 @@ use siros_zkp_catalogues::verifier_id::{pseudonym_aes128, PseudonymValue};
 use siros_zkp_req::ZkProof;
 
 use crate::lfa2::{Archive, ArchiveError, ArchiveMismatch};
-use crate::witness::decoy::{DecoyCredential, DecoyStatement, DecoyWitness};
+use crate::witness::decoy::{DecoyCredential, DecoyWitness};
 use crate::witness::mac::{Challenge, MacKeys, Tags, LINKED};
+use crate::witness::statement::V07Statement;
 use crate::witness::CircuitFields;
 
 /// Why the circuits were not loaded.
@@ -242,7 +243,7 @@ impl Prover<NymAuthRulebook> for V07Prover {
         let Opening::Bsc(birth_date) = job.opening() else {
             return Err(ProverFailure::CredentialForm);
         };
-        let publics = DecoyStatement::new(statement).map_err(|_| ProverFailure::Failed)?;
+        let publics = V07Statement::new(statement).map_err(|_| ProverFailure::Failed)?;
         let credential = DecoyCredential::read(job.issuer_signed())
             .map_err(|_| ProverFailure::CredentialForm)?;
         let device_signature = <[u8; 64]>::try_from(job.device_signature().as_bytes())
@@ -399,7 +400,7 @@ impl ProofVerifier<NymAuthSystem> for V07Verifier {
         if bytes.len() > MAX_ZK_PROOF {
             return Err(ProofFailure::Encoding);
         }
-        let publics = DecoyStatement::new(statement).map_err(|_| ProofFailure::Internal)?;
+        let publics = V07Statement::new(statement).map_err(|_| ProofFailure::Internal)?;
         let (tag_bytes, mut rest) = bytes
             .split_first_chunk::<{ 16 * LINKED }>()
             .ok_or(ProofFailure::Encoding)?;
