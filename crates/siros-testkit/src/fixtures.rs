@@ -690,7 +690,7 @@ pub fn answer_first<H: siros_openid4vp::host::CoreHost>(
 
 /// The presentation of a query's option for a credential, as phase 2 makes it: the option among
 /// those the query's [`AnsweredQuery::choose`] gives, presented over the host, a signature it
-/// waits on answered by `sign`.
+/// waits on answered by `sign`. A presentation that waits on a further ask is a fault.
 ///
 /// # Errors
 ///
@@ -722,12 +722,20 @@ pub fn present_option<H>(
                 "an option the credential does not answer"
             ))
         })?;
-    match answered.present(members, session, host)? {
-        siros_openid4vp::host::Presented::Ready(presentation) => Ok(presentation),
+    let written = match answered.present(members, session, host)? {
         siros_openid4vp::host::Presented::Unsigned(unsigned) => {
             let signature = sign(unsigned.ask())?;
-            unsigned.finish(signature)
+            unsigned.finish(signature)?
         }
+        other => other,
+    };
+    match written {
+        siros_openid4vp::host::Presented::Ready(presentation) => Ok(presentation),
+        siros_openid4vp::host::Presented::Unsigned(_)
+        | siros_openid4vp::host::Presented::Awaiting(_) => Err(crate::fault(
+            siros_openid4vp::detail!("a presentation waits on an ask beyond one signature"),
+        )
+        .into()),
     }
 }
 

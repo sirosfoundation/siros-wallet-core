@@ -290,7 +290,7 @@ plays `FromRef`.
 
 | Owner | Owns |
 | :-- | :-- |
-| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
+| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and for each format's own ask (`FormatAsk`), such as a proof the host's prover makes, and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
 | siros-x509 (new) | `x509_hash`, `x509_san_dns` and `x509_san_uri`: the `x5c` chain, the leaf's hash, dNSName and uniformResourceIdentifier entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
@@ -1669,7 +1669,7 @@ pub trait Haip {
 /// unique member names. It serializes as its text.
 pub struct SealedJwe(String);
 
-/// Why the credential's key made no signature: the caller's answer to a `SignAsk`.
+/// Why the caller gave no answer to an ask of phase 2: a `SignAsk` or a `FormatAsk`.
 #[derive(Debug, thiserror::Error, siros_explain::Explain)]
 pub enum SignFailed {
     /// The End-User cancelled the key prompt.
@@ -1769,25 +1769,47 @@ pub trait AnsweredOption<H> {
         -> Result<Presented, PresentError>;
 }
 
-/// D2: a credential's signature is an effect of phase 2. The format writes its proof up to the
-/// signature and keeps the step that finishes it; the caller signs with whatever keystore holds
-/// the key, at once or later, and the core resumes.
-pub enum Presented { Ready(Presentation), Unsigned(Unsigned) }
+/// D2: a credential's signature is an effect of phase 2, and so is a format's own ask. The
+/// format writes its proof up to the effect and keeps the step that resumes it. The caller signs
+/// with whatever keystore holds the key, and answers a format's ask with the module that serves
+/// it, at once or later; the core resumes. A resumed step writes the presentation or its next
+/// effect.
+pub enum Presented { Ready(Presentation), Unsigned(Unsigned), Awaiting(Awaiting) }
 /// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name.
 pub struct SigningAlgorithm(String);
 /// The credential, the algorithm, and the bytes its key signs.
 pub struct SignAsk { credential: CredentialId<'static>, algorithm: SigningAlgorithm,
                      input: Vec<u8> }
-/// The ask and the format's step that writes the presentation from the signature; the step owns
-/// what it writes (`Send + 'static`), so the caller can hold it across its own wait.
+/// The ask and the format's step that writes the presentation, or its next effect, from the
+/// signature; the step owns what it writes (`Send + 'static`), so the caller can hold it across
+/// its own wait.
 pub struct Unsigned { ask: SignAsk,
-                      finish: Box<dyn FnOnce(Signature) -> Result<Presentation, PresentError>
+                      finish: Box<dyn FnOnce(Signature) -> Result<Presented, PresentError>
                                   + Send> }
 impl Unsigned {
+    /// The step writes the presentation.
     pub fn new(ask: SignAsk, finish: impl FnOnce(Signature) -> Result<Presentation, PresentError>
                                          + Send + 'static) -> Self;
+    /// The step writes the presentation or its next effect.
+    pub fn then(ask: SignAsk, finish: impl FnOnce(Signature) -> Result<Presented, PresentError>
+                                          + Send + 'static) -> Self;
     pub fn ask(&self) -> &SignAsk;
-    pub fn finish(self, signature: Signature) -> Result<Presentation, PresentError>;
+    pub fn finish(self, signature: Signature) -> Result<Presented, PresentError>;
+}
+/// A format's own ask: the format that asks, the credential, and the format's input, which the
+/// caller answers with the format's output. The format defines both byte forms; the core reads
+/// neither. The core checks that the ask names the format of the presentation's query.
+pub struct FormatAsk { format: FormatId<'static>, credential: CredentialId<'static>,
+                       input: Vec<u8> }
+/// The ask and the format's step that writes the presentation, or its next effect, from the
+/// caller's answer.
+pub struct Awaiting { ask: FormatAsk,
+                      resume: Box<dyn FnOnce(Vec<u8>) -> Result<Presented, PresentError> + Send> }
+impl Awaiting {
+    pub fn new(ask: FormatAsk, resume: impl FnOnce(Vec<u8>) -> Result<Presented, PresentError>
+                                           + Send + 'static) -> Self;
+    pub fn ask(&self) -> &FormatAsk;
+    pub fn resume(self, output: Vec<u8>) -> Result<Presented, PresentError>;
 }
 
 /// The matcher's build: a registry of phase 1's plug-ins, without a host.
@@ -1907,15 +1929,28 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
 }
 
 /// Phase 2 once its presentations are written; only `respond` makes one. The caller may hold it
-/// while it obtains the signatures.
+/// while it performs the effects the presentations wait on.
 pub struct Signing<'p, H: CoreHost> { route: Route<'p, H>, request: Request<'p>,
                                       written: Vec<(QueryIndex, Presented)>, .. }
+/// One round's result: the response, or the effects the presentations wait on next.
+pub enum Round<'p, H: CoreHost> { Built(Box<Built<'p>>), Waiting(Box<Signing<'p, H>>) }
 impl<'p, H: CoreHost> Signing<'p, H> {
-    /// The signatures the presentations wait on, in the response's order.
+    /// The signatures the presentations wait on in this round, in the response's order.
     pub fn asks(&self) -> impl Iterator<Item = &SignAsk>;
-    /// `answer` signs each ask once, in order; each presentation takes its signature, a
-    /// cancelled one `Outcome::NotPresented`; then the delivery through `AnswerRoute::answer`.
-    pub fn sign(self, answer: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>, host: &H)
+    /// The formats' own asks the presentations wait on in this round, in the response's order.
+    pub fn format_asks(&self) -> impl Iterator<Item = &FormatAsk>;
+    /// One round: `sign` answers each signature, `format` each format's ask, once, in order;
+    /// each presentation takes its answer and writes the presentation or its next effect, a
+    /// cancelled ask `Outcome::NotPresented`. Once every presentation is written, the delivery
+    /// through `AnswerRoute::answer`.
+    pub fn answer(self, sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+                  format: impl FnMut(&FormatAsk) -> Result<Vec<u8>, SignFailed>, host: &H)
+        -> Result<Round<'p, H>, Outcome>;
+    /// Rounds of `answer` until the response is built, for a caller that answers at once.
+    pub fn complete(self, sign: .., format: .., host: &H) -> Result<Built<'p>, Outcome>;
+    /// `complete` for a build whose presentations wait on signatures alone; a format's ask is a
+    /// fault.
+    pub fn sign(self, sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>, host: &H)
         -> Result<Built<'p>, Outcome>;
 }
 ```
@@ -7487,7 +7522,7 @@ SIROS crate.
 | `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent plans, their slots and options, and siros-credman's `display`. |
 | `Transactions`, `BoundEntry`, `RequestEntries`, `TransactionSource`, `NoOffer` (T4) | Each profile's binding; the core's C3 and C4. |
 | `ConsentView::digest`, `PlanDigest`, `Planned::choose`, `Chosen` (A4) | The records (`matching::record`), which commit to the request's digest. Phase 2 derives them again with the matcher's code. |
-| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::sign`. |
+| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::answer` or `Signing::sign`. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
 | `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |

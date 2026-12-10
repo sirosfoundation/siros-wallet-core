@@ -6,7 +6,7 @@ use siros_explain::Explain;
 use siros_syntax::AllOf;
 
 use super::{Authentication, AuthenticationNeed, Presentation, SignFailed, Signature, Usable};
-use crate::ids::CredentialId;
+use crate::ids::{CredentialId, FormatId};
 use crate::plugins::{
     Answered, Fault, FetchedRecord, FindingData, Format, FormatQuery, Member, Members, OptionIndex,
     Profile,
@@ -117,7 +117,8 @@ pub trait AnsweredOption<H> {
     ) -> Result<Option<Box<dyn FindingData>>, Fault>;
 
     /// The presentation of the option's items, its proof holding `members` beside the format's
-    /// own; a proof that the credential's key signs waits on that signature ([`Unsigned`]).
+    /// own; a proof that the credential's key signs waits on that signature ([`Unsigned`]), and a
+    /// proof that the caller makes waits on the format's ask ([`Awaiting`]).
     ///
     /// # Errors
     ///
@@ -131,13 +132,15 @@ pub trait AnsweredOption<H> {
 }
 
 /// What a format's [`AnsweredOption::present`] writes: the presentation, or a presentation whose
-/// proof waits on the credential's signature.
+/// proof waits on an effect the caller performs (design decision D2).
 #[derive(Debug)]
 pub enum Presented {
     /// The presentation.
     Ready(Presentation),
     /// The presentation once the credential's key signs.
     Unsigned(Unsigned),
+    /// The presentation once the caller answers the format's own ask.
+    Awaiting(Awaiting),
 }
 
 /// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name (RFC 9053
@@ -202,9 +205,9 @@ impl SignAsk {
     }
 }
 
-/// The step that writes a presentation from its signature. It owns what it writes, so the caller
-/// can hold it while it obtains the signature.
-type Finish = Box<dyn FnOnce(Signature) -> Result<Presentation, PresentError> + Send>;
+/// The step that writes a presentation, or its next effect, from its signature. It owns what it
+/// writes, so the caller can hold it while it obtains the signature.
+type Finish = Box<dyn FnOnce(Signature) -> Result<Presented, PresentError> + Send>;
 
 /// A presentation whose proof waits on one signature: the ask, and the format's step that writes
 /// the presentation from the signature. Only a format's [`AnsweredOption::present`] makes one.
@@ -220,6 +223,17 @@ impl Unsigned {
         ask: SignAsk,
         finish: impl FnOnce(Signature) -> Result<Presentation, PresentError> + Send + 'static,
     ) -> Self {
+        Self::then(ask, move |signature| {
+            finish(signature).map(Presented::Ready)
+        })
+    }
+
+    /// The presentation, or its next effect, that `finish` writes once the key signs `ask`.
+    #[must_use]
+    pub fn then(
+        ask: SignAsk,
+        finish: impl FnOnce(Signature) -> Result<Presented, PresentError> + Send + 'static,
+    ) -> Self {
         Self {
             ask,
             finish: Box::new(finish),
@@ -232,12 +246,12 @@ impl Unsigned {
         &self.ask
     }
 
-    /// The presentation with the signature, written by the format's step.
+    /// The presentation, or its next effect, with the signature, written by the format's step.
     ///
     /// # Errors
     ///
     /// The format's contract broken, or a step that failed with its reason.
-    pub fn finish(self, signature: Signature) -> Result<Presentation, PresentError> {
+    pub fn finish(self, signature: Signature) -> Result<Presented, PresentError> {
         (self.finish)(signature)
     }
 }
@@ -250,8 +264,97 @@ impl std::fmt::Debug for Unsigned {
     }
 }
 
+/// An ask a format's presentation puts to its caller beside the signature (design decision D2):
+/// the format's input, which the caller answers with the format's output. A zero-knowledge proof
+/// that the host's prover makes is one. The format defines both byte forms, and the core reads
+/// neither. The caller answers it synchronously or later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatAsk {
+    format: FormatId<'static>,
+    credential: CredentialId<'static>,
+    input: Vec<u8>,
+}
+
+impl FormatAsk {
+    /// The ask of the format `format` about the credential, with the format's `input`.
+    #[must_use]
+    pub fn new(format: &FormatId<'_>, credential: &CredentialId<'_>, input: Vec<u8>) -> Self {
+        Self {
+            format: format.clone().into_owned(),
+            credential: credential.clone().into_owned(),
+            input,
+        }
+    }
+
+    /// The format that asks; the core checks that it is the format of the presentation's query.
+    #[must_use]
+    pub const fn format(&self) -> &FormatId<'static> {
+        &self.format
+    }
+
+    /// The credential the presentation presents.
+    #[must_use]
+    pub const fn credential(&self) -> &CredentialId<'static> {
+        &self.credential
+    }
+
+    /// The format's input.
+    #[must_use]
+    pub fn input(&self) -> &[u8] {
+        &self.input
+    }
+}
+
+/// The step that writes a presentation, or its next effect, from the format's output.
+type Resume = Box<dyn FnOnce(Vec<u8>) -> Result<Presented, PresentError> + Send>;
+
+/// A presentation whose proof waits on the format's own ask: the ask, and the format's step that
+/// writes the presentation from the caller's answer. Only a format's step makes one.
+pub struct Awaiting {
+    ask: FormatAsk,
+    resume: Resume,
+}
+
+impl Awaiting {
+    /// The presentation, or its next effect, that `resume` writes from the answer to `ask`.
+    #[must_use]
+    pub fn new(
+        ask: FormatAsk,
+        resume: impl FnOnce(Vec<u8>) -> Result<Presented, PresentError> + Send + 'static,
+    ) -> Self {
+        Self {
+            ask,
+            resume: Box::new(resume),
+        }
+    }
+
+    /// The ask the presentation waits on.
+    #[must_use]
+    pub const fn ask(&self) -> &FormatAsk {
+        &self.ask
+    }
+
+    /// The presentation, or its next effect, from the caller's `output`, written by the format's
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// The format's contract broken, or a step that failed with its reason.
+    pub fn resume(self, output: Vec<u8>) -> Result<Presented, PresentError> {
+        (self.resume)(output)
+    }
+}
+
+impl std::fmt::Debug for Awaiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Awaiting")
+            .field("ask", &self.ask)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Why a format made no presentation: its contract broken, or a step that failed without a bug,
-/// such as a cancelled key prompt.
+/// such as a cancelled key prompt or a prover's refusal.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum PresentError {
     /// The plug-in broke its contract.

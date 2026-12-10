@@ -16,8 +16,8 @@ use crate::authenticate::{Authenticated, Verifier};
 use crate::detail;
 use crate::effects::{Fetch, Filled, Resource, Resources, Slots};
 use crate::host::{
-    AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, Categories, CoreHost, Host,
-    Platform, PresentError, Presented, SignAsk, SignFailed, Signature, Usable,
+    AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, Categories, CoreHost,
+    FormatAsk, Host, Platform, PresentError, Presented, SignAsk, SignFailed, Signature, Usable,
 };
 use crate::ids::CredentialId;
 use crate::matching::{Accepted, EntryView, Match, ReturnedRecord, TransactionBinding, Views};
@@ -200,8 +200,9 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     /// registered response parameters' members after `vp_token` and `state`, and the delivery
     /// through [`AnswerRoute::answer`](super::AnswerRoute::answer).
     ///
-    /// A proof the credential's key signs waits on its signature: [`Signing::sign`] writes the
-    /// response once the caller answers each [`Signing::asks`].
+    /// A proof the credential's key signs waits on its signature, and a proof the caller makes
+    /// waits on the format's ask: [`Signing::answer`] writes the response once the caller answers
+    /// each of [`Signing::asks`] and [`Signing::format_asks`].
     ///
     /// # Errors
     ///
@@ -259,7 +260,10 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             let presented = option
                 .present(&members, &session, host)
                 .map_err(not_presented)?;
-            written.push((record.picked.query, presented));
+            written.push((
+                record.picked.query,
+                asked_by_query(&request, record.picked.query, presented)?,
+            ));
         }
         let members = parameters(registry, routing, &session, host)?;
         let mut used: Vec<CredentialId<'static>> = Vec::new();
@@ -283,9 +287,10 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     }
 }
 
-/// Phase 2 once its presentations are written: the signatures their proofs wait on (design
-/// decision D2), then the response. Only [`Prepared::respond`] makes one; [`Signing::sign`]
-/// consumes it. The caller may hold it while it obtains the signatures.
+/// Phase 2 once its presentations are written: the effects their proofs wait on (design decision
+/// D2), then the response. Each effect is a signature ([`SignAsk`]) or a format's own ask
+/// ([`FormatAsk`]). Only [`Prepared::respond`] makes one, and [`Signing::answer`] consumes it. The
+/// caller may hold it while it performs the effects.
 #[must_use]
 pub struct Signing<'p, H: CoreHost> {
     authenticated: &'p Authenticated<'p>,
@@ -297,31 +302,56 @@ pub struct Signing<'p, H: CoreHost> {
     audience: Audience,
 }
 
+/// Phase 2 after one round of answers: the response, or the effects that the presentations wait
+/// on next.
+#[must_use]
+pub enum Round<'p, H: CoreHost> {
+    /// The response and its delivery.
+    Built(Box<Built<'p>>),
+    /// The presentations wait on further effects.
+    Waiting(Box<Signing<'p, H>>),
+}
+
 impl<'p, H: CoreHost> Signing<'p, H> {
-    /// The signatures the presentations wait on, in the response's order: what the caller signs.
+    /// The signatures the presentations wait on in this round, in the response's order: what the
+    /// caller signs.
     pub fn asks(&self) -> impl Iterator<Item = &SignAsk> {
         self.written
             .iter()
             .filter_map(|(_, presented)| match presented {
                 Presented::Unsigned(unsigned) => Some(unsigned.ask()),
-                Presented::Ready(_) => None,
+                Presented::Ready(_) | Presented::Awaiting(_) => None,
             })
     }
 
-    /// Phase 2's response: `answer` signs every ask of [`Signing::asks`], once, in order, and
-    /// each presentation takes its signature; then the registered response parameters' members
-    /// after `vp_token` and `state`, and the delivery through
-    /// [`AnswerRoute::answer`](super::AnswerRoute::answer).
+    /// The formats' own asks the presentations wait on in this round, in the response's order:
+    /// what the caller answers through each format's host module.
+    pub fn format_asks(&self) -> impl Iterator<Item = &FormatAsk> {
+        self.written
+            .iter()
+            .filter_map(|(_, presented)| match presented {
+                Presented::Awaiting(awaiting) => Some(awaiting.ask()),
+                Presented::Ready(_) | Presented::Unsigned(_) => None,
+            })
+    }
+
+    /// One round: `sign` answers every ask of [`Signing::asks`], and `format` every ask of
+    /// [`Signing::format_asks`], each once, in order. Each waiting presentation takes its answer
+    /// and writes the presentation or its next effect. Once every presentation is written, the
+    /// registered response parameters' members follow `vp_token` and `state`, and
+    /// [`AnswerRoute::answer`](super::AnswerRoute::answer) delivers the response.
     ///
     /// # Errors
     ///
-    /// A signature the End-User cancelled, or a presentation that failed with it
-    /// (`NotPresented`); a keystore's or a plug-in's fault.
-    pub fn sign(
+    /// An ask the End-User cancelled, or a presentation that failed with its answer
+    /// (`NotPresented`); a keystore's, a module's or a plug-in's fault, a format's ask under another
+    /// format's name included.
+    pub fn answer(
         self,
-        mut answer: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+        mut sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+        mut format: impl FnMut(&FormatAsk) -> Result<Vec<u8>, SignFailed>,
         host: &H,
-    ) -> Result<Built<'p>, Outcome> {
+    ) -> Result<Round<'p, H>, Outcome> {
         let Self {
             authenticated,
             route,
@@ -331,16 +361,45 @@ impl<'p, H: CoreHost> Signing<'p, H> {
             used,
             audience,
         } = self;
-        let mut vp_token = VpToken::default();
+        let mut next = Vec::with_capacity(written.len());
         for (query, presented) in written {
-            let presentation = match presented {
-                Presented::Ready(presentation) => presentation,
+            let presented = match presented {
+                ready @ Presented::Ready(_) => ready,
                 Presented::Unsigned(unsigned) => {
-                    let signature = answer(unsigned.ask())
+                    let signature = sign(unsigned.ask())
                         .map_err(PresentError::from)
                         .map_err(not_presented)?;
                     unsigned.finish(signature).map_err(not_presented)?
                 }
+                Presented::Awaiting(awaiting) => {
+                    let output = format(awaiting.ask())
+                        .map_err(PresentError::from)
+                        .map_err(not_presented)?;
+                    awaiting.resume(output).map_err(not_presented)?
+                }
+            };
+            next.push((query, asked_by_query(&request, query, presented)?));
+        }
+        let waiting = next
+            .iter()
+            .any(|(_, presented)| !matches!(presented, Presented::Ready(_)));
+        if waiting {
+            return Ok(Round::Waiting(Box::new(Self {
+                authenticated,
+                route,
+                request,
+                written: next,
+                members,
+                used,
+                audience,
+            })));
+        }
+        let mut vp_token = VpToken::default();
+        for (query, presented) in next {
+            let Presented::Ready(presentation) = presented else {
+                return Err(Outcome::Fault(fault(detail!(
+                    "a presentation waits after every one was written"
+                ))));
             };
             let query = request
                 .query(query)
@@ -356,8 +415,77 @@ impl<'p, H: CoreHost> Signing<'p, H> {
             .answering()
             .ok_or_else(|| fault(detail!("the route of an accepted request answers nothing")))?;
         let delivery = answering.answer(&response, host)?;
-        Ok(Built::of(response, delivery, used, audience))
+        Ok(Round::Built(Box::new(Built::of(
+            response, delivery, used, audience,
+        ))))
     }
+
+    /// Phase 2's response for a caller that answers every ask at once: rounds of
+    /// [`Signing::answer`] until every presentation is written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Signing::answer`].
+    pub fn complete(
+        self,
+        mut sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+        mut format: impl FnMut(&FormatAsk) -> Result<Vec<u8>, SignFailed>,
+        host: &H,
+    ) -> Result<Built<'p>, Outcome> {
+        let mut signing = self;
+        loop {
+            match signing.answer(&mut sign, &mut format, host)? {
+                Round::Built(built) => return Ok(*built),
+                Round::Waiting(next) => signing = *next,
+            }
+        }
+    }
+
+    /// Phase 2's response for a build whose presentations wait on signatures alone: `sign`
+    /// answers every ask of every round ([`Signing::complete`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Signing::answer`]; a format's ask is a fault, since `sign` answers none.
+    pub fn sign(
+        self,
+        sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+        host: &H,
+    ) -> Result<Built<'p>, Outcome> {
+        self.complete(
+            sign,
+            |ask| {
+                Err(SignFailed::Fault(fault(detail!(
+                    "the format {format} asks the caller, who answers signatures alone",
+                    format = ask.format().clone()
+                ))))
+            },
+            host,
+        )
+    }
+}
+
+/// `presented`, once a format's ask it waits on names the format of its query: the core routes an
+/// ask by that name.
+fn asked_by_query(
+    request: &Request<'_>,
+    query: QueryIndex,
+    presented: Presented,
+) -> Result<Presented, Outcome> {
+    if let Presented::Awaiting(awaiting) = &presented {
+        let format = request
+            .query(query)
+            .ok_or_else(|| fault(detail!("a record names no query")))?
+            .format();
+        if awaiting.ask().format() != format {
+            return Err(Outcome::Fault(fault(detail!(
+                "a presentation of a {format} query asks under the name {asked}",
+                format = format.clone().into_owned(),
+                asked = awaiting.ask().format().clone()
+            ))));
+        }
+    }
+    Ok(presented)
 }
 
 /// Phase 2's outcome for a presentation that failed: the format's fault, or `NotPresented` with

@@ -30,8 +30,8 @@ pub use ciphertext::{NotSealed, SealedJwe};
 #[cfg(feature = "uri")]
 pub use ephemeral::{EphemeralKey, KeyHandle};
 pub use phase2::{
-    AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presented, ProfileHost, SignAsk,
-    SigningAlgorithm, Unsigned,
+    AnsweredOption, AnsweredQuery, Awaiting, FormatAsk, FormatHost, PresentError, Presented,
+    ProfileHost, SignAsk, SigningAlgorithm, Unsigned,
 };
 pub use values::{NotPresentation, Presentation, Seconds, Signature, Timestamp, Usable};
 
@@ -155,14 +155,15 @@ pub trait RequestDecryption {
 #[error("the JWE does not decrypt under the key")]
 pub struct DecryptFailed;
 
-/// Why the credential's key made no signature: the caller's answer to a [`SignAsk`].
+/// Why the caller gave no answer to an ask of phase 2: a [`SignAsk`], which the credential's
+/// key signs, or a [`FormatAsk`], which the format's host module answers.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum SignFailed {
-    /// The End-User cancelled the key prompt.
-    #[error("the End-User cancelled the signature")]
+    /// The End-User cancelled the prompt the ask opened.
+    #[error("the End-User cancelled the ask")]
     #[explain(id = "host.cancelled")]
     Cancelled,
-    /// The keystore broke its contract.
+    /// The keystore, or the module that answers the format's ask, broke its contract.
     #[error(transparent)]
     Fault(#[from] Fault),
 }
