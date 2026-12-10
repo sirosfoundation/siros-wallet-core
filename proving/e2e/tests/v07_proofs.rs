@@ -1,6 +1,7 @@
 //! nym_auth 0.7's decoy-digest vectors proved and verified (`systems/longfellow-nym_auth-0.7.md`;
 //! the public rulebook's `test-vectors/nym_auth_v0.7/`): each vector in each session, through the
-//! wallet's chain, the 0.7 prover and the Verifier. The pseudonym is the vector's
+//! wallet's chain, the job and the answer on siros-zkp-catalogues' wire, the 0.7 prover and the
+//! Verifier. The pseudonym is the vector's
 //! `expected.pseudonyms_aes128`, and another session's statement refuses the proof.
 //!
 //! Slow, so ignored. `proving/scripts/fetch-artifacts.sh`, then
@@ -19,12 +20,13 @@ use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_backend_longfellow::v07::{V07Prover, V07Verifier};
 use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::date::DateTime;
-use siros_zkp_catalogues::prover::{ProofFailure, ProofVerifier, Prover};
+use siros_zkp_catalogues::prover::{ProofFailure, ProofVerifier};
 use siros_zkp_catalogues::system::{NymAuthSystem, V07_ARTIFACT};
 use siros_zkp_catalogues::testing::v07::{
     client_metadata07, prepared07, query07, vectors, Channel07,
 };
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
+use siros_zkp_catalogues::wire::ProofAnswer;
 
 fn artifact() -> Pinned {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -52,7 +54,13 @@ fn the_vectors_prove_and_verify() {
             let label = format!("{} {channel:?}", vector.name);
             let prepared = prepared07(&vector, &query, channel).unwrap();
             let job = prepared.job(&vector.device_signature(channel)).unwrap();
-            let output = prover.prove(&job).unwrap();
+            // A host's prover reads the job on the wire, and answers on the wire (design §10.4).
+            let answer = ProofAnswer::of(&job.encode().unwrap(), &prover)
+                .encode()
+                .unwrap();
+            let ProofAnswer::Proved(output) = ProofAnswer::decode(&answer).unwrap() else {
+                panic!("{label}: the prover refused the job on the wire")
+            };
             assert_eq!(
                 output.pseudonym.as_bytes().as_slice(),
                 vector.pseudonym(),

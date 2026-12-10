@@ -33,6 +33,8 @@ use wmp_core::methods::{
 };
 use wmp_core::transport::{Transport, TransportError};
 
+pub mod zkp;
+
 /// The test Verifier's DNS name, its Client Identifier (B.3.6), its endpoints and `state`.
 pub const DNS: &str = "client.example.org";
 pub const SAN: &str = "x509_san_dns:client.example.org";
