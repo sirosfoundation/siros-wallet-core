@@ -123,7 +123,6 @@ async fn the_openid4x_actions_map_to_the_engine_actions() {
     assert!(start(&handler, &ctx, "anything-else"));
     for (client, engine) in [
         ("authorize", "authorization_complete"),
-        ("select_credentials", "select_credential"),
         ("provide_tx_code", "provide_pin"),
         ("accept_offer", "consent"),
         // Unknown actions pass through: the flow families decide what they
@@ -143,6 +142,20 @@ async fn the_openid4x_actions_map_to_the_engine_actions() {
             .expect("the family answers");
         assert_eq!(result.action, engine, "the client sent {client}");
     }
+    // The select_credentials arm carries its params (wmp-openid4x
+    // 3.2.3.1: consent is REQUIRED in them): the translation is the same.
+    let params = action_params(
+        "flow-1",
+        "select_credentials",
+        serde_json::json!({"consent": true, "selections": [{"query_id": "pid"}]}),
+    );
+    let result = handler
+        .flow_action(&ctx, &params)
+        .expect("the family answers");
+    assert_eq!(
+        result.action, "select_credential",
+        "the client sent select_credentials"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -173,4 +186,157 @@ async fn the_principal_tac_gates_the_flow_types() {
     let ctx = context_of(legacy);
     assert!(start(&handler, &ctx, "oid4vp"));
     assert!(start(&handler, &ctx, "oid4vci"));
+}
+
+// ─── The select_credentials closed set (wmp-openid4x 3.2.3.1, spec #102) ─────
+
+/// The action params builder: a `wmp.flow.action` of `action` over the
+/// flow the echo handler started, with `params` raw.
+fn action_params(flow_id: &str, action: &str, params: serde_json::Value) -> FlowActionParams {
+    FlowActionParams {
+        wmp: Metadata::default(),
+        flow_id: flow_id.to_owned(),
+        action: action.to_owned(),
+        params: serde_json::to_string(&params)
+            .ok()
+            .and_then(|s| serde_json::value::RawValue::from_string(s).ok()),
+    }
+}
+
+/// A `select_credentials` action whose selections carry a stray
+/// `selection_handle` — the member of the earlier drafts (spec #102) —
+/// is refused `-32602` as an unknown member of the closed set, and the
+/// refusal names the rule, never the offending member (the
+/// orchestrator MUST NOT log, store or forward it). The vector
+/// `flow-select-credentials-refused-selection-handle` is this exact
+/// shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stray_selection_handle_in_select_credentials_refuses_32602() {
+    let handler = echo_handler();
+    let ctx = context_of(Principal::new("alice", "acme"));
+    assert!(start(&handler, &ctx, "oid4vp"), "the flow starts");
+
+    let params = action_params(
+        "flow-1",
+        "select_credentials",
+        serde_json::json!({
+            "consent": true,
+            "selections": [
+                {"query_id": "pid", "selection_handle": "Zm9yLXRoZS13YWxsZXQtb25seQ"}
+            ]
+        }),
+    );
+    let refusal = handler
+        .flow_action(&ctx, &params)
+        .expect_err("the stray selection_handle refuses");
+    let HandlerError::Rpc(err) = &refusal else {
+        panic!("the refusal is a JSON-RPC error: {refusal:?}");
+    };
+    assert_eq!(err.code, -32602, "the stray member is invalid params");
+    // The refusal names the rule and never echoes the member: the
+    // handle string appears nowhere in the error.
+    let text = serde_json::to_string(&err.data.clone().unwrap_or_default()).unwrap_or_default();
+    assert!(
+        !text.contains("Zm9yLXRoZS13YWxsZXQtb25seQ"),
+        "the offending member is not echoed: {text}"
+    );
+    assert_eq!(
+        err.data
+            .as_ref()
+            .and_then(|data| serde_json::from_str::<serde_json::Value>(data.get()).ok())
+            .and_then(|data| data.get("reason").cloned()),
+        Some(serde_json::json!(
+            "a select_credentials selection has an unknown member"
+        )),
+        "the reason names the rule: {:?}",
+        err.data
+    );
+}
+
+/// The closed set's own rules (3.2.3.1): the accepting shape passes
+/// through to the family (the echo family answers its own action), and
+/// each violation — an unknown member of the params, a missing or
+/// non-boolean `consent`, a consenting action with no selection, a
+/// declined one with one, a repeated or malformed `query_id`, a
+/// selection without `query_id`, a non-object params — is refused
+/// `-32602` with its own reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_select_credentials_closed_set_rules() {
+    let handler = echo_handler();
+    let ctx = context_of(Principal::new("alice", "acme"));
+    assert!(start(&handler, &ctx, "oid4vp"), "the flow starts");
+
+    // The accepting shape: the closed set passes it through to the
+    // family, which answers its own (the echo family's action echo —
+    // never the closed set's -32602).
+    let params = action_params(
+        "flow-1",
+        "select_credentials",
+        serde_json::json!({"consent": true, "selections": [{"query_id": "pid"}]}),
+    );
+    handler
+        .flow_action(&ctx, &params)
+        .expect("the accepting shape passes the closed set");
+
+    for (name, payload, reason) in [
+        (
+            "an unknown member of the params",
+            serde_json::json!({"consent": true, "selections": [], "extra": 1}),
+            "the select_credentials params have an unknown member",
+        ),
+        (
+            "a missing consent",
+            serde_json::json!({"selections": []}),
+            "the select_credentials params lack consent",
+        ),
+        (
+            "a non-boolean consent",
+            serde_json::json!({"consent": "yes"}),
+            "the select_credentials consent is not a boolean",
+        ),
+        (
+            "a consenting action with no selection",
+            serde_json::json!({"consent": true, "selections": []}),
+            "a consenting select_credentials needs a selection",
+        ),
+        (
+            "a declined action with a selection",
+            serde_json::json!({"consent": false, "selections": [{"query_id": "pid"}]}),
+            "a declined select_credentials carries no selection",
+        ),
+        (
+            "a repeated query_id",
+            serde_json::json!({"consent": true, "selections": [
+                {"query_id": "pid"}, {"query_id": "pid"}
+            ]}),
+            "a select_credentials query_id is repeated",
+        ),
+        (
+            "a malformed query_id",
+            serde_json::json!({"consent": true, "selections": [{"query_id": "a b"}]}),
+            "a select_credentials query_id is not a query id",
+        ),
+        (
+            "a selection without query_id",
+            serde_json::json!({"consent": true, "selections": [{}]}),
+            "a select_credentials selection lacks query_id",
+        ),
+    ] {
+        let params = action_params("flow-1", "select_credentials", payload);
+        let refusal = match handler.flow_action(&ctx, &params) {
+            Err(HandlerError::Rpc(err)) => err,
+            other => panic!("{name}: the shape must refuse with a JSON-RPC error, got {other:?}"),
+        };
+        let err = refusal;
+        assert_eq!(err.code, -32602, "{name}: {err:?}");
+        assert_eq!(
+            err.data
+                .as_ref()
+                .and_then(|data| serde_json::from_str::<serde_json::Value>(data.get()).ok())
+                .and_then(|data| data.get("reason").cloned()),
+            Some(serde_json::json!(reason)),
+            "{name}: the reason names the rule: {:?}",
+            err.data
+        );
+    }
 }

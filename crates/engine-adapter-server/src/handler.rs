@@ -1016,6 +1016,25 @@ impl Handler for EngineHandler {
     ) -> Result<FlowActionResult, HandlerError> {
         // The ownership gate before the runtime resolves anything (#276).
         self.flows_owned_session(ctx, &params.flow_id)?;
+        // The select_credentials closed set (wmp-openid4x 3.2.3.1,
+        // spec #102): the action's params are exactly consent and
+        // selections, each selection exactly query_id — a closed set,
+        // so core 9.5's unknown-members-ignored rule does not apply
+        // ("ignoring a member would still have received it"). The
+        // selection_handle of earlier drafts is the canonical stray:
+        // refused here, as the orchestrator, before the translation or
+        // the family sees anything — and the refusal names the rule,
+        // never the offending member (the orchestrator MUST NOT log,
+        // store or forward it).
+        if params.action == "select_credentials" {
+            if let Err(reason) = check_select_credentials(params.params.as_deref()) {
+                return Err(RpcError::new(
+                    wmp_core::error::ERR_INVALID_PARAMS,
+                    Some(serde_json::json!({ "reason": reason })),
+                )
+                .into());
+            }
+        }
         // The OpenID4x action translation (3.1.2/3.2.2): the client's
         // user-response actions arrive under their OpenID4x names; the
         // engine's flow families answer the engine names. Translated
@@ -1288,6 +1307,91 @@ fn flow_not_found(flow_id: &str) -> HandlerError {
 /// | `provide_tx_code` | `provide_pin` |
 /// | `accept_offer` | `consent` (the offer consented) |
 /// | `cancel` | (passed through: the flow cancel is its own method) |
+/// The select_credentials action's closed set (wmp-openid4x 3.2.3.1,
+/// spec #102): `params` is exactly `consent` (boolean) and `selections`
+/// (an array), each selection exactly `query_id` (1 to 256 characters,
+/// no ASCII or Unicode whitespace, no C0/C1 control, no zero-width or
+/// byte-order-mark characters, at most once). `consent` true needs at
+/// least one selection; false needs none. Anything else — an unknown
+/// member at any depth, the `selection_handle` of the earlier drafts
+/// among them — is the reason string, which names the rule and never
+/// echoes the offending member.
+fn check_select_credentials(raw: Option<&serde_json::value::RawValue>) -> Result<(), String> {
+    let Some(raw) = raw else {
+        return Err("the select_credentials params are required".to_owned());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+        return Err("the select_credentials params are not a JSON object".to_owned());
+    };
+    let Some(object) = value.as_object() else {
+        return Err("the select_credentials params are not a JSON object".to_owned());
+    };
+    for member in object.keys() {
+        if !matches!(member.as_str(), "consent" | "selections") {
+            return Err("the select_credentials params have an unknown member".to_owned());
+        }
+    }
+    let consent = match object.get("consent") {
+        Some(serde_json::Value::Bool(consent)) => *consent,
+        Some(_) => return Err("the select_credentials consent is not a boolean".to_owned()),
+        None => return Err("the select_credentials params lack consent".to_owned()),
+    };
+    let selections = match object.get("selections") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(selections)) => selections.clone(),
+        Some(_) => return Err("the select_credentials selections are not an array".to_owned()),
+    };
+    if consent && selections.is_empty() {
+        return Err("a consenting select_credentials needs a selection".to_owned());
+    }
+    if !consent && !selections.is_empty() {
+        return Err("a declined select_credentials carries no selection".to_owned());
+    }
+    let mut seen: std::collections::BTreeSet<&str> = Default::default();
+    for selection in &selections {
+        let Some(selection) = selection.as_object() else {
+            return Err("a select_credentials selection is not an object".to_owned());
+        };
+        for member in selection.keys() {
+            if member != "query_id" {
+                // The selection is closed: the selection_handle of the
+                // earlier drafts is the canonical stray (3.2.3.1).
+                return Err("a select_credentials selection has an unknown member".to_owned());
+            }
+        }
+        let Some(serde_json::Value::String(query_id)) = selection.get("query_id") else {
+            return Err("a select_credentials selection lacks query_id".to_owned());
+        };
+        if !valid_query_id(query_id) {
+            return Err("a select_credentials query_id is not a query id".to_owned());
+        }
+        if !seen.insert(query_id.as_str()) {
+            return Err("a select_credentials query_id is repeated".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// The query_id form (wmp-openid4x 3.2.3.1): 1 to 256 characters, no
+/// ASCII or Unicode whitespace, no C0/C1 control characters, no
+/// zero-width or byte-order-mark characters.
+fn valid_query_id(id: &str) -> bool {
+    let mut length = 0usize;
+    for character in id.chars() {
+        if character.is_whitespace()
+            || character.is_control()
+            || matches!(
+                character,
+                '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
+            )
+        {
+            return false;
+        }
+        length += 1;
+    }
+    length > 0 && length <= 256
+}
+
 fn translate_action(action: &str) -> String {
     match action {
         "authorize" => "authorization_complete".to_owned(),

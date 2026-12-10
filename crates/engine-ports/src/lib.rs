@@ -518,15 +518,6 @@ pub struct MatchResult {
     /// The selected credentials.
     #[serde(default)]
     pub selections: Vec<VpSelection>,
-    /// The transport's opaque selection handle, when it issued one
-    /// (WMP OpenID4x 3.2.3.1: the `select_credentials` ask's
-    /// correlation handle). The engine does not interpret it: it rides
-    /// unchanged into the presentation ask
-    /// ([`VpParams::selection_handle`](crate::VpParams::selection_handle)),
-    /// so the transport's answer correlates with its ask. Absent when
-    /// the transport has no handle (the plain host asks).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handle: Option<String>,
 }
 
 /// The OpenID4VP request as the engine VERIFIED it (the wallet's
@@ -636,11 +627,6 @@ pub struct VpParams {
     /// Empty for the redirect response modes.
     #[serde(default)]
     pub origin: String,
-    /// The transport's selection handle, as the match answer carried
-    /// it (WMP OpenID4x 3.2.3.1): passed through unchanged, never
-    /// interpreted. Absent when the transport has no handle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selection_handle: Option<String>,
     /// The request as the engine verified it — the wallet's ZK policy
     /// gate and JARM `aud` need the CERTIFICATE-authenticated client_id,
     /// the scheme, the response mode, and whether the signature was

@@ -205,7 +205,6 @@ impl Host for RecordingHost {
                 credential_id: "cred-pid".to_owned(),
                 disclosed_claims: vec!["given_name".to_owned()],
             }],
-            handle: None,
         })
     }
     async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
