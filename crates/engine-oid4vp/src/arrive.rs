@@ -111,11 +111,11 @@ pub(crate) fn read(params: &FlowStartParams) -> Result<Read, StartError> {
 
 /// `main`'s parameter form: the members of an Authorization Request URI's query, decoded. With
 /// every member a string, it is the start by URI when `request_uri` and `client_id` are not empty
-/// (RFC 9101 §5.2), or when `client_id` names the `redirect_uri` prefix and the members hold no
-/// `request`: §5.9.3's request by value. The start is `openid4vp://` with the members as its
-/// query, in RFC 6749 Appendix B's form, and the core path reads it as it reads the link. Any
-/// other form is [`Read::Main`]. An empty value counts as omitted (RFC 6749 §3.1), as the core's
-/// query reader counts it.
+/// (RFC 9101 §5.2), or when `client_id` names the `redirect_uri` prefix: §5.9.3's request by
+/// value, or a `request`, which the core refuses finally when it is signed (A15). The start is
+/// `openid4vp://` with the members as its query, in RFC 6749 Appendix B's form, and the core path
+/// reads it as it reads the link. Any other form is [`Read::Main`]. An empty value counts as
+/// omitted (RFC 6749 §3.1), as the core's query reader counts it.
 ///
 /// # Errors
 ///
@@ -137,7 +137,7 @@ fn parameters(object: &serde_json::Map<String, serde_json::Value>) -> Result<Rea
         *member == "client_id" && ClientId::parse(*value).is_ok_and(|id| RedirectUri::names(&id))
     });
     let by_reference = named("request_uri") && named("client_id");
-    if !(by_reference || redirect_uri && !named("request")) {
+    if !(by_reference || redirect_uri) {
         return Ok(Read::Main);
     }
     let query = FormBody::of(&members).map_err(StartError::Form)?;

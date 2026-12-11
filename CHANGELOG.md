@@ -474,7 +474,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
   - The answer goes to the Client Identifier's original part. A `response_uri` or `redirect_uri`
     the request names must equal it (`Unauthenticated::RedirectEndpoint`, A12).
   - A signed request under the prefix is refused, finally (A15): "Requests using the redirect_uri
-    Client Identifier Prefix cannot be signed".
+    Client Identifier Prefix cannot be signed". `UriArrival::Refused` refuses one by value in
+    `request`, from the link and from the parameter form.
   - `OriginPolicy` covers the Client Identifier as it covers an unsigned DC API request's Origin.
     The engine evaluates it, so the deployment's registration policy reads the flow.
   - The Verifier is `VerifierId::RedirectUri`. Width rule A2 keeps restarting a bare `https`
@@ -1774,8 +1775,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   answers the Verifier `access_denied`. It read every child error as a failure.
 - engine-oid4vp reads a flow start that is an object without `origin` as `main`'s parameter
   form: the link's query members, which the SDKs' `startPresentation` sends. Members with a
-  `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path
-  reads. Any other parameter form restarts on `main`'s path. The core path read every object as a
+  `request_uri` and a `client_id`, or with a `client_id` under the `redirect_uri` prefix, make the
+  link `openid4vp://?<members>`, which the core path reads. Any other parameter form restarts on
+  `main`'s path. The core path read every object as a
   DC API request, and ended these starts with -31006 "the DC API request names no origin".
 - engine-core reads the issuer's `auxiliary_data_conflict` on the 400 error response (Credential
   Auxiliary Data §6.5). It read it on a 200 before.

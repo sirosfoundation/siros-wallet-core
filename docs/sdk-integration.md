@@ -194,8 +194,9 @@ held error, and nothing goes to the Verifier. An ask the app cannot answer throw
 `SdkException.Cannot`, and the flow ends with an error, on every ask.
 
 The flow start carries the link as a string, or its query members as an object, as
-`SirosWallet.startPresentation` sends them. Members with a `request_uri` and a `client_id` run on
-the core path. Any other parameter form runs on the engine's own flow. An object with `origin` is
+`SirosWallet.startPresentation` sends them. Members with a `request_uri` and a `client_id`, or
+with a `client_id` under the `redirect_uri` prefix, run on the core path. Any other parameter form
+runs on the engine's own flow. An object with `origin` is
 a Digital Credentials API request.
 
 #### The registration

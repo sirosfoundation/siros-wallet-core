@@ -145,11 +145,14 @@ impl<'a> AuthorizationUri<'a> {
         match Self::read(text)? {
             UriForm::Reference(uri) => Ok(uri),
             UriForm::Value { .. } => Err(Unreadable::ParametersInUri),
+            UriForm::Request { .. } => Err(Unreadable::RequestByValue),
         }
     }
 
     /// [`AuthorizationUri::parse`]'s reading, with the URI that holds its parameters and no
-    /// `request_uri`, which U18 refuses unless the registry reads it ([`RedirectUri`]).
+    /// `request_uri`, which U18 refuses unless the registry reads it ([`RedirectUri`]), and the
+    /// URI that holds `request` by value, which U19 refuses unless it is signed under the prefix
+    /// (A15).
     #[cfg(feature = "uri")]
     pub(crate) fn read(text: &'a str) -> Result<UriForm<'a>, Unreadable> {
         if text.len() > MAX_TEXT {
@@ -177,14 +180,14 @@ impl<'a> AuthorizationUri<'a> {
         let client_id =
             ClientId::parse(client_id).map_err(|e| Unreadable::ClientId { client_id: e.value })?;
         match (request, request_uri) {
-            (true, Some(_)) => Err(Unreadable::RequestAndRequestUri),
-            (true, None) => Err(Unreadable::RequestByValue),
-            (false, None) => Ok(UriForm::Value {
+            (Some(_), Some(_)) => Err(Unreadable::RequestAndRequestUri),
+            (Some(request), None) => Ok(UriForm::Request { client_id, request }),
+            (None, None) => Ok(UriForm::Value {
                 text,
                 query,
                 client_id,
             }),
-            (false, Some(request_uri)) => Ok(UriForm::Reference(Self {
+            (None, Some(request_uri)) => Ok(UriForm::Reference(Self {
                 uri,
                 client_id,
                 request_uri: RequestUri::parse(request_uri.into_owned())?,
@@ -218,8 +221,8 @@ impl<'a> AuthorizationUri<'a> {
     }
 }
 
-/// What an Authorization Request URI holds: a reference to its Request Object, or its
-/// parameters (feature `uri`).
+/// What an Authorization Request URI holds: a reference to its Request Object, its parameters,
+/// or its Request Object by value (feature `uri`).
 #[cfg(feature = "uri")]
 #[derive(Debug)]
 pub(crate) enum UriForm<'a> {
@@ -231,6 +234,11 @@ pub(crate) enum UriForm<'a> {
         text: &'a str,
         query: &'a str,
         client_id: ClientId<'a>,
+    },
+    /// `client_id` and `request` by value, with no `request_uri`.
+    Request {
+        client_id: ClientId<'a>,
+        request: std::borrow::Cow<'a, str>,
     },
 }
 

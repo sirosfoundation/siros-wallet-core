@@ -7,10 +7,12 @@ use siros_explain::Explain;
 
 use super::{AuthorizationUri, FormBody, RedirectUri, RequestUri, RequestUriMethod, UriForm};
 use crate::arrival::{FetchFailure, Received, Unreadable};
+use crate::authenticate::Unauthenticated;
 use crate::detail;
 use crate::host::CoreHost;
 #[cfg(feature = "request-decryption")]
 use crate::host::EphemeralKey;
+use crate::ids::ClientId;
 #[cfg(feature = "request-decryption")]
 use crate::jose::CompactJwe;
 use crate::jose::{CompactJws, JwsError, segments, typ_names, unsecured};
@@ -67,12 +69,18 @@ pub enum UriArrival<'a> {
     /// The request itself: the parameters the URI holds under the `redirect_uri` prefix, which
     /// a registry that takes [`RedirectUri`] reads (§5.9.3).
     Received(Received<'a>),
+    /// The refusal of a signed Request Object that the URI holds by value under the
+    /// `redirect_uri` prefix, when the registry takes [`RedirectUri`]: A15, as by reference. The
+    /// error's route is the `response_uri` its payload names, unverified.
+    Refused(Box<Rejected<'a>>),
 }
 
 impl<'a> UriArrival<'a> {
     /// The request a URI holds: by reference as [`Fetch::of`] reads it, or by value under the
     /// `redirect_uri` prefix when the registry takes [`RedirectUri`]. U18 refuses every other URI
-    /// that holds its parameters.
+    /// that holds its parameters. A `request` by value under the prefix is refused with A15 when it
+    /// is a signed compact JWS (§5.9.3: such requests "cannot be signed"). U19 refuses every other
+    /// `request` by value.
     ///
     /// # Errors
     ///
@@ -82,16 +90,33 @@ impl<'a> UriArrival<'a> {
         registry: &Registry<H>,
         host: &H,
     ) -> Result<Self, NoFetch> {
+        let under_prefix = |client_id: &ClientId<'_>| {
+            registry.takes_redirect_uri() && RedirectUri::names(client_id)
+        };
         match AuthorizationUri::read(uri)? {
             UriForm::Reference(uri) => Ok(Self::Fetch(Fetch::with(uri, registry, host)?)),
             UriForm::Value {
                 text,
                 query,
                 client_id,
-            } if registry.takes_redirect_uri() && RedirectUri::names(&client_id) => {
+            } if under_prefix(&client_id) => {
                 Ok(Self::Received(super::by_value(text, query, client_id)?))
             }
             UriForm::Value { .. } => Err(Unreadable::ParametersInUri.into()),
+            UriForm::Request { client_id, request } if under_prefix(&client_id) => {
+                match CompactJws::parse(request) {
+                    Ok(object) => {
+                        let cause = Unauthenticated::SignedRedirectUri {
+                            client_id: client_id.to_string(),
+                        };
+                        let route = recourse::unverified_payload(object.payload());
+                        Ok(Self::Refused(Box::new(Rejected::of(cause, route))))
+                    }
+                    // An Unsecured JWS or another text is U19's, as outside the prefix.
+                    Err(_unsigned) => Err(Unreadable::RequestByValue.into()),
+                }
+            }
+            UriForm::Request { .. } => Err(Unreadable::RequestByValue.into()),
         }
     }
 }

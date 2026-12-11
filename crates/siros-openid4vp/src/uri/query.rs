@@ -22,7 +22,7 @@ pub(super) enum QueryRead<'a> {
         client_id: Option<Cow<'a, str>>,
         request_uri: Option<Cow<'a, str>>,
         method: Option<Cow<'a, str>>,
-        request: bool,
+        request: Option<Cow<'a, str>>,
     },
     /// The first name given twice, known or unknown.
     Repeated(Cow<'a, str>),
@@ -71,7 +71,7 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
                 let mut client_id = None;
                 let mut request_uri = None;
                 let mut method = None;
-                let mut request = false;
+                let mut request = None;
                 while let Some(Part(name)) = map.next_key()? {
                     let Part(value) = map.next_value()?;
                     if value.is_empty() {
@@ -81,7 +81,7 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
                         "client_id" => client_id = Some(value),
                         "request_uri" => request_uri = Some(value),
                         "request_uri_method" => method = Some(value),
-                        "request" => request = true,
+                        "request" => request = Some(value),
                         _ => {}
                     }
                     given.push(name);

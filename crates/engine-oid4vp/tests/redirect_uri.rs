@@ -53,8 +53,8 @@ struct Ran {
     completion: Value,
 }
 
-/// The flow of the link `link`, its `request_uri` answered by `object`.
-async fn run(link: String, object: Option<HttpResponse>) -> Ran {
+/// The flow of the start `params`, its `request_uri` answered by `object`.
+async fn run(params: Value, object: Option<HttpResponse>) -> Ran {
     let log = Arc::new(Log::default());
     let mut answers = vec![(RESPONSE_URI.to_owned(), ok("application/json", "{}"))];
     answers.extend(object.map(|object| (REQUEST_URI.to_owned(), object)));
@@ -71,7 +71,7 @@ async fn run(link: String, object: Option<HttpResponse>) -> Ran {
         Arc::new(Trust::permitting(Arc::clone(&log))),
         Arc::clone(&legacy),
     )
-    .start_flow(&ctx, &start(json!(link)))
+    .start_flow(&ctx, &start(params))
     .await
     .expect("the flow ends");
     let legacy = *legacy.starts.lock().expect("starts");
@@ -108,7 +108,7 @@ async fn a_redirect_uri_request_presents_at_its_client_identifiers_uri() {
         ),
     ];
     for (row, link, object) in rows {
-        let ran = run(link, object).await;
+        let ran = run(json!(link), object).await;
         assert_eq!(ran.legacy, 0, "{row}: the core path: {:?}", ran.log);
         assert_eq!(
             ran.completion["presented"],
@@ -148,7 +148,8 @@ async fn a_redirect_uri_request_presents_at_its_client_identifiers_uri() {
 }
 
 /// Catches a signed `redirect_uri` request the wallet authenticates or hands to `main`'s path:
-/// §5.9.3 keeps such a request unsigned, and the refusal is final.
+/// §5.9.3 keeps such a request unsigned, and the refusal is final. Three forms: by reference, and
+/// by value in `request`, from the link and from `main`'s parameter form.
 #[tokio::test]
 async fn a_signed_redirect_uri_request_is_refused() {
     let signed = signed_object(&payload(
@@ -158,23 +159,53 @@ async fn a_signed_redirect_uri_request_is_refused() {
         &pid_query(),
         "",
     ));
-    let ran = run(link(&client()), object(signed)).await;
-    assert_eq!(ran.legacy, 0, "final: {:?}", ran.log);
-    assert_eq!(
-        ran.completion["rule"],
-        json!("err.openid4vp.authenticate.a15"),
-        "{:?}",
-        ran.completion
-    );
-    assert!(ran.posted.is_empty(), "{:?}", ran.posted);
-    assert!(!ran.log.contains(&"match".to_owned()), "{:?}", ran.log);
+    let rows = [
+        (
+            "by reference",
+            json!(link(&client())),
+            object(signed.clone()),
+        ),
+        (
+            "by value, the link",
+            json!(format!(
+                "openid4vp://?client_id={}&request={signed}",
+                encoded(&client())
+            )),
+            None,
+        ),
+        (
+            "by value, the parameter form",
+            json!({"client_id": client(), "request": signed}),
+            None,
+        ),
+    ];
+    for (row, start, object) in rows {
+        let ran = run(start, object).await;
+        assert_eq!(ran.legacy, 0, "{row}: final: {:?}", ran.log);
+        assert_eq!(
+            ran.completion["rule"],
+            json!("err.openid4vp.authenticate.a15"),
+            "{row}: {:?}",
+            ran.completion
+        );
+        assert!(ran.posted.is_empty(), "{row}: {:?}", ran.posted);
+        assert!(
+            !ran.log.contains(&"match".to_owned()),
+            "{row}: {:?}",
+            ran.log
+        );
+    }
 }
 
 /// Catches an answer sent to an endpoint other than the Client Identifier's original part.
 #[tokio::test]
 async fn a_redirect_uri_request_naming_another_endpoint_is_refused() {
     let other = "https://other.example.org/post";
-    let ran = run(by_value(&format!("&response_uri={}", encoded(other))), None).await;
+    let ran = run(
+        json!(by_value(&format!("&response_uri={}", encoded(other)))),
+        None,
+    )
+    .await;
     assert_eq!(ran.legacy, 0, "final: {:?}", ran.log);
     assert_eq!(
         ran.completion["rule"],

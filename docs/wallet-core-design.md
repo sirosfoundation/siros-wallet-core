@@ -2969,7 +2969,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | U16 | `JwsError::Critical`: `crit` empty, outside the protected header, or naming a header the wallet does not process | `invalid_request_object` | Unverified | RFC 7515 §4.1.11 |
 | U17 | Multisigned: `client_id` in the payload or an unprotected header | `invalid_request` | DC API alone | A.3.2.2 |
 | U18 | A URI without `request_uri`: a request form outside the width, which reads a Request Object by reference alone (section 1). A registry that takes `RedirectUri` reads the parameters of a URI whose `client_id` names the `redirect_uri` prefix | `invalid_request` | End-User | §5, §5.9.3, RFC 9101 §5 |
-| U19 | `request`, a Request Object by value, outside the width | `request_not_supported` | End-User | RFC 9101 §7 |
+| U19 | `request`, a Request Object by value, outside the width. A15 refuses a signed one whose `client_id` names the `redirect_uri` prefix | `request_not_supported` | End-User | RFC 9101 §7 |
 
 **A: unauthenticated** (`authenticate`, the prefix plug-ins of section 4.4).
 
@@ -2988,12 +2988,13 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A12 | By URI, no `response_uri`, or one outside the decision's `endpoints`; under `x509_san_dns` without `endpoints`, one on another host than the DNS name; under `x509_san_uri` without `endpoints`, one other than the URI | `invalid_request` | Unverified | §5.9.3, §8.2, RFC 6749 §4.1.2.1, draft 22 §5.10.4 |
 | A13 | A `response_uri` that is no absolute `https` URI with a host | `invalid_request` | End-User | RFC 9700 §2.6 |
 | A14 | A registered `ObjectRule` refuses the Request Object's claims: siros-webuild's `Cs02Claims`, `exp` or `aud` absent | the rule's: `Cs02Claims` `invalid_request_object` | as A8 | CS-02 §8.2 |
-| A15 | A signed request whose `client_id` names the `redirect_uri` prefix, in a build that takes `RedirectUri` ("Requests using the redirect_uri Client Identifier Prefix cannot be signed") | `invalid_request` | Unverified | §5.9.3 |
+| A15 | A signed request whose `client_id` names the `redirect_uri` prefix, by reference or by value in `request`, in a build that takes `RedirectUri` ("Requests using the redirect_uri Client Identifier Prefix cannot be signed") | `invalid_request` | Unverified | §5.9.3 |
 | A12, `redirect_uri` | An unsigned request under the `redirect_uri` prefix whose `response_uri` or `redirect_uri` is not the Client Identifier's original part (`Unauthenticated::RedirectEndpoint`); A13 refuses an original part that is no absolute `https` URI with a host | `invalid_request` | Unverified | §5.9.3 |
 
 The A rules run in this order: A1, A2, A3, A5, A15, A7 and A13 in `Envelope::questions`, before
 the caller is asked; then, for each claim, A6, A12, A8, A9, A10 and A14 in
-`Pending::authenticate`. An unsigned request under the `redirect_uri` prefix meets A2, A13 and
+`Pending::authenticate`. A signed `request` by value meets A15 in `UriArrival::of`, before any
+fetch. An unsigned request under the `redirect_uri` prefix meets A2, A13 and
 A12 in `Envelope::questions`, and A6 in `Pending::authenticate` under `OriginPolicy::Evaluate`.
 
 **Routed rules.** The routing's rules join the request rules at C5's place, and the named mode's
@@ -7732,11 +7733,12 @@ names):
 5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
    `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
    start every presentation in that form.
-   - Members that are all strings, with a `request_uri` and a `client_id` (RFC 9101 §5.2), make
-     the link `openid4vp://?` and their form-encoded query. The core path reads it as any link.
+   - Members that are all strings, with a `request_uri` and a `client_id` (RFC 9101 §5.2), or
+     with a `client_id` under the `redirect_uri` prefix, make the link `openid4vp://?` and their
+     form-encoded query. The core path reads it as any link.
    - Any other parameter form restarts on `main`'s path before the core path reads it:
-     parameters or `request` by value, a bare `request_uri`, or a member that is no string.
-     `main`'s path reads each.
+     parameters or `request` by value outside the prefix, a bare `request_uri`, or a member that
+     is no string. `main`'s path reads each.
 6. Every other refusal of the core is final.
 
 **The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
@@ -7745,7 +7747,7 @@ that feature:
 | Rule | The core refuses |
 | :-- | :-- |
 | U18 | parameters by value (HAIP §5.1), outside the `redirect_uri` prefix |
-| U19 | `request` by value (HAIP §5.1) |
+| U19 | `request` by value (HAIP §5.1), except a signed one under the `redirect_uri` prefix (A15) |
 | U10 | an unsigned Request Object: a JSON body, or `alg` `none` outside the `redirect_uri` prefix |
 | A2 | a prefix the core path registers no plug-in for: `verifier_attestation`, `openid_federation`, a bare `https` id with or without the drafts' `client_id_scheme=redirect_uri`, a pre-registered client |
 | A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
@@ -7771,7 +7773,8 @@ The core path takes the core's `redirect_uri` prefix (`RedirectUri`, OpenID4VP 1
 - It answers at the Client Identifier's original part. A `response_uri` or `redirect_uri` the
   request names must equal it (A12), and the Verifier may omit both.
 - It refuses a signed request under the prefix (A15): "Requests using the redirect_uri Client
-  Identifier Prefix cannot be signed". The refusal is final.
+  Identifier Prefix cannot be signed". The refusal is final, by reference and by value in
+  `request`, from the link and from the parameter form.
 - No signature authenticates the Verifier. The engine's `OriginPolicy::Evaluate` asks the trust
   service about the full Client Identifier, as it asks about an unsigned DC API request's
   Origin, so the deployment's registration policy reads the flow.

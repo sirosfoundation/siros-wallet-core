@@ -14,7 +14,7 @@
 //! A step's refusal under a width rule ends the core path with a restart on `main`'s path. So
 //! does a `zkp_req` query on a host that does not prove (`Host::proves`), once phase 1's request
 //! rules accept the request, and a start in `main`'s parameter form without a `request_uri` and a
-//! `client_id`.
+//! `client_id`, outside the `redirect_uri` prefix.
 
 use std::sync::Arc;
 
@@ -96,8 +96,9 @@ pub enum Restart {
     /// read at the ask. A host that does not prove answers no `request_proof`, read once phase
     /// 1's request rules accept the request.
     HostPort(&'static str),
-    /// The start is `main`'s parameter form without a `request_uri` and a `client_id`: parameters
-    /// or `request` by value, or a bare `request_uri`. `main`'s path reads it.
+    /// The start is `main`'s parameter form without a `request_uri` and a `client_id`, outside the
+    /// `redirect_uri` prefix: parameters or `request` by value, or a bare `request_uri`. `main`'s
+    /// path reads it.
     Parameters,
 }
 
@@ -973,6 +974,10 @@ pub(crate) async fn run(
     let received = match &start {
         Start::Uri(uri) => match UriArrival::of(uri, &registry, &host) {
             Ok(UriArrival::Received(received)) => received,
+            Ok(UriArrival::Refused(rejected)) => {
+                let ending = rejection::<()>(&rejected, None, policy, false)?.ended()?;
+                return finish(ctx, params, ending, &registry, fetched).await;
+            }
             Ok(UriArrival::Fetch(fetch)) => {
                 let request = request_object(fetch.request());
                 let response = ctx.http().send(request.clone()).await;
