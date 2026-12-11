@@ -29,19 +29,21 @@ jobs:
         # CI runs the revision the engine was last checked against: a
         # vector the vectors repository adds or revises reaches CI with
         # the change that moves this pin.
-        # a3fff413 is engine-vectors' branch d6, "vectors: the
+        # 2506353d is engine-vectors' branch d7, "vectors: each VCI
+        # credential configuration names its format (OpenID4VCI 1.0
+        # §12.2.4)". It sits on d6's a3fff413, "vectors: the
         # optional-key vector asserts the plain request leaves the key out
-        # (json_absent)". It sits on afcdc80d, "vectors: an issuer without
+        # (json_absent)", afcdc80d, "vectors: an issuer without
         # a request key, under a required and an optional response key
         # (OpenID4VCI 1.0 §8.2)", f659adbc, "fix: a response key rides an
         # encrypted Credential Request (OpenID4VCI 1.0 §8.2)", and rc2/d5
         # 300efe97, "fix: d.vp.jarm-refusal-not-sent sends the plain error
         # (OpenID4VP 1.0 §8.3.1)", on top of a6801b68 (engine-vectors PR
-        # #8). This pin needs the engine-vectors pull request of branch
-        # d6, which carries the four commits and opens beside this one:
-        # the fetch below finds the revision once it is pushed.
+        # #8). This pin needs the engine-vectors pull request that
+        # carries the five commits and opens beside this one: the fetch
+        # below finds the revision once it is pushed.
         env:
-          ENGINE_VECTORS_REV: a3fff4137d8e9a67213de48a1f701b49f92662e7
+          ENGINE_VECTORS_REV: 2506353d19cb116559c3e66d1b46d6220b1e6ddb
         run: |
           set -euo pipefail
           dir="$(dirname "$GITHUB_WORKSPACE")/engine-vectors"

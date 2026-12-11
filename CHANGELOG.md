@@ -1436,7 +1436,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key pin the §8.2 rule: a required response key refuses the request, and an optional one stays
   out of the plain request. An `http_out` step's `json_absent` lists JSON Pointers (RFC 6901)
   that must resolve to nothing in the request body; the optional-key vector names
-  `/credential_response_encryption`. CI runs engine-vectors at a3fff413.
+  `/credential_response_encryption`. CI runs engine-vectors at 2506353d.
 - engine-oid4vp keeps each answer to the core with the ask it answers, and finds it by the ask:
   the trust decisions, phase 2's fetches, and each round's signatures and format outputs. It
   matched them by position. A round that answered and left a listed ask unasked ends the flow.
@@ -1907,7 +1907,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
     names both formats.
   - An offered configuration without a `format` refuses the flow before the token request, so the
     grant stays unspent. The reason names the configuration. `main` issued that credential and
-    reported `""` as its `format`.
+    reported `""` as its `format`. engine-vectors d7 gives `"format": "dc+sd-jwt"` to the 26 VCI
+    configurations that had none.
   - engine-core resolves the offered configurations once, before the grant. The result is an
     `OfferedConfigurations`, and each of its `OfferedConfiguration`s has a `format`. These
     functions take it in place of the offered ids:
