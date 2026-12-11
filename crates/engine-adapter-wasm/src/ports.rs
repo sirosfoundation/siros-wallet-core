@@ -735,35 +735,29 @@ fn web_stub_set_timeout(resolve: &js_sys::Function, duration_ms: u64) {
     }
 }
 
-/// The flow stash behind optional JS callbacks: `get(key) ->
-/// Promise<string?>`, `put(key, value, ttlSecs)`, `del(key)` — the
-/// authorization-code resume and the session records survive a page
-/// reload when the page persists them. `ttlSecs` is the entry's time to
-/// live in seconds, `undefined` for none: the page drops the entry once
-/// it passes. Without the callbacks the stash is in-memory.
-pub struct JsKeyValue {
-    #[allow(missing_docs)]
-    pub get: Option<js_sys::Function>,
-    #[allow(missing_docs)]
-    pub put: Option<js_sys::Function>,
-    #[allow(missing_docs)]
-    pub del: Option<js_sys::Function>,
-    memory: std::sync::Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>,
+/// The flow stash: the authorization-code resume and the session records. They survive a page
+/// reload when the page persists them through its `kv` callbacks.
+pub enum JsKeyValue {
+    /// The page's three callbacks: `get(key) -> Promise<string?>`, `put(key, value, ttlSecs)` and
+    /// `del(key)`. `ttlSecs` is the entry's time to live in seconds, `undefined` for none: the
+    /// page drops the entry once it passes.
+    Page {
+        #[allow(missing_docs)]
+        get: js_sys::Function,
+        #[allow(missing_docs)]
+        put: js_sys::Function,
+        #[allow(missing_docs)]
+        del: js_sys::Function,
+    },
+    /// The engine's memory, for a page that gives no `kv`.
+    Memory(std::sync::Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>),
 }
 
 impl JsKeyValue {
-    /// The persistence over the page's optional callbacks.
-    pub fn new(
-        get: Option<js_sys::Function>,
-        put: Option<js_sys::Function>,
-        del: Option<js_sys::Function>,
-    ) -> Self {
-        Self {
-            get,
-            put,
-            del,
-            memory: std::sync::Mutex::new(rustc_hash::FxHashMap::default()),
-        }
+    /// The stash in the engine's memory.
+    #[must_use]
+    pub fn memory() -> Self {
+        Self::Memory(std::sync::Mutex::new(rustc_hash::FxHashMap::default()))
     }
 }
 
@@ -797,16 +791,18 @@ impl KeyValue for JsKeyValue {
     /// `get(key)`: the stored string, or `null` or `undefined` for none. Any other answer, a
     /// throw or a rejection fails the read.
     async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError> {
-        let Some(get) = &self.get else {
-            return Ok(self
-                .memory
-                .lock()
-                .map_err(|err| KeyValueError(err.to_string()))?
-                .get(key)
-                .map(|value| KeyValueEntry {
-                    value: value.clone(),
-                    ttl_secs: None,
-                }));
+        let get = match self {
+            Self::Page { get, .. } => get,
+            Self::Memory(memory) => {
+                return Ok(memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .get(key)
+                    .map(|value| KeyValueEntry {
+                        value: value.clone(),
+                        ttl_secs: None,
+                    }))
+            }
         };
         let answer = kv_call("get", get, js_sys::Array::of1(&JsValue::from_str(key))).await?;
         if answer.is_null() || answer.is_undefined() {
@@ -823,12 +819,15 @@ impl KeyValue for JsKeyValue {
 
     /// `put(key, value, ttlSecs)`: the value is UTF-8 text, as `get` answers it.
     async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError> {
-        let Some(put) = &self.put else {
-            self.memory
-                .lock()
-                .map_err(|err| KeyValueError(err.to_string()))?
-                .insert(key.to_owned(), entry.value);
-            return Ok(());
+        let put = match self {
+            Self::Page { put, .. } => put,
+            Self::Memory(memory) => {
+                memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .insert(key.to_owned(), entry.value);
+                return Ok(());
+            }
         };
         let value = String::from_utf8(entry.value)
             .map_err(|err| KeyValueError(format!("the entry of {key} is no UTF-8: {err}")))?;
@@ -841,12 +840,15 @@ impl KeyValue for JsKeyValue {
     }
 
     async fn delete(&self, key: &str) -> Result<(), KeyValueError> {
-        let Some(del) = &self.del else {
-            self.memory
-                .lock()
-                .map_err(|err| KeyValueError(err.to_string()))?
-                .remove(key);
-            return Ok(());
+        let del = match self {
+            Self::Page { del, .. } => del,
+            Self::Memory(memory) => {
+                memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .remove(key);
+                return Ok(());
+            }
         };
         kv_call("del", del, js_sys::Array::of1(&JsValue::from_str(key)))
             .await

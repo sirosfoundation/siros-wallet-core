@@ -165,12 +165,15 @@ export interface Resolution {
   metadata: JsonValue;
 }
 
-/** The flow stash and the WMP sessions' records: text by key. */
+/**
+ * The flow stash and the WMP sessions' records: text by key. The three callbacks go together: the
+ * engine refuses a `kv` that gives some of them.
+ */
 export interface FlowStash {
-  get?(key: string): Promise<string | null>;
+  get(key: string): Promise<string | null>;
   /** `ttlSecs`: the entry's time to live, when it has one. */
-  put?(key: string, value: string, ttlSecs?: number): Promise<void>;
-  del?(key: string): Promise<void>;
+  put(key: string, value: string, ttlSecs?: number): Promise<void>;
+  del(key: string): Promise<void>;
 }
 
 /** An ask that names its flow alone. */

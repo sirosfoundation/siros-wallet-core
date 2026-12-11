@@ -514,6 +514,31 @@ fn a_partial_set_of_the_core_paths_callbacks_fails_the_construction() {
     }
 }
 
+/// Catches a partial `kv`, whose missing callbacks would keep their records in memory alone: a
+/// `kv` without `del` deletes a closed session's record in memory, and a reload restores it.
+#[wasm_bindgen_test]
+fn a_partial_kv_fails_the_construction() {
+    let config = config();
+    let kv = js_sys::Object::new();
+    for name in ["get", "put"] {
+        js_sys::Reflect::set(
+            &kv,
+            &JsValue::from_str(name),
+            &js_sys::Function::new_with_args("", "return Promise.resolve(null);"),
+        )
+        .expect("set the kv callback");
+    }
+    js_sys::Reflect::set(&config, &JsValue::from_str("kv"), &kv).expect("set the kv");
+    let refused = WasmEngine::new(config.into())
+        .err()
+        .and_then(|err| err.as_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("without [\"del\"]"),
+        "the construction answered {refused:?}"
+    );
+}
+
 /// A page whose issuer offers two configurations, `Degree` and `Diploma`. The fetch records
 /// each credential request's configuration in `globalThis[record]`.
 fn two_configuration_config(record: &str, selection: Option<&str>) -> JsValue {
@@ -861,7 +886,12 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
         r#"(globalThis.__kv_ttls = globalThis.__kv_ttls || []).push(key + "=" + String(ttl));
         return Promise.resolve();"#,
     );
-    let kv = JsKeyValue::new(None, Some(put), None);
+    let unused = || js_sys::Function::new_with_args("", "return Promise.resolve(null);");
+    let kv = JsKeyValue::Page {
+        get: unused(),
+        put,
+        del: unused(),
+    };
     kv.put(
         "lives",
         KeyValueEntry {
