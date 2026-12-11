@@ -238,11 +238,41 @@ pub fn issue_bound(view: &Node<'_>, device_key: &Value) -> Result<Vec<u8>, Issue
 ///
 /// [`issue`]'s.
 pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<Vec<u8>, IssueError> {
-    let x5chain = match chain {
+    issued(
+        view,
+        |_, value| Ok(cbor::of_json(value)?),
+        x5chain(chain),
+        None,
+    )
+}
+
+/// [`issue_bound`] whose IssuerAuth's `x5chain` holds the DER certificates `chain`, as
+/// [`issue_chained`] writes it: a bound credential that a registration reads with its issuer
+/// chain.
+///
+/// # Errors
+///
+/// As [`issue`].
+pub fn issue_bound_chained(
+    view: &Node<'_>,
+    device_key: &Value,
+    chain: &[Vec<u8>],
+) -> Result<Vec<u8>, IssueError> {
+    issued(
+        view,
+        |_, value| Ok(cbor::of_json(value)?),
+        x5chain(chain),
+        Some(device_key),
+    )
+}
+
+/// The `x5chain` of the DER certificates `chain`, the signer's first: one certificate as a byte
+/// string, more as an array of them (RFC 9360 §2).
+fn x5chain(chain: &[Vec<u8>]) -> Value {
+    match chain {
         [one] => Value::Bytes(one.clone()),
         more => Value::Array(more.iter().cloned().map(Value::Bytes).collect()),
-    };
-    issued(view, |_, value| Ok(cbor::of_json(value)?), x5chain, None)
+    }
 }
 
 fn issued(

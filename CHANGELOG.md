@@ -338,7 +338,10 @@ These points wait for Leif Johansson, and this release changes no code for them:
   ES256K, EdDSA, Ed25519, Ed448 and the three ML-DSA sets. A signature that does not verify ends
   the flow with an error, and no presentation leaves. The registration refuses a bound credential
   whose holder key the check cannot read, such as a device key off its curve
-  (`ProjectionError::HolderKey`). siros-testkit's stand-in issuers bind a P-256 or P-384
+  (`ProjectionError::HolderKey`). An item-layout credential's `zkp_req` form asks ES256 under its
+  device key. Another device key leaves that form out (`RefusedForm::ZkpReq`), and the credential
+  registers under `mso_mdoc`. The nym_auth rulebook requires a P-256 device key ("Item layout").
+  siros-testkit's stand-in issuers bind a P-256 or P-384
   credential to its test holder keys (`siros_testkit::holder`), and `issue_bound` binds one to a
   key the test made.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
@@ -679,9 +682,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - engine-host-match writes siros-ts12's reserving `ts12` document (`siros_ts12::reserving`), which
   lists no type, for an SCA attestation whose types siros-ts12 refuses to compose. The credential
   registers, stays reserved for TS12's entries and answers none (rb-sca-iban §9).
-  `Forms::ts12_refused` and `Projection::ts12_refused` carry the refusal. The SDK's
-  `Registration::Registered` gains `ts12_refused`, and the wasm `registerCredential` answer
-  `ts12Refused`.
+  `Forms::refused` and `Projection::refused` carry the refusal as `RefusedForm::Ts12`. The SDK's
+  `Registration::Registered` gains `refused`, a list of `RefusedForm` records, each a form and its
+  reason. The wasm `registerCredential` answer gains `refused` in the same shape.
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`

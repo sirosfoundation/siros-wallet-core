@@ -42,7 +42,7 @@ pub struct StoredCredential {
 }
 
 /// `registerCredential`'s answer for a format the core path reads, as the page receives it:
-/// `{registered, ts12Refused?}` or `{unusable}`.
+/// `{registered, refused?}` or `{unusable}`.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum Answer {
@@ -51,10 +51,9 @@ enum Answer {
     Registered {
         /// The forms.
         registered: Vec<RegisteredCredential>,
-        /// siros-ts12's refusal of an SCA attestation's Type Metadata, whose `ts12` document the
-        /// registration left out: the credential answers no TS12 entry.
-        #[serde(rename = "ts12Refused", skip_serializing_if = "Option::is_none")]
-        ts12_refused: Option<String>,
+        /// The forms the registration left out, each with its reason.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<Refused>,
     },
     /// The credential, or a document resolved beside it, does not register, so the credential
     /// is unusable: the rule the registration found broken.
@@ -64,10 +63,20 @@ enum Answer {
     },
 }
 
+/// A form of a credential that the registration left out, as the page receives it: the form,
+/// `ts12` or `zkp_req`, and the rule the registration found broken.
+#[derive(serde::Serialize)]
+struct Refused {
+    /// The form ([`engine_host_match::RefusedForm::form`]).
+    form: &'static str,
+    /// The rule.
+    reason: String,
+}
+
 /// `registerCredential(credential, trustStore, now)`: the registration of the page's stored
 /// credential as the core reads it, `{registered}` with an array of engine-ports'
-/// `RegisteredCredential` and, when siros-ts12 refused its Type Metadata, `ts12Refused` with the
-/// rule, or `{unusable}` with the reason the credential does not register.
+/// `RegisteredCredential` and, when the registration left a form out, `refused` with each form
+/// and its rule, or `{unusable}` with the reason the credential does not register.
 /// `null` for a format the core path holds no plug-in for. The page puts each registered form in
 /// its `wallet` answer. An item-layout mdoc of a `docType` other than nym_auth's registers under
 /// `mso_mdoc` and `zkp_req` (nym_auth rulebook, "Non-disclosure"). The page leaves out each
@@ -126,7 +135,13 @@ pub fn register_credential(
     };
     let answer = match register(&store, &resolved, Provisioned { trust: &trust, now }) {
         Some(Registration::Registered(mut forms)) => Answer::Registered {
-            ts12_refused: forms.ts12_refused.take().map(|refused| refused.to_string()),
+            refused: std::mem::take(&mut forms.refused)
+                .into_iter()
+                .map(|refused| Refused {
+                    form: refused.form(),
+                    reason: refused.to_string(),
+                })
+                .collect(),
             registered: forms.into_iter().collect(),
         },
         Some(Registration::Unusable(refusal)) => Answer::Unusable {

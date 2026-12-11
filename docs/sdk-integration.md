@@ -250,9 +250,14 @@ val credentials = store.all().flatMap { held ->
   registration then writes the `ts12` document, and the core path presents TS12's four types for
   the credential. The app resolves each `claims_uri` and `ui_labels_uri` into its member before it
   registers. A member left unresolved, or a definition that breaks TS12 §3.3, gives the reserving
-  `ts12` document, which lists no type: `Registered`'s `ts12_refused` names the rule. The
-  credential stays reserved for TS12's entries and answers none, because an SCA attestation is
-  "exclusively used in presentation scenarios where transaction data is present" (rb-sca-iban §9).
+  `ts12` document, which lists no type: `Registered`'s `refused` holds the form `ts12` and the
+  rule. The credential stays reserved for TS12's entries and answers none, because an SCA
+  attestation is "exclusively used in presentation scenarios where transaction data is present"
+  (rb-sca-iban §9).
+- An item-layout mdoc of another `docType` registers under `mso_mdoc` and `zkp_req`. Its
+  `zkp_req` form asks ES256 under the device key, which the nym_auth rulebook requires on P-256
+  ("Item layout"). Another device key leaves that form out: `Registered`'s `refused` holds the
+  form `zkp_req` and the rule, and the credential presents under `mso_mdoc`.
 
 #### The wording
 

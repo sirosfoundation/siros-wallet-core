@@ -99,8 +99,8 @@ fn attestation(sca: bool) -> RegisteredCredential {
         Some(Registration::Registered(engine_host_match::Forms {
             credential,
             zkp_req: None,
-            ts12_refused: None,
-        })) => credential,
+            refused,
+        })) if refused.is_empty() => credential,
         other => panic!("the attestation registers in its one format: {other:?}"),
     }
 }
@@ -491,8 +491,14 @@ async fn an_sca_attestation_whose_types_do_not_compose_stays_reserved() {
         Some(Registration::Registered(engine_host_match::Forms {
             credential,
             zkp_req: None,
-            ts12_refused: Some(_),
-        })) => credential,
+            refused,
+        })) if matches!(
+            refused.as_slice(),
+            [engine_host_match::RefusedForm::Ts12 { .. }]
+        ) =>
+        {
+            credential
+        }
         other => panic!("the attestation registers, its types refused: {other:?}"),
     };
     // The request for the attestation's type, without transaction data.

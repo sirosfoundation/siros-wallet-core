@@ -54,10 +54,8 @@ pub enum Registration {
         /// Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
         /// `credentials` of the app's `request_wallet` answer.
         credentials: Vec<String>,
-        /// siros-ts12's refusal of an SCA attestation's Type Metadata. The registration holds the
-        /// reserving `ts12` document, which lists no type: the credential stays reserved for
-        /// TS12's entries and answers none.
-        ts12_refused: Option<String>,
+        /// The forms the registration left out, each with its reason.
+        refused: Vec<RefusedForm>,
     },
     /// The credential, or a document resolved beside it, does not register, so the credential
     /// is unusable. The app leaves it out of the answer.
@@ -65,6 +63,21 @@ pub enum Registration {
         /// The rule the registration found broken.
         reason: String,
     },
+}
+
+/// A form of a credential that the registration left out, and why. The credential registers
+/// under its other forms.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct RefusedForm {
+    /// The form:
+    /// - `ts12`: siros-ts12 refused an SCA attestation's Type Metadata. The registration holds
+    ///   the reserving `ts12` document, which lists no type: the credential stays reserved for
+    ///   TS12's entries and answers none.
+    /// - `zkp_req`: the engine verifies no ES256 signature under an item-layout credential's
+    ///   device key. The credential registers under `mso_mdoc` alone.
+    pub form: String,
+    /// The rule the registration found broken.
+    pub reason: String,
 }
 
 /// Why the call gave no registration.
@@ -138,14 +151,20 @@ pub fn register_credential(
     register(&store, &resolved, Provisioned { trust: &trust, now })
         .map(|registration| match registration {
             engine_host_match::Registration::Registered(mut forms) => {
-                let ts12_refused = forms.ts12_refused.take().map(|refused| refused.to_string());
+                let refused = std::mem::take(&mut forms.refused)
+                    .into_iter()
+                    .map(|refused| RefusedForm {
+                        form: refused.form().to_owned(),
+                        reason: refused.to_string(),
+                    })
+                    .collect();
                 forms
                     .into_iter()
                     .map(|form| serde_json::to_string(&form))
                     .collect::<Result<Vec<_>, _>>()
                     .map(|credentials| Registration::Registered {
                         credentials,
-                        ts12_refused,
+                        refused,
                     })
                     .map_err(|e| RegistrationError::Encoding(e.to_string()))
             }

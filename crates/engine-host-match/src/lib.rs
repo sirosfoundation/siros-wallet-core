@@ -23,7 +23,9 @@
 //! A bound credential registers when the engine verifies a signature under its holder key
 //! ([`signature`]): its presentation asks the host's signature, which the engine checks after the
 //! End-User's consent. Another holder key makes the credential unusable
-//! ([`ProjectionError::HolderKey`]).
+//! ([`ProjectionError::HolderKey`]). An item-layout credential's `zkp_req` form asks an ES256
+//! signature of its device key. Another device key leaves that form out
+//! ([`RefusedForm::ZkpReq`]), and the credential registers under `mso_mdoc`.
 //!
 //! Beside the view and the document, the registration records:
 //! - whether the credential is bound: the store names a key for it, and the credential binds one
@@ -125,10 +127,50 @@ pub struct Forms {
     /// The same credential under `zkp_req`, beside its `mso_mdoc` form: an item-layout
     /// credential of another `docType` (the module documentation).
     pub zkp_req: Option<RegisteredCredential>,
-    /// siros-ts12's refusal of the SCA attestation's Type Metadata. The registration then holds
-    /// siros-ts12's reserving `ts12` document, which lists no type: the credential stays
-    /// reserved for TS12's entries and answers none (rb-sca-iban §9; TS12 §3.2 step 2).
-    pub ts12_refused: Option<Box<ProjectionError>>,
+    /// The forms the registration leaves out, each with its reason. The credential registers
+    /// under the others.
+    pub refused: Vec<RefusedForm>,
+}
+
+/// A form of a credential that the registration leaves out, with its reason.
+#[derive(Debug, thiserror::Error)]
+pub enum RefusedForm {
+    /// siros-ts12 writes no `ts12` document from the SCA attestation's Type Metadata: its
+    /// `transaction_data_types` break TS12 §3.3 or §4.1. The registration then holds siros-ts12's
+    /// reserving `ts12` document, which lists no type: the credential stays reserved for TS12's
+    /// entries and answers none (rb-sca-iban §9; TS12 §3.2 step 2).
+    #[error("credential {credential}: {cause}")]
+    Ts12 {
+        /// The credential.
+        credential: String,
+        /// siros-ts12's refusal.
+        #[source]
+        cause: siros_ts12::ComposeError,
+    },
+    /// The engine verifies no ES256 signature under the device key of an item-layout credential
+    /// of another `docType`, so its `zkp_req` form leaves. The nym_auth rulebook requires a P-256
+    /// device key of the item layout ("Item layout"). The credential registers under `mso_mdoc`.
+    #[error(
+        "credential {credential}: its zkp_req form needs a P-256 device key (nym_auth rulebook, \"Item layout\"): {cause}"
+    )]
+    ZkpReq {
+        /// The credential.
+        credential: String,
+        /// Why the engine verifies no ES256 signature under the device key.
+        #[source]
+        cause: signature::Unverifiable,
+    },
+}
+
+impl RefusedForm {
+    /// The form's name: the `ts12` document, or the `zkp_req` format.
+    #[must_use]
+    pub const fn form(&self) -> &'static str {
+        match self {
+            Self::Ts12 { .. } => siros_ts12::DOCUMENT,
+            Self::ZkpReq { .. } => ZKP_REQ,
+        }
+    }
 }
 
 impl IntoIterator for Forms {
@@ -173,9 +215,9 @@ pub struct Projection {
     pub credentials: Vec<RegisteredCredential>,
     /// The credentials the registration refuses, each with its reason.
     pub unusable: Vec<ProjectionError>,
-    /// siros-ts12's refusals of the Type Metadata of credentials that register, each holding the
-    /// reserving `ts12` document ([`Forms::ts12_refused`]).
-    pub ts12_refused: Vec<ProjectionError>,
+    /// The forms left out of credentials that register, each with its reason
+    /// ([`Forms::refused`]).
+    pub refused: Vec<RefusedForm>,
 }
 
 impl FromIterator<Registration> for Projection {
@@ -184,9 +226,7 @@ impl FromIterator<Registration> for Projection {
         for registration in registrations {
             match registration {
                 Registration::Registered(mut forms) => {
-                    projection
-                        .ts12_refused
-                        .extend(forms.ts12_refused.take().map(|refused| *refused));
+                    projection.refused.append(&mut forms.refused);
                     projection.credentials.extend(forms);
                 }
                 Registration::Unusable(refusal) => projection.unusable.push(refusal),
@@ -258,16 +298,6 @@ pub enum ProjectionError {
         member: &'static str,
         /// The reason.
         cause: String,
-    },
-    /// siros-ts12 writes no `ts12` document from the Type Metadata: its `transaction_data_types`
-    /// break TS12 §3.3 or §4.1.
-    #[error("credential {credential}: {cause}")]
-    Ts12 {
-        /// The credential.
-        credential: String,
-        /// siros-ts12's refusal.
-        #[source]
-        cause: siros_ts12::ComposeError,
     },
     /// The engine verifies no signature of the credential's holder key: its algorithm, or its
     /// key ([`signature::SignatureCheck::of`]). The host's signature would end its
@@ -347,7 +377,7 @@ struct Signs {
 struct Parts {
     form: Form,
     zkp_req: Option<Form>,
-    ts12_refused: Option<Box<ProjectionError>>,
+    refused: Vec<RefusedForm>,
     holder: Holder,
     chain: Option<IssuerChain>,
     validity: (Option<f64>, Option<f64>),
@@ -396,18 +426,30 @@ fn registered(
         _ => Holder::Unbound,
     };
     // A bound credential's presentation asks the host's signature, which the engine verifies
-    // under the holder key after the consent: a key it cannot verify under is refused here.
+    // under the holder key after the consent: a key it cannot verify under is refused here. The
+    // credential's own form decides whether it registers. An item-layout credential's `zkp_req`
+    // form leaves alone, and the credential registers under `mso_mdoc`.
+    let mut refused = registration.refused;
+    let mut zkp_req = registration.zkp_req;
     if holder == Holder::Bound {
-        for signs in std::iter::once(&registration.form)
-            .chain(registration.zkp_req.as_ref())
-            .filter_map(|form| form.signs.as_ref())
-        {
+        if let Some(signs) = registration.form.signs.as_ref() {
             signature::SignatureCheck::of(&signs.alg, &signs.key).map_err(|cause| {
                 ProjectionError::HolderKey {
                     credential: id.to_owned(),
                     cause,
                 }
             })?;
+        }
+        let unverifiable = zkp_req
+            .as_ref()
+            .and_then(|form| form.signs.as_ref())
+            .and_then(|signs| signature::SignatureCheck::of(&signs.alg, &signs.key).err());
+        if let Some(cause) = unverifiable {
+            zkp_req = None;
+            refused.push(RefusedForm::ZkpReq {
+                credential: id.to_owned(),
+                cause,
+            });
         }
     }
     let facts = IssuerFacts::at(
@@ -452,8 +494,8 @@ fn registered(
     };
     Ok(Some(Forms {
         credential: credential(registration.form)?,
-        zkp_req: registration.zkp_req.map(credential).transpose()?,
-        ts12_refused: registration.ts12_refused,
+        zkp_req: zkp_req.map(credential).transpose()?,
+        refused,
     }))
 }
 
@@ -537,20 +579,20 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
     // A `ts12` document siros-ts12 refuses to compose gives way to the reserving document, which
     // lists no type, and the refusal travels with the registration. The SCA attestation stays
     // reserved for TS12's entries and answers none (rb-sca-iban §9).
-    let ts12_refused = match &resolved.metadata {
-        Some(metadata) => match ts12(id, &view, metadata)? {
-            Ts12::Other => None,
-            Ts12::Composed(composed) => {
-                documents.push((siros_ts12::DOCUMENT, composed));
-                None
-            }
-            Ts12::Uncomposed { reserving, refused } => {
+    let mut refused = Vec::new();
+    if let Some(metadata) = &resolved.metadata {
+        match ts12(id, &view, metadata)? {
+            Ts12::Other => {}
+            Ts12::Composed(composed) => documents.push((siros_ts12::DOCUMENT, composed)),
+            Ts12::Uncomposed {
+                reserving,
+                refused: ts12_refused,
+            } => {
                 documents.push((siros_ts12::DOCUMENT, reserving));
-                Some(refused)
+                refused.push(ts12_refused);
             }
-        },
-        None => None,
-    };
+        }
+    }
     let signs = match registered.holder() {
         Holder::Bound => Some(kb_signs(id, &view, &parsed)?),
         Holder::Unbound => None,
@@ -563,7 +605,7 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
             signs,
         },
         zkp_req: None,
-        ts12_refused,
+        refused,
         holder: registered.holder(),
         chain,
         validity,
@@ -631,7 +673,7 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     Ok(Parts {
         form,
         zkp_req,
-        ts12_refused: None,
+        refused: Vec::new(),
         holder: Holder::Bound,
         chain,
         validity,
@@ -648,7 +690,7 @@ enum Ts12 {
     /// lists no type, and siros-ts12's refusal.
     Uncomposed {
         reserving: Vec<u8>,
-        refused: Box<ProjectionError>,
+        refused: RefusedForm,
     },
 }
 
@@ -689,10 +731,10 @@ fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Ts12, Projection
             })?;
             Ok(Ts12::Uncomposed {
                 reserving: reserving.content().as_bytes().to_vec(),
-                refused: Box::new(ProjectionError::Ts12 {
+                refused: RefusedForm::Ts12 {
                     credential: id.to_owned(),
                     cause,
-                }),
+                },
             })
         }
     }

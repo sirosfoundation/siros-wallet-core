@@ -424,8 +424,19 @@ export interface RegisteredCredential {
  * registered form in `wallet`, and leaves an unusable credential out.
  */
 export type Registration =
-  | { registered: RegisteredCredential[]; ts12Refused?: string }
+  | { registered: RegisteredCredential[]; refused?: RefusedForm[] }
   | { unusable: string };
+
+/**
+ * A form the registration left out, and why. The credential registers under its other forms.
+ * `ts12`: siros-ts12 refused an SCA attestation's Type Metadata; the reserving `ts12` document
+ * lists no type. `zkp_req`: the engine verifies no ES256 signature under an item-layout
+ * credential's device key.
+ */
+export interface RefusedForm {
+  form: "ts12" | "zkp_req";
+  reason: string;
+}
 
 export interface RegisteredDocument {
   key: string;

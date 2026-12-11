@@ -8,8 +8,8 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_host_match::{
-    register, state_wallet, store_wallet, Projection, ProjectionError, Provisioned, Registration,
-    Resolved, StoreCredential,
+    register, state_wallet, store_wallet, Projection, ProjectionError, Provisioned, RefusedForm,
+    Registration, Resolved, StoreCredential,
 };
 use engine_ports::RegisteredCredential;
 use serde_json::{json, Value};
@@ -902,7 +902,7 @@ fn the_legacy_typ_registers_and_presents() {
 
 /// TS12 §4.1: a `claims_uri` names a document the wallet fetches at registration. Type Metadata
 /// whose `_uri` member the app did not resolve gives the reserving `ts12` document, which lists
-/// no type, and the refusal names the URL (`Forms::ts12_refused`). TS12 §3's `category` still
+/// no type, and the refusal names the URL (`Forms::refused`). TS12 §3's `category` still
 /// makes the credential an SCA attestation, which rb-sca-iban §9 keeps for presentations with
 /// transaction data.
 #[test]
@@ -944,8 +944,8 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_reserved() 
         json!({"transaction_data_types": {}}),
         "the reserving document lists no type"
     );
-    let Some(ProjectionError::Ts12 { credential, cause }) = forms.ts12_refused.as_deref() else {
-        panic!("the refusal travels: {:?}", forms.ts12_refused);
+    let [RefusedForm::Ts12 { credential, cause }] = forms.refused.as_slice() else {
+        panic!("the refusal travels: {:?}", forms.refused);
     };
     assert_eq!(credential, "sca");
     assert!(

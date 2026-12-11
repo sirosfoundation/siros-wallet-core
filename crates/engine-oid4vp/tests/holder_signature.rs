@@ -12,10 +12,11 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
-    context, link, ok, payload, pid_query, signed_object, start, verifier_key, wallet, Acts, Http,
-    Legacy, Log, Signer, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    context, link, ok, payload, pid_query, signed_object, start, verifier_key, wallet, wallet_of,
+    Acts, Http, Legacy, Log, Signer, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
+use engine_ports::WalletResult;
 use serde_json::{json, Value};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::json::Node;
@@ -173,7 +174,7 @@ fn held(format: &Format, alg: &str, key: &Key) -> (Held, Value) {
 /// The row's presentation on the core path over a host that signs with the row's key, or forges
 /// when `forges` holds: the forms the Verifier received, and the completion or the flow's error.
 async fn presented(
-    held: &Held,
+    wallet: WalletResult,
     query: &Value,
     signs: &Signer,
     forges: bool,
@@ -190,12 +191,8 @@ async fn presented(
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
     ));
-    let host = WalletHost::new(
-        Arc::clone(&log),
-        Some(wallet(std::slice::from_ref(held))),
-        Acts::Return,
-    )
-    .signing(Arc::clone(signs));
+    let host =
+        WalletHost::new(Arc::clone(&log), Some(wallet), Acts::Return).signing(Arc::clone(signs));
     let host = Arc::new(if forges { host.forging() } else { host });
     let sink = Arc::new(Sink::default());
     let legacy = Arc::new(Legacy::default());
@@ -229,7 +226,13 @@ async fn the_holder_signature_verifies_and_a_forged_one_ends_the_flow_with_nothi
     let mut failed = Vec::new();
     for (row, format, alg, key) in rows {
         let (held, query) = held(&format, alg, &key);
-        let (posted, outcome) = presented(&held, &query, &key.signs, false).await;
+        let (posted, outcome) = presented(
+            wallet(std::slice::from_ref(&held)),
+            &query,
+            &key.signs,
+            false,
+        )
+        .await;
         let honest = outcome.map(|completion| completion["presented"].clone());
         if honest != Ok(json!(true)) || posted.len() != 1 {
             failed.push(format!(
@@ -238,7 +241,13 @@ async fn the_holder_signature_verifies_and_a_forged_one_ends_the_flow_with_nothi
             ));
         }
 
-        let (posted, outcome) = presented(&held, &query, &key.signs, true).await;
+        let (posted, outcome) = presented(
+            wallet(std::slice::from_ref(&held)),
+            &query,
+            &key.signs,
+            true,
+        )
+        .await;
         let ends = outcome
             .err()
             .is_some_and(|error| error.contains("does not verify under the holder key"));
@@ -250,4 +259,69 @@ async fn the_holder_signature_verifies_and_a_forged_one_ends_the_flow_with_nothi
         }
     }
     assert!(failed.is_empty(), "failing rows: {failed:#?}");
+}
+
+/// An item-layout mDL, its `eu.nym_auth.v1` namespace holding `bsc` and `psc`, bound to an
+/// Ed25519 device key. Its `zkp_req` form asks ES256 under that key, which the nym_auth rulebook
+/// requires on P-256 ("Item layout"). engine-host-match leaves that form out and reports it. The
+/// credential registers under `mso_mdoc`, and the `given_name` query presents it with an EdDSA
+/// device signature.
+#[tokio::test]
+async fn an_item_layout_credential_whose_device_key_signs_no_es256_presents_as_mso_mdoc() {
+    let key = ed25519();
+    let view = r#"{"type": "org.iso.18013.5.1.mDL", "metadata": {}, "values": {"org.iso.18013.5.1": {"given_name": "Erika"}, "eu.nym_auth.v1": {"bsc": "AAAAAAAAAAAAAAAAAAAAAA", "psc": "AAAAAAAAAAAAAAAAAAAAAA"}}, "issuer_alg": -7, "device_alg": -8, "device_curve": "Ed25519"}"#;
+    let leaf = siros_testkit::x509::Leaf {
+        subject: "SIROS test issuer",
+        point: siros_testkit::x509::point(&[7; 32]).expect("a P-256 scalar"),
+        dns: &[],
+        uris: &[],
+    };
+    let chain = [
+        siros_testkit::x509::certificate(&leaf).expect("the leaf"),
+        siros_testkit::x509::ca_root().expect("the root"),
+    ];
+    let issued = siros_testkit::issuer::issue_bound_chained(
+        &Node::parse(view).expect("the view"),
+        &key.public.cose(-8),
+        &chain,
+    )
+    .expect("the issued mdoc");
+    let trust = siros_trust::TrustStore::parse("[]").expect("the empty store");
+    let registration = engine_host_match::register(
+        &engine_host_match::StoreCredential {
+            store_id: "mdl".to_owned(),
+            format: "mso_mdoc".to_owned(),
+            data: URL_SAFE_NO_PAD.encode(issued),
+            binding_kid: Some("mdl".to_owned()),
+        },
+        &engine_host_match::Resolved::default(),
+        engine_host_match::Provisioned {
+            trust: &trust,
+            now: siros_openid4vp::host::Timestamp(
+                u64::try_from(common::NOW).expect("after the epoch"),
+            ),
+        },
+    );
+    let Some(engine_host_match::Registration::Registered(mut forms)) = registration else {
+        panic!("the mDL registers: {registration:?}");
+    };
+    let refused = std::mem::take(&mut forms.refused);
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [engine_host_match::RefusedForm::ZkpReq { credential, .. }] if credential == "mdl"
+        ),
+        "the zkp_req form is reported: {refused:?}"
+    );
+    let registered: Vec<_> = forms.into_iter().collect();
+    let formats: Vec<&str> = registered.iter().map(|form| form.format.as_str()).collect();
+    assert_eq!(formats, ["mso_mdoc"], "the mso_mdoc form alone");
+
+    let (posted, outcome) = presented(wallet_of(registered), &mdl_query(), &key.signs, false).await;
+    assert_eq!(
+        outcome.map(|completion| completion["presented"].clone()),
+        Ok(json!(true)),
+        "the given_name query presents the mDL"
+    );
+    assert_eq!(posted.len(), 1, "the presentation leaves");
 }

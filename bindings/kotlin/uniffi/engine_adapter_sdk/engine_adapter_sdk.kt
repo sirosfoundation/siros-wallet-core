@@ -4486,6 +4486,53 @@ public object FfiConverterTypeProofJob: FfiConverterRustBuffer<ProofJob> {
 
 
 /**
+ * A form of a credential that the registration left out, and why. The credential registers
+ * under its other forms.
+ */
+data class RefusedForm (
+    /**
+     * The form:
+     * - `ts12`: siros-ts12 refused an SCA attestation's Type Metadata. The registration holds
+     * the reserving `ts12` document, which lists no type: the credential stays reserved for
+     * TS12's entries and answers none.
+     * - `zkp_req`: the engine verifies no ES256 signature under an item-layout credential's
+     * device key. The credential registers under `mso_mdoc` alone.
+     */
+    var `form`: kotlin.String, 
+    /**
+     * The rule the registration found broken.
+     */
+    var `reason`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRefusedForm: FfiConverterRustBuffer<RefusedForm> {
+    override fun read(buf: ByteBuffer): RefusedForm {
+        return RefusedForm(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RefusedForm) = (
+            FfiConverterString.allocationSize(value.`form`) +
+            FfiConverterString.allocationSize(value.`reason`)
+    )
+
+    override fun write(value: RefusedForm, buf: ByteBuffer) {
+            FfiConverterString.write(value.`form`, buf)
+            FfiConverterString.write(value.`reason`, buf)
+    }
+}
+
+
+
+/**
  * The engine's finding on a Verifier's registration certificate. Mirrors
  * `engine_ports::RegistrationFinding`.
  */
@@ -6445,11 +6492,9 @@ sealed class Registration {
          */
         val `credentials`: List<kotlin.String>, 
         /**
-         * siros-ts12's refusal of an SCA attestation's Type Metadata. The registration holds the
-         * reserving `ts12` document, which lists no type: the credential stays reserved for
-         * TS12's entries and answers none.
+         * The forms the registration left out, each with its reason.
          */
-        val `ts12Refused`: kotlin.String?) : Registration() {
+        val `refused`: List<RefusedForm>) : Registration() {
         companion object
     }
     
@@ -6478,7 +6523,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
         return when(buf.getInt()) {
             1 -> Registration.Registered(
                 FfiConverterSequenceString.read(buf),
-                FfiConverterOptionalString.read(buf),
+                FfiConverterSequenceTypeRefusedForm.read(buf),
                 )
             2 -> Registration.Unusable(
                 FfiConverterString.read(buf),
@@ -6493,7 +6538,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
             (
                 4UL
                 + FfiConverterSequenceString.allocationSize(value.`credentials`)
-                + FfiConverterOptionalString.allocationSize(value.`ts12Refused`)
+                + FfiConverterSequenceTypeRefusedForm.allocationSize(value.`refused`)
             )
         }
         is Registration.Unusable -> {
@@ -6510,7 +6555,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
             is Registration.Registered -> {
                 buf.putInt(1)
                 FfiConverterSequenceString.write(value.`credentials`, buf)
-                FfiConverterOptionalString.write(value.`ts12Refused`, buf)
+                FfiConverterSequenceTypeRefusedForm.write(value.`refused`, buf)
                 Unit
             }
             is Registration.Unusable -> {
@@ -8928,6 +8973,34 @@ public object FfiConverterSequenceTypeHeaderPair: FfiConverterRustBuffer<List<He
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeHeaderPair.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRefusedForm: FfiConverterRustBuffer<List<RefusedForm>> {
+    override fun read(buf: ByteBuffer): List<RefusedForm> {
+        val len = buf.getInt()
+        return List<RefusedForm>(len) {
+            FfiConverterTypeRefusedForm.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RefusedForm>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRefusedForm.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RefusedForm>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRefusedForm.write(it, buf)
         }
     }
 }

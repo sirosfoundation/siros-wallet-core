@@ -4254,6 +4254,98 @@ public func FfiConverterTypeProofJob_lower(_ value: ProofJob) -> RustBuffer {
 
 
 /**
+ * A form of a credential that the registration left out, and why. The credential registers
+ * under its other forms.
+ */
+public struct RefusedForm {
+    /**
+     * The form:
+     * - `ts12`: siros-ts12 refused an SCA attestation's Type Metadata. The registration holds
+     * the reserving `ts12` document, which lists no type: the credential stays reserved for
+     * TS12's entries and answers none.
+     * - `zkp_req`: the engine verifies no ES256 signature under an item-layout credential's
+     * device key. The credential registers under `mso_mdoc` alone.
+     */
+    public var form: String
+    /**
+     * The rule the registration found broken.
+     */
+    public var reason: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The form:
+         * - `ts12`: siros-ts12 refused an SCA attestation's Type Metadata. The registration holds
+         * the reserving `ts12` document, which lists no type: the credential stays reserved for
+         * TS12's entries and answers none.
+         * - `zkp_req`: the engine verifies no ES256 signature under an item-layout credential's
+         * device key. The credential registers under `mso_mdoc` alone.
+         */form: String, 
+        /**
+         * The rule the registration found broken.
+         */reason: String) {
+        self.form = form
+        self.reason = reason
+    }
+}
+
+
+
+extension RefusedForm: Equatable, Hashable {
+    public static func ==(lhs: RefusedForm, rhs: RefusedForm) -> Bool {
+        if lhs.form != rhs.form {
+            return false
+        }
+        if lhs.reason != rhs.reason {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(form)
+        hasher.combine(reason)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRefusedForm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RefusedForm {
+        return
+            try RefusedForm(
+                form: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RefusedForm, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.form, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRefusedForm_lift(_ buf: RustBuffer) throws -> RefusedForm {
+    return try FfiConverterTypeRefusedForm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRefusedForm_lower(_ value: RefusedForm) -> RustBuffer {
+    return FfiConverterTypeRefusedForm.lower(value)
+}
+
+
+/**
  * The engine's finding on a Verifier's registration certificate. Mirrors
  * `engine_ports::RegistrationFinding`.
  */
@@ -7472,10 +7564,8 @@ public enum Registration {
          * `credentials` of the app's `request_wallet` answer.
          */credentials: [String], 
         /**
-         * siros-ts12's refusal of an SCA attestation's Type Metadata. The registration holds the
-         * reserving `ts12` document, which lists no type: the credential stays reserved for
-         * TS12's entries and answers none.
-         */ts12Refused: String?
+         * The forms the registration left out, each with its reason.
+         */refused: [RefusedForm]
     )
     /**
      * The credential, or a document resolved beside it, does not register, so the credential
@@ -7499,7 +7589,7 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .registered(credentials: try FfiConverterSequenceString.read(from: &buf), ts12Refused: try FfiConverterOptionString.read(from: &buf)
+        case 1: return .registered(credentials: try FfiConverterSequenceString.read(from: &buf), refused: try FfiConverterSequenceTypeRefusedForm.read(from: &buf)
         )
         
         case 2: return .unusable(reason: try FfiConverterString.read(from: &buf)
@@ -7513,10 +7603,10 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .registered(credentials,ts12Refused):
+        case let .registered(credentials,refused):
             writeInt(&buf, Int32(1))
             FfiConverterSequenceString.write(credentials, into: &buf)
-            FfiConverterOptionString.write(ts12Refused, into: &buf)
+            FfiConverterSequenceTypeRefusedForm.write(refused, into: &buf)
             
         
         case let .unusable(reason):
@@ -10271,6 +10361,31 @@ fileprivate struct FfiConverterSequenceTypeHeaderPair: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeHeaderPair.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRefusedForm: FfiConverterRustBuffer {
+    typealias SwiftType = [RefusedForm]
+
+    public static func write(_ value: [RefusedForm], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRefusedForm.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RefusedForm] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RefusedForm]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRefusedForm.read(from: &buf))
         }
         return seq
     }

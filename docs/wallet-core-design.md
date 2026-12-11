@@ -7869,8 +7869,11 @@ not grow.
   siros-brainpool computes ECDSA on brainpoolP320r1 and brainpoolP512r1, which no RustCrypto crate
   implements. It builds each curve as RustCrypto's bp256 and bp384 do, and Wycheproof's vectors
   gate it. The registration refuses a bound credential whose holder key the check cannot read
-  (`ProjectionError::HolderKey`), so no check fails after the consent. A signature that does not
-  verify ends the flow with an error.
+  (`ProjectionError::HolderKey`), so no check fails after the consent. An item-layout
+  credential's `zkp_req` form asks ES256 under its device key, which the nym_auth rulebook
+  requires on P-256 ("Item layout"). Another device key leaves that form out
+  (`RefusedForm::ZkpReq`), and the credential registers under `mso_mdoc`. A signature that does
+  not verify ends the flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
   credentials, after the End-User's authentication and before `Prepared::prepare`.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
@@ -7915,8 +7918,9 @@ its contract and ends the flow with an error.
   on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member. A
   member it left unresolved, or a definition that breaks TS12 §3.3, gives siros-ts12's reserving
   `ts12` document, which lists no type, and the registration reports siros-ts12's refusal
-  (`Forms::ts12_refused`). The reservation follows TS12 §3's `category` whether or not the types
-  compose (rb-sca-iban §9): the credential stays reserved for TS12's entries, and answers none.
+  (`Forms::refused`, `RefusedForm::Ts12`). The reservation follows TS12 §3's `category` whether
+  or not the types compose (rb-sca-iban §9): the credential stays reserved for TS12's entries,
+  and answers none.
   The answer is a registration under
   each format the credential presents in, each one member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
