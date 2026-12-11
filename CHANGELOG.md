@@ -1410,10 +1410,10 @@ agreement:
   fault names the credential: a title, a description, an issuer line or a value's label that
   breaks the rule of display text, and a literal the schemas read no value of. It left the
   statement out, so the failure surfaced only when a card was drawn.
-- The claims kit's merge refuses a credential display entry without a string `name`
-  (`MergeError::Unnamed`), as `main`'s siros-display refused it. OpenID4VCI 1.0 §12.2.4 and SD-JWT
-  VC §8 make `name` REQUIRED. Such an entry gave the card the wallet's title. `ClaimsView::read`
-  refuses a view holding one as a fault of the wallet's data.
+- A credential display entry without a string `name` is skipped, and the next display source
+  applies (V15). The core composes the display, so it decides by role and ignores what it does
+  not understand. The credential stays usable. OpenID4VCI 1.0 §12.2.4 and SD-JWT VC §8 make
+  `name` REQUIRED in such an entry.
 - A risk signal measured after the wallet's time fails the PaSO response, which names the signal
   (Risk Signals §4.3). Its age clamped to 0 and passed every `max_age`. siros-paso's `respond`
   catches it from any `Paso` module. engine-oid4vp refuses it earlier, at the wallet's read

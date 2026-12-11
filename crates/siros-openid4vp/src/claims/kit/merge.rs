@@ -80,14 +80,6 @@ pub enum MergeError {
         /// The text it states.
         locale: String,
     },
-    /// A credential's display entry holds no string `name`, which OpenID4VCI 1.0 §12.2.4 and
-    /// SD-JWT VC §8 make REQUIRED.
-    #[error("display[{position}] holds no string name")]
-    #[explain(id = "claims_kit.merge.unnamed")]
-    Unnamed {
-        /// The entry's position.
-        position: usize,
-    },
     /// An entry of `claims` holds no claims path pointer (OpenID4VCI Appendix B.2).
     #[error("claims[{position}] holds no claims path pointer")]
     #[explain(id = "claims_kit.merge.path")]
@@ -240,12 +232,9 @@ fn renamed(entry: &Node<'static>, label: &'static str) -> Result<Node<'static>, 
 }
 
 /// The arrays the kit and a merge read: `display` and each claim's a list of objects tagged with
-/// language tags, each claim with a pointer, and each entry of `display` with a string `name`.
+/// language tags, each claim with a pointer.
 fn check(document: &Object<'_>) -> Result<(), MergeError> {
-    if let Some(display) = document.get("display") {
-        tagged_entries(display)?;
-        named_entries(display)?;
-    }
+    document.get("display").map_or(Ok(()), tagged_entries)?;
     let Some(claims) = document.get("claims") else {
         return Ok(());
     };
@@ -262,20 +251,6 @@ fn tagged_entries(display: &Node<'_>) -> Result<(), MergeError> {
     entries("display", display)?
         .iter()
         .try_for_each(|entry| tag_of(entry).map(drop))
-}
-
-/// Each credential display entry holds a string `name` (OpenID4VCI 1.0 §12.2.4, SD-JWT VC §8).
-fn named_entries(display: &Node<'_>) -> Result<(), MergeError> {
-    entries("display", display)?
-        .iter()
-        .enumerate()
-        .try_for_each(|(position, entry)| {
-            entry
-                .get("name")
-                .and_then(Node::as_str)
-                .map(drop)
-                .ok_or(MergeError::Unnamed { position })
-        })
 }
 
 fn entries<'n, 'a>(
@@ -397,6 +372,9 @@ fn one_claim(
 /// the entry's. The format's entries with no `text` follow, where they give way to the kit's next
 /// choice. The kit's Lookup over the result gives the format's entry for every language the format's
 /// entries answer.
+///
+/// An entry without `name` breaks OpenID4VCI 1.0 §12.2.4 and SD-JWT VC §8, which make it REQUIRED.
+/// The kit composes the display, so it skips such an entry, and the credential stays usable (V15).
 fn per_language(
     format: &[Node<'static>],
     issued: &[Node<'static>],
