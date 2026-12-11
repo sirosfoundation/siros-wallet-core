@@ -45,26 +45,41 @@ releases read every rejection as a failure.
 
 ## 5. Update `now`
 
-Answer a finite number of seconds. A `now` that throws, or answers anything else, fails the
-request with `-32603`. The published releases read such an answer as 0.
+1. Answer a finite number of seconds. A `now` that throws, or answers anything else, fails the
+   request with `-32603`. The published releases read such an answer as 0.
+2. Expect the flows to read `now` too. The published releases dated the flows by `Date.now`.
 
-## 6. Key your selection state on the flow
+## 6. Update the flow identifiers and the error codes
+
+1. Read the `txCode` ask's `flow_id` as the started flow. The published releases sent
+   `"oid4vci-token"`.
+2. Handle the new rejections of `wmp.flow.start`:
+   - `-31000` for a start that names a session the engine does not hold. The published releases
+     answered `-31005`.
+   - `-31001` for a start on an expired session. The published releases ran the flow.
+
+## 7. Key your selection state on the flow
 
 Up to 0.18.2, `match` answered a `handle`, and `vp` read it back as `selection_handle`. Key the
 state of each selection on `flow_id` instead.
 
-## 7. Update your TypeScript
+## 8. Update your TypeScript
 
 1. Type the config as `WasmEngineConfig`. The published typings declared `any`.
 2. Cast each result of `engine.request`, which answers `Promise<unknown>`.
 3. Include the `ESNext.Disposable` library, or set `skipLibCheck`. The typings use
    `Symbol.dispose`.
 
-## 8. Register credentials for the standard flow
+## 9. Register credentials for the standard flow
 
 `registerCredential` is new to the npm package. It answers `{registered, refused?}` or
 `{unusable}`, and it refuses a member that `StoredCredential` does not declare. Follow
 [Register the credentials your wallet holds](register-credentials.md).
+
+## 10. Drop `'unsafe-eval'` from your Content Security Policy
+
+The constructor evaluates no code. Remove `'unsafe-eval'` from `script-src`, and keep
+`'wasm-unsafe-eval'`. Follow [Run under a strict Content Security Policy](run-under-strict-csp.md).
 
 The [CHANGELOG](https://github.com/sirosfoundation/siros-wallet-core/blob/main/CHANGELOG.md)
 lists every change.

@@ -122,7 +122,9 @@ server advertises it, or under the policy `requireAuthorizationResponseIssuer`. 
 
 ## Notifications
 
-The engine sends each notification to `onNotification`, as the JSON-RPC text of a message.
+The engine sends each `wmp.flow.progress` and `wmp.flow.complete` to `onNotification`, as the
+JSON-RPC text of a message. Without `onNotification`, it drops them. A failed flow rejects its
+`wmp.flow.start` or `wmp.flow.action` call with the error object.
 
 ### `wmp.flow.progress`
 
@@ -195,8 +197,8 @@ the cause.
 | `-32601` | An unknown method, `wmp.session.authenticate`, or a `wmp.flow.action` on an `oid4vp` flow. |
 | `-32602` | Parameters of the wrong shape, a malformed WMP version, a security mode other than `tls`, or a negative `ttl`. |
 | `-32603` | `now` failed, or a `kv` callback failed for a session method or a flow's registration. |
-| `-31000` | A resume of an unknown session, or with a wrong resumption token. |
-| `-31001` | A resume of an expired session or token. |
-| `-31005` | An unknown `flow_type`, or a start whose session is unknown or did not negotiate the capability. |
+| `-31000` | A resume of an unknown session, or with a wrong resumption token. Also a flow start that names a session the engine does not hold. |
+| `-31001` | A resume of an expired session or token. Also a flow start on an expired session. |
+| `-31005` | An unknown `flow_type`, a flow start that names no session, or a start whose session did not negotiate the capability. |
 | `-31006` | A flow that failed. Also an action or a cancel on an unknown flow. |
 | `-31013` | A WMP version that the engine does not support. `data.supported_versions` lists `0.1`. |

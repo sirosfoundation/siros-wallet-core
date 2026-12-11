@@ -21,7 +21,7 @@ Each block lists, in this order:
 - Any other throw or rejection is an error.
 - The engine reads the answers of `wallet`, `coreConsent`, `authentication`, `act`, `seed` and
   `prove` as JSON. A member that the answer's type does not declare fails the ask.
-- Each ask names its flow in `flow_id`. The `txCode` ask holds `"oid4vci-token"` there.
+- Each ask names its flow in `flow_id`.
 
 The effects use these terms:
 
@@ -367,6 +367,7 @@ entries:
   - `wmp.flow.progress`, at each step of a flow, with `step` and `payload`;
   - `wmp.flow.complete`, at the end of a flow, with its `result`.
 - **Answer:** nothing. The engine ignores an exception that the callback throws.
+- **Without it:** the engine drops the notifications. Each flow runs to its end.
 
 A flow's `wmp.flow.complete` arrives before its `engine.request` call resolves.
 [WMP methods, notifications and errors](methods.md#notifications) gives each result.
@@ -376,9 +377,7 @@ A flow's `wmp.flow.complete` arrives before its `engine.request` call resolves.
 ### `now()`
 
 - **Called:** once at the start of each `engine.request`.
-- **Answer:** the time, in seconds since the Unix epoch. The engine dates each WMP session and
-  its record with it.
+- **Answer:** the time, in seconds since the Unix epoch. The WMP sessions and the flows of that
+  request read it.
 - **Error:** a throw, or an answer that is no finite number, rejects the request with `-32603`.
 - **Without it:** the engine reads `Date.now`.
-
-The flows read `Date.now` in either case.

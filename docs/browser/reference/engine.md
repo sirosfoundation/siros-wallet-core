@@ -94,9 +94,9 @@ Each releases the engine's WebAssembly memory.
 | `host` | `WalletHost` or `"mini"` | yes | Answers the questions for the user and the keys. `"mini"` selects the demo host. |
 | `pdp` | `TrustPdp` | yes | Decides trust: `evaluate`, and the optional `resolve`. |
 | `kv` | `FlowStash` | no | Stores the flow stash and the WMP session records. Without it, the engine's memory holds them, and they end with the page. |
-| `onNotification` | `(message: string) => void` | no | Receives each notification, as JSON-RPC text. |
+| `onNotification` | `(message: string) => void` | no | Receives each notification, as JSON-RPC text. Without it, the engine drops the notifications. |
 | `policy` | `EnginePolicy` | no | The deployment policies. See [Policies](policies.md). |
-| `now` | `() => number` | no | The clock of the WMP sessions, in seconds since the Unix epoch. |
+| `now` | `() => number` | no | The clock, in seconds since the Unix epoch. The WMP sessions and the flows read it. |
 | `wording` | `Wording` | no | The demo host's wording of the consent screens. |
 | `txCode` | `string` | no | The demo host's transaction code. |
 | `openAuthorization` | `(url: string) => Promise<void>` | no | The demo host's navigation to an authorization URL. |
@@ -106,8 +106,8 @@ Each releases the engine's WebAssembly memory.
 [The host's callbacks](callbacks.md) gives the contract of each callback: `fetch`, every member
 of `host`, `pdp`, `kv`, `onNotification` and `now`.
 
-The engine draws its randomness from `crypto.getRandomValues`. Its flows read the time from
-`Date.now`.
+The engine draws its randomness from `crypto.getRandomValues`. Without `now`, it reads the time
+from `Date.now`.
 
 ## The demo host: `host: "mini"`
 
