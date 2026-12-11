@@ -43,11 +43,11 @@ All notable changes to this workspace. The format follows
   identification. Two answers still send the proof without a key, as on `main`:
   - `HostError::Unsupported`, engine-ports' default: the host exposes no key. A page without the
     `signingKey` callback answers it.
-  - `HostError::Declined`: the holder offers no key. An SDK app throws `SdkException.Declined`, a
-    page rejects with `{declined: true}`, and engine-adapter-server reads a WMP client's
-    rejection so.
+  - `HostError::Declined`: the holder offers no key. engine-adapter-sdk answers it when an app
+    throws `SdkException.Cannot` or `SdkException.Declined`, as `main`'s SDK documents. A page
+    rejects with `{declined: true}`. engine-adapter-server reads a WMP client's rejection so.
 
-  An SDK app that throws `SdkException.Cannot` now fails the issuance.
+  Any other exception of an SDK app fails the issuance.
 - A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
   202 opens under the offered key. A plain 202 after an offered key is refused as
   `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
@@ -498,7 +498,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
     `EvaluationResponse` convert to their engine-ports records through `TryFrom`, where `main` had
     `From`. A JSON member that does not parse fails the conversion with its `serde_json::Error`.
     `main`'s `From` read it as `null` or as absent.
-  - An exception outside `SdkException` in an app's callback answers `SdkError::Cannot`.
+  - An exception outside `SdkException` in an app's callback answers `SdkError::Internal`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
     engine: `metadataType`, `requireAuthorizationResponseIssuer`,

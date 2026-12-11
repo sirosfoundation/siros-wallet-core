@@ -731,12 +731,13 @@ impl std::fmt::Display for SdkError {
     }
 }
 
-/// An exception an app's callback raised outside `SdkException`: the host could not answer, for
-/// the exception's text. UniFFI's callback trampoline hands every other exception to this
-/// conversion; without it the engine panics.
+/// An exception an app's callback raised outside `SdkException` is the app's internal failure.
+/// The signing-key ask reads `SdkException.Cannot` as a refusal, so this conversion answers
+/// `Internal`. UniFFI's callback trampoline hands every other exception to this conversion;
+/// without it the engine panics.
 impl From<uniffi::UnexpectedUniFFICallbackError> for SdkError {
-    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Cannot(e.reason)
+    fn from(_unexpected: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Internal
     }
 }
 
@@ -811,10 +812,9 @@ pub trait Host: Send + Sync {
     /// Asks the host for the public JWK of a named signing key, so the
     /// engine can identify the key in the proof headers it builds. Keys
     /// always live in the app; the engine only ever sees the public
-    /// JWK. An app that throws `SdkException.Declined` offers no key, and
-    /// the proofs carry no key identification. `SdkException.Cannot`, a
-    /// transport or internal failure, or a `jwk` that is no JSON, fails the
-    /// issuance.
+    /// JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`
+    /// offers no key, and the proofs carry no key identification. Any other
+    /// exception or a `jwk` that is no JSON fails the issuance.
     async fn request_signing_key(
         &self,
         params: SigningKeyParams,

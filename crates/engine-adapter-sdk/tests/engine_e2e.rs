@@ -99,9 +99,21 @@ impl HttpClient for ScriptedHttp {
     }
 }
 
-/// The app's wallet: every ask answered as the fixture flow needs.
+/// The app's wallet: every ask answered as the fixture flow needs. The signing-key ask throws
+/// `key_error`.
 struct ScriptedHost {
     progress: Mutex<Vec<(String, String)>>,
+    key_error: SdkError,
+}
+
+impl ScriptedHost {
+    /// The app that refuses the signing-key ask with `SdkException.Cannot`.
+    fn new() -> Self {
+        Self {
+            progress: Mutex::new(Vec::new()),
+            key_error: SdkError::Cannot("no named key".to_owned()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -151,7 +163,7 @@ impl Host for ScriptedHost {
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, SdkError> {
-        Err(SdkError::Declined)
+        Err(self.key_error.clone())
     }
 
     async fn request_attestation(
@@ -236,9 +248,7 @@ fn request(
 #[test]
 fn the_in_process_engine_serves_an_issuance_flow() {
     let http = ScriptedHttp::degree();
-    let host = ScriptedHost {
-        progress: Mutex::new(Vec::new()),
-    };
+    let host = ScriptedHost::new();
     let engine = create_engine(
         EngineConfig::default(),
         Box::new(http),
@@ -323,6 +333,77 @@ fn the_in_process_engine_serves_an_issuance_flow() {
     assert_eq!(
         completion["notification_endpoint"],
         "https://issuer.example/notification"
+    );
+}
+
+/// Catches an app's internal failure that the SDK reads as a refusal of the signing-key ask. The
+/// refusal would send the proof without a key, and the failure must end the flow instead.
+#[test]
+fn an_internal_failure_of_the_signing_key_ask_fails_the_issuance() {
+    let requests: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(ScriptedHttp {
+            requests: Arc::clone(&requests),
+            ..ScriptedHttp::degree()
+        }),
+        Box::new(ScriptedHost {
+            key_error: SdkError::Internal,
+            ..ScriptedHost::new()
+        }),
+        Some(Box::new(TrustingPdp)),
+        None,
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id");
+    let message = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "2",
+        "method": "wmp.flow.start",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session_id },
+            "flow_id": "flow-key-failure",
+            "flow_type": "oid4vci",
+            "params": {
+                "credential_issuer": "https://issuer.example",
+                "credential_configuration_ids": ["UniversityDegree"],
+                "grants": {
+                    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                        "pre-authorized_code": "code-1"
+                    }
+                },
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "client-1"
+            },
+        },
+    });
+    let answer = engine
+        .send(serde_json::to_vec(&message).expect("serializes"))
+        .expect("the engine answers")
+        .expect("a request answers a reply");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).expect("JSON-RPC");
+    let reason = answer["error"]["data"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        answer["error"]["code"] == -31006 && reason.contains("signing key"),
+        "the signing-key ask ends the flow: {answer}"
+    );
+    assert!(
+        requests.lock().expect("lock").is_empty(),
+        "no Credential Request leaves"
     );
 }
 
@@ -414,9 +495,7 @@ fn refuses_at_the_trust_step(name: &str, pdp: Option<Box<dyn Pdp>>) {
     let engine = create_engine(
         EngineConfig::default(),
         Box::new(ScriptedHttp::degree()),
-        Box::new(ScriptedHost {
-            progress: Mutex::new(Vec::new()),
-        }),
+        Box::new(ScriptedHost::new()),
         pdp,
         None,
     )
@@ -482,9 +561,7 @@ fn a_misspelt_consent_check_fails_the_construction() {
             ..EngineConfig::default()
         },
         Box::new(ScriptedHttp::degree()),
-        Box::new(ScriptedHost {
-            progress: Mutex::new(Vec::new()),
-        }),
+        Box::new(ScriptedHost::new()),
         None,
         None,
     );
@@ -534,9 +611,7 @@ fn the_issuance_host_answers_the_holder_commitment() {
     let engine = create_engine(
         EngineConfig::default(),
         Box::new(http),
-        Box::new(ScriptedHost {
-            progress: Mutex::new(Vec::new()),
-        }),
+        Box::new(ScriptedHost::new()),
         Some(Box::new(TrustingPdp)),
         Some(Box::new(Commitments)),
     )

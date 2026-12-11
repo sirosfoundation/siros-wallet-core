@@ -6,8 +6,8 @@
 use engine_adapter_sdk::{SdkError, UniFfiTag};
 use uniffi::{LiftReturn, RustCallStatus};
 
-/// Catches an exception outside `SdkException` that panics in the engine: the flow must read it
-/// as a host that cannot answer.
+/// Catches an exception outside `SdkException` that panics in the engine, or that reads as the
+/// app's refusal: the flow must read it as the app's internal failure.
 #[test]
 fn an_exception_outside_sdk_exception_is_an_error_the_flow_handles() {
     let status = RustCallStatus::error("java.lang.IllegalStateException: boom");
@@ -15,8 +15,5 @@ fn an_exception_outside_sdk_exception_is_an_error_the_flow_handles() {
         Default::default(),
         status,
     );
-    assert!(
-        matches!(&lifted, Err(SdkError::Cannot(reason)) if reason.contains("boom")),
-        "{lifted:?}"
-    );
+    assert!(matches!(&lifted, Err(SdkError::Internal)), "{lifted:?}");
 }

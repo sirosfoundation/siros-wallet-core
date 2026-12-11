@@ -188,7 +188,7 @@ An app adds four parts to what it implements for `create_engine`:
 | `requestAct` | `{flow_id, error, recipient}`: a held error | `{act}`: `return` or `dismiss` |
 
 Each callback throws `SdkException`. The engine reads any other exception as
-`SdkException.Cannot`, with the exception's text. `SdkException.Declined` is the End-User's decline or cancellation. The engine then
+`SdkException.Internal`. `SdkException.Declined` is the End-User's decline or cancellation. The engine then
 answers the Verifier `access_denied` (OpenID4VP 1.0 §8.5). On `requestAct` a decline dismisses the
 held error, and nothing goes to the Verifier. An ask the app cannot answer throws
 `SdkException.Cannot`, and the flow ends with an error, on every ask.
