@@ -111,6 +111,10 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
 - A DPoP chain whose signature or key bit string does not read is refused. `main` read it as
   empty bytes. A now before the epoch refuses a window, where `main` read it as the epoch
   (`window_encloses`).
+- The event-stream ticket box raises its poisoned lock as `TicketError::Poisoned`
+  (`engine-adapter-server/src/events_ticket.rs`). Its mint answers `503` and hands out no ticket it
+  did not store. Its redeem answers `503`, as the stream answers every store failure. `main`
+  handed out the unstored ticket, and its redeem answered `401`.
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
