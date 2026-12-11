@@ -362,9 +362,12 @@ entries:
 
 - A WMP session method rejects with `-32603`. The method's change stays in the engine's memory.
 - A flow's registration rejects its call with `-32603`.
-- The stash or the `state` index of an authorization-code grant fails the flow.
-- The move of a waiting flow into the answering session rejects the `wmp.flow.action` call with
-  `-32603`.
+- A flow start fails when the engine cannot write an authorization-code grant's stash or `state`
+  index.
+- While the engine looks for an authorization answer's flow, a failure rejects the
+  `wmp.flow.action` call with `-32603`. The search reads the `state` index, and it may move the
+  waiting flow into the answering session. The flow keeps waiting.
+- Once the answer reaches its flow, a failure fails the flow.
 
 ## `onNotification`
 

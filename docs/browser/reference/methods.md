@@ -113,9 +113,9 @@ The engine checks `state`, and `iss` under RFC 9207. It requires `iss` when the 
 server advertises it, or under the policy `requireAuthorizationResponseIssuer`. The flow's
 `wmp.flow.complete` carries the issued credentials.
 
-The action may come from a new session of the same engine. When `state` names a flow that waits
-for this answer, the engine moves that flow into the action's session. Each `state` moves its flow
-once.
+The action may come from another session of an engine over the same `kv`. When `state` names a
+flow that waits for this answer, the engine moves that flow into the action's session. Each
+`state` moves its flow once.
 
 ## `wmp.flow.cancel`
 
@@ -200,7 +200,7 @@ the cause.
 | --- | --- |
 | `-32601` | An unknown method, `wmp.session.authenticate`, or a `wmp.flow.action` on an `oid4vp` flow. |
 | `-32602` | Parameters of the wrong shape, a malformed WMP version, a security mode other than `tls`, or a negative `ttl`. |
-| `-32603` | `now` failed, or a `kv` callback failed for a session method or a flow's registration. |
+| `-32603` | `now` failed, or a `kv` callback failed for a session method or a flow's registration. Also a `kv` failure while the engine looks for an authorization answer's flow. |
 | `-31000` | A resume of an unknown session, or with a wrong resumption token. Also a flow start that names a session the engine does not hold. |
 | `-31001` | A resume of an expired session or token. Also a flow start on an expired session. |
 | `-31005` | An unknown `flow_type`, a flow start that names no session, or a start whose session did not negotiate the capability. |
