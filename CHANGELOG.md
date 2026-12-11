@@ -17,7 +17,7 @@ All notable changes to this workspace. The format follows
   `ENGINE_ALLOW_PLAINTEXT` names no yes-or-no value. Each accepts `true`, `yes`, `on`, `1`,
   `false`, `no`, `off` and `0`, in any case, and the error names them. `main` read every other
   value as `false`.
-- The three variables read their value without the surrounding whitespace.
+- `ENGINE_METADATA_TYPE` and the two flags read their value without the surrounding whitespace.
 - engine-adapter-wasm refuses a `kv` that gives some of `get`, `put` and `del`, and the refusal
   names each one it lacks. `main` kept the records of a missing callback in the engine's memory.
   With G12's session records, a `kv` without `del` would delete a closed session's record in
