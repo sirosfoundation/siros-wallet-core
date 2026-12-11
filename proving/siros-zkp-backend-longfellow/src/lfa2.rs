@@ -139,7 +139,8 @@ impl<'a> Cursor<'a> {
     }
 
     fn uleb(&mut self) -> Result<u64, ArchiveError> {
-        let (value, used) = uleb128(self.bytes.get(self.at..).unwrap_or_default())?;
+        let rest = self.bytes.get(self.at..).ok_or(ArchiveError::Truncated)?;
+        let (value, used) = uleb128(rest)?;
         self.at += used;
         Ok(value)
     }

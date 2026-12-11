@@ -203,10 +203,14 @@ agreement:
 - **The engine checks the holder's signature (siros-presentation's `Sign::verified`, a426d3fc)**:
   the core's `SignAsk` carries the credential's holder key (`HolderKey`): an SD-JWT VC's
   `cnf.jwk`, or an mdoc's encoded `deviceKey`. engine-oid4vp checks the host's signature under it
-  before the core reads it: ES256 on P-256 and ES384 on P-384. A signature that does not verify,
-  or one under another algorithm, ends the flow with an error, and no presentation leaves.
-  siros-testkit's stand-in issuers bind a P-256 or P-384 credential to its test holder keys
-  (`siros_testkit::holder`), which the test hosts sign with.
+  before the core reads it, through engine-host-match's `signature`, for every algorithm the
+  formats register: ES256, ES384, ES512, ESP256, ESP384, ESP512, ESB256, ESB320, ESB384, ESB512,
+  ES256K, EdDSA, Ed25519, Ed448 and the three ML-DSA sets. A signature that does not verify ends
+  the flow with an error, and no presentation leaves. The registration refuses a bound credential
+  whose holder key the check cannot read, such as a device key off its curve
+  (`ProjectionError::HolderKey`). siros-testkit's stand-in issuers bind a P-256 or P-384
+  credential to its test holder keys (`siros_testkit::holder`), and `issue_bound` binds one to a
+  key the test made.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
   - The PDP receives only a key that the request's signature verified under. An unsigned request
     gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no
@@ -227,6 +231,30 @@ agreement:
 
 ### Added
 
+- siros-brainpool verifies ECDSA on brainpoolP320r1 and brainpoolP512r1 (RFC 5639 §3.5, §3.7).
+  ISO/IEC 18013-5 lists both curves for an mdoc's device key, and no RustCrypto crate implements
+  either.
+  - It builds each curve as RustCrypto's bp256 and bp384 0.14 do: primefield's field elements,
+    primeorder's point arithmetic and ecdsa's verification, at the versions the lock holds.
+  - Wycheproof's vectors gate it, vendored under `crates/siros-brainpool/tests/data/wycheproof/`.
+    Each of the 431 valid cases verifies, and each of the 617 invalid cases is refused.
+  - engine-host-match's holder check verifies a device key on either curve. The key signs under
+    ES256, ES384 or ES512 (RFC 9053 §2.1), or under its curve's ESB320 or ESB512 (RFC 9864 §2.1).
+  - A credential bound to either curve registers and presents, as on `main`.
+- OpenID4VP 1.0's `redirect_uri` Client Identifier Prefix (§5.9.3) on the core path. `main`
+  refuses it on both of its paths.
+  - siros-openid4vp's `RedirectUri` is a core component the registry takes
+    (`RegistryBuilder::redirect_uri`), and engine-oid4vp registers it.
+  - The core reads an unsigned request by URI under the prefix: its parameters by value, or an
+    Unsecured JWS Request Object by reference (RFC 7519 §6). `UriArrival::of` reads either form.
+  - The answer goes to the Client Identifier's original part. A `response_uri` or `redirect_uri`
+    the request names must equal it (`Unauthenticated::RedirectEndpoint`, A12).
+  - A signed request under the prefix is refused, finally (A15): "Requests using the redirect_uri
+    Client Identifier Prefix cannot be signed".
+  - `OriginPolicy` covers the Client Identifier as it covers an unsigned DC API request's Origin.
+    The engine evaluates it, so the deployment's registration policy reads the flow.
+  - The Verifier is `VerifierId::RedirectUri`. Width rule A2 keeps restarting a bare `https`
+    Client Identifier and the drafts' `client_id_scheme=redirect_uri` on `main`'s path.
 - The Response Mode `direct_post.cwt` (zkp_req §6.2), which `main`'s zkp_req answered with:
   - siros-zkp-req's `DirectPostCwt` (feature `direct-post-cwt`) POSTs an `application/cwt`
     `COSE_Encrypt` of §6.1's CBOR Authorization Response. A `ZkpPresentation` is the map itself.
@@ -489,7 +517,6 @@ agreement:
   `initial_amount_number` and `apr` as their exact decimal values.
 - engine-host-match's `register` writes an SCA attestation's `ts12` document from its Type
   Metadata (TS12 §3, §4.1), so an app's credential presents TS12's four types on the core path.
-  Type Metadata siros-ts12 cannot compose makes the credential unusable (`ProjectionError::Ts12`).
 - siros-paso verifies a signed credential metadata JWT (PaSO Proof Metadata §7, §8;
   `signed::verify`), ported from `main`'s `siros-transaction-data` sources: `typ`, the signature,
   the key's trust, `iss`, `exp`, the credential binding and `credential_metadata_uri`. A JWT that
@@ -509,10 +536,12 @@ agreement:
 - siros-paso's `MetadataSignatures` module verifies the held and the ad-hoc metadata JWTs. The
   engine states ES256 and ES384, as `main`'s siros-transaction-data verified them;
   `TestMetadataSignatures` is the double. `signed::Modules::signatures` replaces `haip`.
-- engine-host-match leaves out a `ts12` document that siros-ts12 refuses to compose, and the
-  credential stays usable for every presentation but TS12's. `Forms::ts12_refused` and
-  `Projection::ts12_refused` carry the refusal. The SDK's `Registration::Registered` gains
-  `ts12_refused`, and the wasm `registerCredential` answer `ts12Refused`.
+- engine-host-match writes siros-ts12's reserving `ts12` document (`siros_ts12::reserving`), which
+  lists no type, for an SCA attestation whose types siros-ts12 refuses to compose. The credential
+  registers, stays reserved for TS12's entries and answers none (rb-sca-iban §9).
+  `Forms::ts12_refused` and `Projection::ts12_refused` carry the refusal. The SDK's
+  `Registration::Registered` gains `ts12_refused`, and the wasm `registerCredential` answer
+  `ts12Refused`.
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
@@ -1099,6 +1128,10 @@ agreement:
     and `ProtectedHeader::typ_is` calls it too.
   - engine-host-match's `store_wallet` and `state_wallet` register such a credential, and the
     core path presents it with its Key Binding JWT.
+  - An Issuer-signed JWT without `typ` stays refused (F39). The owner refuses every `typ` but
+    `dc+sd-jwt` and the legacy `vc+sd-jwt`. Explicit typing is a security role: it keeps a JWT of
+    another kind from passing as a credential (RFC 8725 §3.11; SD-JWT VC §3.2.1). `main` registered
+    a credential without `typ`.
 - engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links
   no legacy crate. It keeps `main`'s presentations and refusals. `host::Amr` holds siros-ts12's
   `AmrMethod`s. `/keys/sign` reads and writes base64url through the base64 crate.
@@ -1400,11 +1433,57 @@ agreement:
 
 ### Fixed
 
-- siros-qes reads a document's link through one reader at the approval's rendering and at phase
-  2's fetches. A URL of another scheme is a document that came with the request. A link that is
-  no such URL, such as `https://` without a host or text that is no URL, fails with the link's
-  fault. The rendering showed such a link as included in the request, and phase 2 neither
-  fetched nor refused it.
+- The engine verifies the host's signature under every holder key the formats register, where it
+  verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
+  one, ended with an error after the End-User's consent. The registration refuses a key the check
+  cannot read, so no such fault follows a consent.
+- The 0.7 item-layout witness raises an error where an unexpected state arises, with no default
+  after it (F38):
+  - a date read without a digit at an offset the circuit reads (`BuildError::Digits`);
+  - a buffer that is no 𝔅_b of 192 bytes, or an offset outside the exponent's range
+    (`HintError`, through `BuildError::Hints`); the hints read 𝔅_b's windows of 17 bytes;
+  - an archive read past its end (`ArchiveError::Truncated`);
+  - a circuit of more public inputs than inputs (`ProveError::Length`), and a proof shorter
+    than its Merkle nodes (`ProofShape::fixed_len` gives `None`).
+
+  `WidthError` names the width alone: the value is a private input, such as a position. The
+  witness of each of the 24 item-layout instances is byte-identical before and after.
+- An SCA attestation whose TS12 types do not compose stays reserved for TS12's entries. TS12 §3's
+  `category` makes it an SCA attestation, which rb-sca-iban §9 keeps for presentations with
+  transaction data. Its registration dropped the `ts12` document, so it answered a query without
+  transaction data.
+- A TS12 request that `main` served restarts on `main`'s path under the new width rule TS12, where
+  the core path's refusal was final:
+  - a TS12 entry of an unsigned request (PaSO Core §3; TS12 §3.1 lets the Wallet Unit warn);
+  - a TS12 entry whose `transaction_data_hashes_alg` is a string, as CS-12 §8.1 writes it.
+
+  Neither refusal guards security: TS12's Key Binding JWT binds no signed request, and `main` read
+  a string as a list of one.
+- O8 also restarts the core's C3 and C4 over `owf_payment_initiation` entries: an entry naming two
+  required queries, and an entry of another profile naming the query an `owf` entry names. `owf.rs`
+  names B.3.3.1's `SchemeRule::Hashes` among the type's narrowings.
+- `owf.rs` states that an exclusion restarts the flow even when another credential matched the
+  query. The restart keeps `main`'s offer whole, under the no-loss rule.
+- siros-paso reads a metadata JWT's key and `iat` as `main`'s port did (Proof Metadata §4,
+  §5.2). With x5c-based keys, a `kid` beside the chain stays unread. A JWT without an `iat`
+  NumericDate fails. An `x5c` beside a key set's `kid` stays refused: §4 says "`x5c` SHALL NOT be
+  used".
+- siros-paso's scheme binding excludes a credential whose entries allow no hash algorithm in
+  common (`BindExcluded::NoCommonAlgorithm`; OpenID4VP 1.0 B.3.3.1). Phase 2 faulted after the
+  consent. engine-oid4vp registers SHA-256 alone, so no engine flow reached the fault.
+- `BindExcluded::NoEntry` and `BindExcluded::UnboundEntry` carry the `Outcome` of each entry that
+  does not render, such as TS12's `NotCompatible::Required`. The exclusion named no reason.
+- A7 leaves ES256K out: jose-rs 0.13 verifies no ES256K, so `main`'s path refused such a
+  Request Object after the restart. The core path's refusal of it is final.
+- `direct_post.cwt` seals to the first key of HAIP §5's shape: `kty` `EC`, with 32-octet `x` and
+  `y` (zkp_req §6.2; OpenID4VP 1.0 §8.3). It took a key of another shape, and the engine faulted
+  after the consent and the proof. siros-openid4vp's `modes::p256_shaped` states the shape once.
+- siros-qes reads a document's link once, when it reads the entry, and the approval's rendering
+  and phase 2's fetches and checks use that reading. A URL of another scheme is a document that
+  came with the request. A link that is no such URL, such as `https://` without a host or text
+  that is no URL, refuses the request with `invalid_transaction_data` (`Problem::Link`; CSC
+  §7.1.1, OpenID4VP 1.0 §5.1). The rendering showed such a link as included in the request, and
+  phase 2 neither fetched nor refused it.
 - siros-paso's `Verified::of` refuses an ad-hoc metadata JWT that does not read (Proof Metadata
   §5.2) for each credential holding a PaSO document, with the reason. It left the entry out, so
   the URI flow refused it as unverified and the reason was lost.
@@ -1416,10 +1495,10 @@ agreement:
   fault names the credential: a title, a description, an issuer line or a value's label that
   breaks the rule of display text, and a literal the schemas read no value of. It left the
   statement out, so the failure surfaced only when a card was drawn.
-- The claims kit's merge refuses a credential display entry without a string `name`
-  (`MergeError::Unnamed`), as `main`'s siros-display refused it. OpenID4VCI 1.0 §12.2.4 and SD-JWT
-  VC §8 make `name` REQUIRED. Such an entry gave the card the wallet's title. `ClaimsView::read`
-  refuses a view holding one as a fault of the wallet's data.
+- A credential display entry without a string `name` is skipped, and the next display source
+  applies (V15). The core composes the display, so it decides by role and ignores what it does
+  not understand. The credential stays usable. OpenID4VCI 1.0 §12.2.4 and SD-JWT VC §8 make
+  `name` REQUIRED in such an entry.
 - A risk signal measured after the wallet's time fails the PaSO response, which names the signal
   (Risk Signals §4.3). Its age clamped to 0 and passed every `max_age`. siros-paso's `respond`
   catches it from any `Paso` module. engine-oid4vp refuses it earlier, at the wallet's read
@@ -1427,10 +1506,6 @@ agreement:
 - engine-adapter-wasm's mini host refuses a PID signing key whose `x5c` is no array of one or
   more standard-base64 strings, and names the entry (RFC 7515 §4.1.6). It dropped such an entry,
   so the mDL's `issuerAuth` carried a shorter chain, and a non-array `x5c` issued no mDL.
-- engine-adapter-headless refuses a selection text that names no claims path, and names the
-  text (OpenID4VP 1.0 §7.1). It skipped the text, as `main` did, so the presentation lacked a
-  claim the selection named. Headless's own match answers no selection text, so no flow of
-  `main`'s reaches the refusal.
 - engine-adapter-sdk's `HttpResponse` carries the app's header fields as `headers`, its last
   member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
   §5.2.3). Without it, an SDK app's request by reference failed with "another media type".

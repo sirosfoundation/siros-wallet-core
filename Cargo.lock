@@ -1563,8 +1563,20 @@ name = "engine-host-match"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bp256",
+ "bp384",
+ "ecdsa 0.17.0",
+ "ed25519-dalek",
+ "ed448-goldilocks",
  "engine-ports",
+ "k256",
+ "ml-dsa",
+ "p256 0.14.0",
+ "p384 0.14.0",
+ "p521",
  "serde_json",
+ "sha2 0.11.3",
+ "siros-brainpool",
  "siros-mdoc",
  "siros-openid4vp",
  "siros-sdjwt",
@@ -1584,6 +1596,12 @@ dependencies = [
  "aes-gcm",
  "async-trait",
  "base64 0.23.1",
+ "bp256",
+ "bp384",
+ "ecdsa 0.17.0",
+ "ed25519-dalek",
+ "ed448-goldilocks",
+ "elliptic-curve 0.14.3",
  "engine-core",
  "engine-host-match",
  "engine-oid4vp-legacy",
@@ -1592,9 +1610,12 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "jose-rs",
+ "k256",
  "miniz_oxide 0.8.9",
+ "ml-dsa",
  "p256 0.14.0",
  "p384 0.14.0",
+ "p521",
  "parking_lot",
  "rand_chacha 0.9.0",
  "rcgen",
@@ -1602,6 +1623,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "sha2 0.11.3",
+ "siros-brainpool",
  "siros-consent-ui",
  "siros-did",
  "siros-direct-post",
@@ -4778,6 +4800,18 @@ dependencies = [
  "siros-testkit",
  "siros-x509",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "siros-brainpool"
+version = "0.1.0"
+dependencies = [
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder 0.14.0",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

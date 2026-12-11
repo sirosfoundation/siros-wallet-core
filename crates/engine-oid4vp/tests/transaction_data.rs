@@ -443,15 +443,107 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
 /// OpenID4VP 1.0 §8.4: "The Wallet that received the transaction_data parameter in the request
 /// MUST include a representation or reference to the data in the respective Credential
 /// presentation." Two `owf_payment_initiation` entries name one credential, and its Key Binding
-/// JWT holds B.3.3.1's hash of each, on the core path as on `main`'s. The type is no
-/// PaSO-targeted entry (PaSO Core §5.2), so §7.4.2's first match does not apply.
+/// JWT on the core path holds B.3.3.1's hash of each. The type is no PaSO-targeted entry (PaSO
+/// Core §5.2), so §7.4.2's first match does not apply.
 #[tokio::test]
 async fn every_entry_naming_a_credential_binds_its_hash() {
     let raws = [encoded(OWF), encoded(&OWF.replace("tx-0002", "tx-0003"))];
     let core = core(&raws, false).await;
-    let main = main_path(&raws).await;
-    assert_eq!(main.presented, raws, "main's host binds both entries");
     let hashes = json!([hash(&raws[0]), hash(&raws[1])]);
     assert_eq!(core.kb["transaction_data_hashes"], hashes, "the core path");
-    assert_eq!(main.kb["transaction_data_hashes"], hashes, "main's path");
+}
+
+/// rb-sca-iban §9: an SCA attestation "is exclusively used in presentation scenarios where
+/// transaction data is present in the presentation request". TS12 §3's `category` makes the
+/// credential one, whether or not its TS12 types compose. An attestation whose `claims_uri` the
+/// app left unresolved registers reserved, so a request for its type without transaction data
+/// presents nothing. The same attestation registered without Type Metadata is no SCA attestation,
+/// and presents.
+#[tokio::test]
+async fn an_sca_attestation_whose_types_do_not_compose_stays_reserved() {
+    let unresolved = format!(
+        r#"{{"vct": "{VCT}", "category": "urn:eu:europa:ec:eudi:sua:sca",
+            "transaction_data_types": {{"urn:eudi:sca:account_access:1": {{
+              "claims_uri": "https://bank.example/sca/claims.json",
+              "ui_labels": {{"affirmative_action_label": [{{"lang": "en", "value": "Allow"}}]}}}}}}}}"#
+    );
+    let view = Node::parse(&format!(
+        r#"{{"type": "{VCT}", "metadata": {{}}, "values": {{"iban": "NL91ABNA0417164300"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
+    ))
+    .expect("a view")
+    .into_owned();
+    let stored = StoreCredential {
+        store_id: "sca".to_owned(),
+        format: "dc+sd-jwt".to_owned(),
+        data: siros_testkit::sd_jwt_issuer::issue(&view).expect("the issued SD-JWT"),
+        binding_kid: Some("key-sca".to_owned()),
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let provisioned = Provisioned {
+        trust: &trust,
+        now: Timestamp(u64::try_from(common::NOW).expect("seconds")),
+    };
+    let resolved = Resolved {
+        type_metadata: Some(&unresolved),
+        ..Resolved::default()
+    };
+    let reserved = match engine_host_match::register(&stored, &resolved, provisioned) {
+        Some(Registration::Registered(engine_host_match::Forms {
+            credential,
+            zkp_req: None,
+            ts12_refused: Some(_),
+        })) => credential,
+        other => panic!("the attestation registers, its types refused: {other:?}"),
+    };
+    // The request for the attestation's type, without transaction data.
+    let plain = signed_object(&payload(SAN, "direct_post", &verifier_key(), &query(), ""));
+    for (row, credential, presents) in [
+        (
+            "an SCA attestation whose types do not compose",
+            reserved,
+            false,
+        ),
+        (
+            "the attestation without Type Metadata",
+            attestation(false),
+            true,
+        ),
+    ] {
+        let log = Arc::new(Log::default());
+        let http = Arc::new(Http::new(
+            Arc::clone(&log),
+            vec![
+                (
+                    REQUEST_URI.to_owned(),
+                    ok("application/oauth-authz-req+jwt", plain.clone()),
+                ),
+                (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
+            ],
+        ));
+        let host = Arc::new(WalletHost::new(
+            Arc::clone(&log),
+            Some(wallet_of(vec![credential])),
+            Acts::Return,
+        ));
+        let legacy = Arc::new(Legacy::default());
+        let sink = Arc::new(Sink::default());
+        let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
+        flow(
+            Arc::new(Trust::permitting(Arc::clone(&log))),
+            Arc::clone(&legacy),
+        )
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow completes");
+        assert_eq!(
+            *legacy.starts.lock().expect("starts"),
+            0,
+            "{row}: the core path"
+        );
+        let posted = http.posted();
+        let presented = posted
+            .iter()
+            .any(|form| form.iter().any(|(name, _)| name == "vp_token"));
+        assert_eq!(presented, presents, "{row}: {posted:?} {:?}", log.lines());
+    }
 }

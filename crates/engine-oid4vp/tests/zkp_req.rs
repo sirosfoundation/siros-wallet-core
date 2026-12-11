@@ -310,6 +310,90 @@ async fn a_zkp_req_presentation_answers_over_direct_post_cwt() {
     }
 }
 
+/// Catches a `direct_post.cwt` key or content encryption that zkp_req §6.2 does not pick. "The
+/// Wallet picks the Verifier's key as OpenID4VP 1.0, Section 8.3 says": the first `EC` key of
+/// HAIP §5's 32-octet coordinates. A key the rule passes over would fault after the consent and
+/// the proof. The content encryption is one the Verifier lists, under its COSE value "A128GCM 1,
+/// A192GCM 2, A256GCM 3". The oracle opens each body with the COSE code written from the RFCs,
+/// under the valid key's secret, and the Verifier's checks accept the presentation under that
+/// key's transcript.
+#[tokio::test]
+async fn direct_post_cwt_seals_to_section_8_3s_key() {
+    let vector = &vectors()[0];
+    let mut short = verifier_key();
+    let x = URL_SAFE_NO_PAD
+        .decode(short["x"].as_str().expect("x"))
+        .expect("base64url");
+    short["x"] = json!(URL_SAFE_NO_PAD.encode(&x[1..]));
+    short["kid"] = json!("a");
+    // The row, the Verifier's `jwks`, the content encryption it lists, and its COSE value.
+    let rows: [(&str, Vec<Json>, Option<&str>, i64); 3] = [
+        (
+            "a key of a 31-octet x before the valid key",
+            vec![short, verifier_key()],
+            None,
+            1,
+        ),
+        (
+            "A192GCM listed alone",
+            vec![verifier_key()],
+            Some("A192GCM"),
+            2,
+        ),
+        (
+            "A256GCM listed alone",
+            vec![verifier_key()],
+            Some("A256GCM"),
+            3,
+        ),
+    ];
+    for (row, keys, listed, cose) in rows {
+        let mut metadata = zkp_metadata(vector);
+        metadata["jwks"] = json!({ "keys": keys });
+        if let Some(enc) = listed {
+            metadata["encrypted_response_enc_values_supported"] = json!([enc]);
+        }
+        let log = Arc::new(Log::default());
+        let prove: common::Prove = Box::new(|job| {
+            ProofAnswer::of(job, &TestProver { fail: None })
+                .encode()
+                .expect("the answer encodes")
+        });
+        let host = nym_host(&log, vector, Some(prove));
+        let request = request_of(&metadata, &json!([zkp_query(vector)]), "direct_post.cwt");
+        let run = run_request(log, host, vector, request).await;
+        assert_eq!(
+            *run.legacy.starts.lock().expect("starts"),
+            0,
+            "{row}: the core path"
+        );
+        let (_, body) = posted(&run);
+        let (alg, kid, response) = open(&body, &verifier_secret());
+        assert_eq!(alg, cose, "{row}: the content encryption");
+        assert_eq!(kid, b"1", "{row}: sealed to the valid key");
+        let vp_token = member(&response, &Value::Text("vp_token".to_owned()));
+        let Value::Array(presentations) = member(vp_token, &Value::Text(NYM.to_owned())) else {
+            panic!("{row}: the nym query's presentations: {vp_token:?}")
+        };
+        let [presentation] = presentations.as_slice() else {
+            panic!("{row}: one ZkpPresentation: {presentations:?}")
+        };
+        verify(
+            &VerifyInput {
+                query: &zkp_query(vector),
+                client_metadata: &metadata,
+                session: &verifier_session(),
+                presentation: &encode(presentation).expect("the presentation"),
+                now: vector.proof_time(),
+                tolerance: Tolerance::seconds(60, 600),
+                trust_anchors: &[vector.trust_anchor()],
+            },
+            &TestVerifier,
+        )
+        .unwrap_or_else(|rejection| panic!("{row}: the Verifier's checks refuse: {rejection}"));
+    }
+}
+
 /// The vector's credential as engine-host-match registers it under the store's id [`NYM`], each
 /// form the formats it registers under.
 fn registered(vector: &Vector) -> Vec<RegisteredCredential> {

@@ -145,9 +145,11 @@ impl QesProfile {
 }
 
 #[cfg(feature = "resolve")]
-/// A linked document phase 2 checks: its `href` and its checksum (W3C SRI metadata).
+/// A linked document phase 2 checks: its `href`, where it leads, and its checksum (W3C SRI
+/// metadata).
 struct Unheld<'a> {
     href: &'a str,
+    target: &'a render::Target,
     checksum: &'a str,
 }
 
@@ -159,11 +161,12 @@ impl QesProfile {
         approval
             .documents
             .iter()
-            .filter_map(|document| document.link)
+            .filter_map(|document| document.link.as_ref())
             .filter(|link| self.held.get(link.href).is_none())
             .filter_map(|link| {
                 link.checksum.map(|checksum| Unheld {
                     href: link.href,
+                    target: &link.target,
                     checksum,
                 })
             })
@@ -315,21 +318,15 @@ fn one_request_per_presentation(own: &[(EntryIndex, &Entry<'_>)]) -> Vec<Refusal
 impl<H> ProfileHost<H> for QesProfile {
     /// CSC §6.3: each linked document with a checksum the profile does not hold, whose
     /// `href` is an https URL. A link of another scheme came with the request.
-    ///
-    /// # Errors
-    ///
-    /// A link that is no URL of another scheme, as the approval's rendering refuses it.
     fn wanted(&self, record: Answered<'_>, _host: &H) -> Result<Vec<HttpsUrl>, Fault> {
         let (_, _, approval) = approval_of(record.request(), record.entries().entries())?;
-        let mut wanted = Vec::new();
-        for document in self.unheld(&approval) {
-            match render::Target::of(document.href) {
-                Ok(render::Target::Url(url)) => wanted.push(url),
-                Ok(render::Target::Embedded) => {}
-                Err(e) => return Err(caused(detail!("a QES document's link"), e)),
-            }
-        }
-        Ok(wanted)
+        Ok(self
+            .unheld(&approval)
+            .filter_map(|document| match document.target {
+                render::Target::Url(url) => Some(url.clone()),
+                render::Target::Embedded => None,
+            })
+            .collect())
     }
 
     /// The profile holding the failed documents too: binding then excludes the credential
@@ -361,8 +358,8 @@ impl<H> ProfileHost<H> for QesProfile {
         let failed = self
             .unheld(&approval)
             .map(|document| {
-                let fetched = match HttpsUrl::parse(document.href) {
-                    Ok(url) => match resources.fetched(&url) {
+                let fetched = match document.target {
+                    render::Target::Url(url) => match resources.fetched(url) {
                         Some(Fetch::Fetched { content, .. }) => Fetched::Content(content.clone()),
                         Some(Fetch::Unfetched) => Fetched::Failed,
                         None => {
@@ -371,7 +368,9 @@ impl<H> ProfileHost<H> for QesProfile {
                             )));
                         }
                     },
-                    Err(_) => Fetched::Failed,
+                    // A link of another scheme came with the request, and the profile holds no
+                    // document under it: nothing matches its checksum (§6.3).
+                    render::Target::Embedded => Fetched::Failed,
                 };
                 Ok((!fetched.verifies(document.checksum))
                     .then(|| FailedDocument::new(DocumentHref::new(document.href), fetched)))

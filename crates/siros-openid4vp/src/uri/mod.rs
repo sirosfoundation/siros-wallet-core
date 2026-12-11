@@ -21,16 +21,17 @@ use fluent_uri::component::{Host, Scheme};
 use siros_explain::Explain;
 
 #[cfg(feature = "uri")]
-use crate::arrival::{Unreadable, UriError};
-use crate::ids::ClientId;
+use crate::arrival::{Received, Unreadable, UriError};
+use crate::ids::{ClientId, PrefixName};
 #[cfg(feature = "uri")]
-use crate::json::MAX_TEXT;
+use crate::json::{MAX_TEXT, Node};
+use crate::plugins::{ClientPrefix, MetadataSource};
 
 pub use crate::arrival::{FailedStatus, FetchFailure};
 #[cfg(feature = "uri")]
 pub use answer::{AnswerError, AnswerMembers, AnswerReader, ResponseUriAnswer};
 #[cfg(feature = "uri")]
-pub use fetch::{Fetch, FetchAnswer, NoFetch, RequestObjectFetch};
+pub use fetch::{Fetch, FetchAnswer, NoFetch, RequestObjectFetch, UriArrival};
 pub use form::FormBody;
 #[cfg(feature = "uri")]
 pub use form::NotForm;
@@ -52,6 +53,39 @@ pub struct RequestPost;
 #[cfg(feature = "request-decryption")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EncryptedRequests;
+
+/// The `redirect_uri` Client Identifier Prefix (§5.9.3), a core component the registry takes
+/// (`RegistryBuilder::redirect_uri`). With it, the core reads an unsigned request by URI whose
+/// `client_id` names the prefix, from the URI's parameters or from an Unsecured JWS Request Object
+/// (RFC 7519 §6), and answers the Verifier at the Client Identifier's original part. Nothing
+/// authenticates such a Verifier, so the request stays unsigned ("Requests using the redirect_uri
+/// Client Identifier Prefix cannot be signed"), and its metadata is its `client_metadata` ("All
+/// Verifier metadata parameters MUST be passed using the client_metadata parameter").
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RedirectUri;
+
+impl RedirectUri {
+    /// The prefix's name.
+    pub const NAME: PrefixName = siros_syntax::checked!(PrefixName, "redirect_uri");
+
+    /// Whether `client_id` names the prefix.
+    #[must_use]
+    pub fn names(client_id: &ClientId<'_>) -> bool {
+        client_id
+            .prefixed()
+            .is_some_and(|(prefix, _)| prefix == Self::NAME.as_str())
+    }
+}
+
+impl ClientPrefix for RedirectUri {
+    fn name(&self) -> PrefixName {
+        Self::NAME
+    }
+
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
+    }
+}
 #[cfg(feature = "uri")]
 use query::QueryRead;
 
@@ -108,6 +142,16 @@ impl<'a> AuthorizationUri<'a> {
     /// The U rule the URI breaks.
     #[cfg(feature = "uri")]
     pub fn parse(text: &'a str) -> Result<Self, Unreadable> {
+        match Self::read(text)? {
+            UriForm::Reference(uri) => Ok(uri),
+            UriForm::Value { .. } => Err(Unreadable::ParametersInUri),
+        }
+    }
+
+    /// [`AuthorizationUri::parse`]'s reading, with the URI that holds its parameters and no
+    /// `request_uri`, which U18 refuses unless the registry reads it ([`RedirectUri`]).
+    #[cfg(feature = "uri")]
+    pub(crate) fn read(text: &'a str) -> Result<UriForm<'a>, Unreadable> {
         if text.len() > MAX_TEXT {
             return Err(Unreadable::Uri(UriError::TooLong));
         }
@@ -135,13 +179,17 @@ impl<'a> AuthorizationUri<'a> {
         match (request, request_uri) {
             (true, Some(_)) => Err(Unreadable::RequestAndRequestUri),
             (true, None) => Err(Unreadable::RequestByValue),
-            (false, None) => Err(Unreadable::ParametersInUri),
-            (false, Some(request_uri)) => Ok(Self {
+            (false, None) => Ok(UriForm::Value {
+                text,
+                query,
+                client_id,
+            }),
+            (false, Some(request_uri)) => Ok(UriForm::Reference(Self {
                 uri,
                 client_id,
                 request_uri: RequestUri::parse(request_uri.into_owned())?,
                 method: RequestUriMethod::parse(method.as_deref())?,
-            }),
+            })),
         }
     }
 
@@ -168,6 +216,73 @@ impl<'a> AuthorizationUri<'a> {
     pub const fn method(&self) -> RequestUriMethod {
         self.method
     }
+}
+
+/// What an Authorization Request URI holds: a reference to its Request Object, or its
+/// parameters (feature `uri`).
+#[cfg(feature = "uri")]
+#[derive(Debug)]
+pub(crate) enum UriForm<'a> {
+    /// `client_id` and `request_uri`.
+    Reference(AuthorizationUri<'a>),
+    /// The parameters, with no `request_uri` and no `request`: the URI as received, its query,
+    /// and its `client_id`.
+    Value {
+        text: &'a str,
+        query: &'a str,
+        client_id: ClientId<'a>,
+    },
+}
+
+/// The parameters §5.1 defines as a JSON object or array, which a URI carries as JSON-serialized
+/// strings (§5.1: "parameters containing objects are transferred as JSON-serialized strings").
+#[cfg(feature = "uri")]
+const JSON_PARAMETERS: [&str; 4] = [
+    "client_metadata",
+    "dcql_query",
+    "transaction_data",
+    "verifier_info",
+];
+
+/// The unsigned request a URI holds by value under the `redirect_uri` prefix (§5.9.3's example
+/// request): each pair of `query` a parameter, read once (U4), a [`JSON_PARAMETERS`] value as the
+/// JSON it serializes (U3), every other value as its string. `client_id` names the prefix: the
+/// caller checked it.
+///
+/// # Errors
+///
+/// U3 or U4.
+#[cfg(feature = "uri")]
+pub(crate) fn by_value<'a>(
+    text: &'a str,
+    query: &'a str,
+    client_id: ClientId<'a>,
+) -> Result<Received<'a>, Unreadable> {
+    let pairs = match query::pairs(query)? {
+        query::PairsRead::Repeated(name) => {
+            return Err(Unreadable::Repeated {
+                parameter: name.into_owned(),
+            });
+        }
+        query::PairsRead::Read(pairs) => pairs,
+    };
+    let members = pairs
+        .into_iter()
+        .map(|(name, value)| {
+            let value = if JSON_PARAMETERS.contains(&name.as_ref()) {
+                Node::parse(&value).map_err(Unreadable::Json)?.into_owned()
+            } else {
+                Node::String(std::borrow::Cow::Owned(value.into_owned()))
+            };
+            Ok((std::borrow::Cow::Owned(name.into_owned()), value))
+        })
+        .collect::<Result<Vec<_>, Unreadable>>()?;
+    let parameters = Node::object(members).map_err(Unreadable::Json)?;
+    Ok(Received::unsigned_uri(
+        text,
+        client_id,
+        parameters.json_compact().to_string(),
+    ))
 }
 
 /// Whether a URI is absolute `https` with a non-empty host, which fluent-uri leaves to its user

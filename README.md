@@ -129,6 +129,7 @@ presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 | --- | --- |
 | `engine-adapter-headless` | The headless holder: the engine with policy and a WSCD in place of a screen (`docs/siros-wallet-headless-design.md`) |
 | `engine-host-match` | A host's stored credentials as the presentation core's wallet: the registrations of its `request_wallet` answer, from a credential store or the wallet state |
+| `siros-brainpool` | ECDSA verification on brainpoolP320r1 and brainpoolP512r1 (RFC 5639), for engine-host-match's holder check. No RustCrypto crate implements either curve |
 
 The headless holder presents through siros-openid4vp, siros-sdjwt and siros-ts12.
 engine-host-match registers through siros-sdjwt, siros-mdoc, siros-zkp-catalogues' `zkp_req`

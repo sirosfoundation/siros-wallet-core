@@ -130,16 +130,9 @@ impl siros_paso::MetadataSignatures for EngineMetadataSignatures {
     }
 
     fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid> {
-        let curve =
-            crate::holder::Ecdsa::of(signed.header().alg().as_str()).ok_or(SignatureInvalid)?;
-        let point =
-            crate::holder::jwk_point(key.jwk().object(), curve).map_err(|_| SignatureInvalid)?;
-        curve
-            .verifies(
-                &point,
-                signed.signing_input(),
-                signed.signature().as_bytes(),
-            )
+        engine_host_match::signature::SignatureCheck::of_jwk(signed.header().alg().as_str(), key)
+            .map_err(|_| SignatureInvalid)?
+            .verify(signed.signing_input(), signed.signature().as_bytes())
             .map_err(|_| SignatureInvalid)
     }
 }

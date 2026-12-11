@@ -901,11 +901,12 @@ fn the_legacy_typ_registers_and_presents() {
 }
 
 /// TS12 §4.1: a `claims_uri` names a document the wallet fetches at registration. Type Metadata
-/// whose `_uri` member the app did not resolve leaves the `ts12` document out, naming the URL
-/// (`Forms::ts12_refused`): the SCA attestation registers as any SD-JWT VC, usable for every
-/// presentation but TS12's.
+/// whose `_uri` member the app did not resolve gives the reserving `ts12` document, which lists
+/// no type, and the refusal names the URL (`Forms::ts12_refused`). TS12 §3's `category` still
+/// makes the credential an SCA attestation, which rb-sca-iban §9 keeps for presentations with
+/// transaction data.
 #[test]
-fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_without_it() {
+fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_reserved() {
     const SCA: &str = "https://bank.example/sca/account/1.0";
     const URL: &str = "https://bank.example/sca/claims.json";
     let metadata = format!(
@@ -933,16 +934,16 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_without_it(
     let Some(Registration::Registered(forms)) = &registration else {
         panic!("the attestation registers: {registration:?}");
     };
-    let keys: Vec<String> = documents(&forms.credential)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
+    let held_documents = documents(&forms.credential);
+    let keys: Vec<&str> = held_documents.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
+    let reserving: Value =
+        serde_json::from_slice(&held_documents[1].1).expect("the ts12 document's JSON");
     assert_eq!(
-        keys,
-        [siros_sdjwt::DOCUMENT],
-        "the ts12 document is left out"
+        reserving,
+        json!({"transaction_data_types": {}}),
+        "the reserving document lists no type"
     );
-    assert!(forms.credential.usable, "usable for other presentations");
     let Some(ProjectionError::Ts12 { credential, cause }) = forms.ts12_refused.as_deref() else {
         panic!("the refusal travels: {:?}", forms.ts12_refused);
     };
@@ -973,4 +974,38 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_without_it(
         .map(|(key, _)| key)
         .collect();
     assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
+}
+
+/// A bound credential whose holder key does not read registers as unusable, naming the key: the
+/// engine would verify the host's signature under it after the End-User's consent. An mdoc's
+/// device key with zero coordinates is no point of P-521 (RFC 9053 §7.1.1; SEC 1 §2.3.4).
+#[test]
+fn a_holder_key_off_its_curve_is_refused_at_registration() {
+    let view = Node::parse(
+        r#"{"type": "org.iso.18013.5.1.mDL", "metadata": {}, "values": {"org.iso.18013.5.1": {"given_name": "Jane"}}, "issuer_alg": -7, "device_alg": -36, "device_curve": "P-521"}"#,
+    )
+    .expect("a view");
+    let issued = siros_testkit::issuer::issue_chained(&view, &chain()).expect("an mdoc");
+    let stored = StoreCredential {
+        store_id: "mdl".to_owned(),
+        format: "mso_mdoc".to_owned(),
+        data: URL_SAFE_NO_PAD.encode(issued),
+        binding_kid: Some("key-mdl".to_owned()),
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let registration = register(
+        &stored,
+        &Resolved::default(),
+        Provisioned {
+            trust: &trust,
+            now: NOW,
+        },
+    );
+    match registration {
+        Some(Registration::Unusable(ProjectionError::HolderKey {
+            credential,
+            cause: engine_host_match::signature::Unverifiable::Key { .. },
+        })) => assert_eq!(credential, "mdl"),
+        other => panic!("the registration refuses the holder key: {other:?}"),
+    }
 }

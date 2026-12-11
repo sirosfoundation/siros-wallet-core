@@ -151,10 +151,19 @@ fn a_signed_metadata_jwt_that_verifies_gives_the_credentials_paso_document() {
         &claims(600),
         &leaf_key(),
     );
+    // §4 forbids an `x5c` beside a key set's `kid` alone: with x5c-based keys, a `kid` beside the
+    // chain stays unread, as `main`'s siros-transaction-data left it.
+    let kid_beside_chain = jwt(
+        &x5c_header(&[leaf("Bank Issuer"), root.clone()])
+            .replace(r#""x5c":"#, r#""kid": "issuer-key-1", "x5c":"#),
+        &claims(600),
+        &leaf_key(),
+    );
     for (jwt, credential, chain) in [
         (&keyed_jwt, keyed(&keys), false),
         (&es384_jwt, keyed(&keys), false),
         (&chained_jwt, chained, true),
+        (&kid_beside_chain, chained, true),
     ] {
         let document = verify(jwt, URI, &credential, modules(&trust)).expect("verifies");
         let node = PasoDocument::json(document.content()).expect("JSON");
@@ -250,6 +259,17 @@ fn a_signed_metadata_jwt_failing_a_step_is_refused() {
             SignedFailure::UnknownKey,
         ),
         (
+            "step 3, key set: an x5c beside the kid (§4: x5c SHALL NOT be used)",
+            jwt(
+                &x5c_header(&[leaf("Bank Issuer"), root.clone()])
+                    .replace(r#""x5c":"#, r#""kid": "issuer-key-1", "x5c":"#),
+                &good,
+                &issuer_key(),
+            ),
+            keyed(&keys),
+            SignedFailure::UnknownKey,
+        ),
+        (
             "step 3, x5c: the JWT's chain has no path to the trust store",
             jwt(
                 &x5c_header(&[leaf("Bank Issuer"), other_root.clone()]),
@@ -314,6 +334,12 @@ fn a_signed_metadata_jwt_failing_a_step_is_refused() {
             SignedFailure::Member {
                 member: "credential_metadata",
             },
+        ),
+        (
+            "§4: iat",
+            signed(&good.replace(&format!(r#""iat": {}, "#, NOW - 60), "")),
+            keyed(&keys),
+            SignedFailure::Member { member: "iat" },
         ),
         (
             "§3: transaction_data_types",

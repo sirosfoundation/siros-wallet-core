@@ -30,6 +30,7 @@ pub struct Message {
     buffer: Vec<u8>,
     len: usize,
     blocks: usize,
+    digest: [u8; 32],
 }
 
 /// Shows the cap alone: the length and the bytes are private inputs.
@@ -69,6 +70,7 @@ impl Message {
             buffer,
             len,
             blocks,
+            digest: Sha256::digest(message).into(),
         })
     }
 
@@ -90,16 +92,10 @@ impl Message {
         &self.buffer
     }
 
-    /// M.
-    #[must_use]
-    pub fn message(&self) -> &[u8] {
-        self.buffer.get(..self.len).unwrap_or_default()
-    }
-
     /// SHA-256(M).
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
-        Sha256::digest(self.message()).into()
+        self.digest
     }
 
     /// The `N` bytes of the buffer at `at`; `None` past its end.

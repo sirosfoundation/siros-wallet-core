@@ -8,7 +8,7 @@ use super::{
     ModeRoute, Outcome, PostBody, RouteBreach,
 };
 use super::{RouteKey, Session, SessionBinding};
-use crate::authenticate::{Authenticated, BoundEndpoint, VerifierId};
+use crate::authenticate::{Authenticated, BoundEndpoint};
 use crate::detail;
 use crate::envelope::Channel;
 use crate::host::{CoreHost, Haip};
@@ -164,8 +164,8 @@ impl<'a, H: CoreHost> Route<'a, H> {
                     .and_then(|mode| registry.error_mode(mode.name()))
                     .ok_or(Outcome::Unroutable(Unroutable))?;
                 let verifier = authenticated.verifier();
-                let (BoundEndpoint::ResponseUri { uri, .. }, VerifierId::Client { client_id, .. }) =
-                    (verifier.endpoint(), verifier.id())
+                let (BoundEndpoint::ResponseUri { uri, .. }, Some(client_id)) =
+                    (verifier.endpoint(), verifier.id().client_id())
                 else {
                     return Err(fault(detail!(
                         "a URI request authenticated without a response_uri and a client_id"

@@ -290,7 +290,7 @@ plays `FromRef`.
 
 | Owner | Owns |
 | :-- | :-- |
-| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and for each format's own ask (`FormatAsk`), such as a proof the host's prover makes, and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
+| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and for each format's own ask (`FormatAsk`), such as a proof the host's prover makes, and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, OpenID4VP's unsigned `redirect_uri` prefix (`RedirectUri`, §5.9.3), the `cbor` module, W3C SRI and the claims kit. |
 | siros-x509 (new) | `x509_hash`, `x509_san_dns` and `x509_san_uri`: the `x5c` chain, the leaf's hash, dNSName and uniformResourceIdentifier entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
@@ -2961,14 +2961,14 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | U7 | `request_uri` no absolute `https` URI with a host | `invalid_request_uri` | End-User | RFC 9101 §5.2, §7 |
 | U8 | `request_uri_method` neither `get` nor `post` | `invalid_request_uri_method` | End-User | §5.1, §8.5 |
 | U9 | The GET failed | none: terminate | End-User | §5.10.2 |
-| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound), or a part longer than `jose::MAX_PART` (1 MiB, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
+| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound), or a part longer than `jose::MAX_PART` (1 MiB, the wallet's bound). Under the `redirect_uri` prefix, when the registry takes `RedirectUri`, `alg` `none` makes an Unsecured JWS, and U10 refuses its structure and a signature part that is not empty | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2, RFC 7519 §6.1 |
 | U11 | A JWE Request Object after a GET, which posted no key (reading 21); after a POST, a JWE that `JweError` refuses, its `alg` or `enc` included when `RequestDecryption::decrypts` states neither, or that `RequestDecryption::decrypt` cannot decrypt | `invalid_request_object` | End-User | §5.10, RFC 9101 §6.1, RFC 7516 §7.1, RFC 8725 §3.1 |
 | U12 | `typ` absent or other than `oauth-authz-req+jwt`, for each signature | `invalid_request_object` | Unverified | §5 |
 | U13 | A Request Object holding `request` or `request_uri` | `invalid_request_object` | Unverified | RFC 9101 §4 |
 | U14 | `client_id` and the Request Object's differ | none: terminate | End-User | §5.10.1, RFC 9101 §6.3 |
 | U16 | `JwsError::Critical`: `crit` empty, outside the protected header, or naming a header the wallet does not process | `invalid_request_object` | Unverified | RFC 7515 §4.1.11 |
 | U17 | Multisigned: `client_id` in the payload or an unprotected header | `invalid_request` | DC API alone | A.3.2.2 |
-| U18 | A URI without `request_uri`: a request form outside the width, which reads a Request Object by reference alone (section 1) | `invalid_request` | End-User | §5, RFC 9101 §5 |
+| U18 | A URI without `request_uri`: a request form outside the width, which reads a Request Object by reference alone (section 1). A registry that takes `RedirectUri` reads the parameters of a URI whose `client_id` names the `redirect_uri` prefix | `invalid_request` | End-User | §5, §5.9.3, RFC 9101 §5 |
 | U19 | `request`, a Request Object by value, outside the width | `request_not_supported` | End-User | RFC 9101 §7 |
 
 **A: unauthenticated** (`authenticate`, the prefix plug-ins of section 4.4).
@@ -2976,7 +2976,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | Rule | Detects | Code | By URI | Source |
 | :-- | :-- | :-- | :-- | :-- |
 | A1 | The `origin` prefix | `invalid_request` | Unverified | §5.9.3 |
-| A2 | A prefix the build does not register, or none. A signed `redirect_uri` request is one (§5.9.3: "Requests using the redirect_uri Client Identifier Prefix cannot be signed") | `invalid_request` | Unverified | §5.9.2, §5.9.3, §8.5 |
+| A2 | A prefix the build does not register, or none. A signed `redirect_uri` request is one in a build that does not take `RedirectUri` | `invalid_request` | Unverified | §5.9.2, §5.9.3, §8.5 |
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
 | A5 | A registered prefix's rule on the claim: siros-x509's `x509_hash`, `x509_san_dns` and `x509_san_uri` rules; siros-did's DID and `kid` rules; siros-attestation's attestation rules; siros-federation's Entity Identifier, `trust_chain`, `kid` and Request Object rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, §12, RFC 7515 §4.1.4, §4.1.6, RFC 5280 §4.2.1.6, §7.2, §7.4, draft 22 §5.10.4, DID Core §3.1, §3.2, RFC 7800 §3.2, OpenID Federation §1.2, §4.3, §12.1.1.1, RFC 7519 §4.1.7 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
@@ -2988,9 +2988,13 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A12 | By URI, no `response_uri`, or one outside the decision's `endpoints`; under `x509_san_dns` without `endpoints`, one on another host than the DNS name; under `x509_san_uri` without `endpoints`, one other than the URI | `invalid_request` | Unverified | §5.9.3, §8.2, RFC 6749 §4.1.2.1, draft 22 §5.10.4 |
 | A13 | A `response_uri` that is no absolute `https` URI with a host | `invalid_request` | End-User | RFC 9700 §2.6 |
 | A14 | A registered `ObjectRule` refuses the Request Object's claims: siros-webuild's `Cs02Claims`, `exp` or `aud` absent | the rule's: `Cs02Claims` `invalid_request_object` | as A8 | CS-02 §8.2 |
+| A15 | A signed request whose `client_id` names the `redirect_uri` prefix, in a build that takes `RedirectUri` ("Requests using the redirect_uri Client Identifier Prefix cannot be signed") | `invalid_request` | Unverified | §5.9.3 |
+| A12, `redirect_uri` | An unsigned request under the `redirect_uri` prefix whose `response_uri` or `redirect_uri` is not the Client Identifier's original part (`Unauthenticated::RedirectEndpoint`); A13 refuses an original part that is no absolute `https` URI with a host | `invalid_request` | Unverified | §5.9.3 |
 
-The A rules run in this order: A1, A2, A3, A5, A7 and A13 in `Envelope::questions`, before the
-caller is asked; then, for each claim, A6, A12, A8, A9, A10 and A14 in `Pending::authenticate`.
+The A rules run in this order: A1, A2, A3, A5, A15, A7 and A13 in `Envelope::questions`, before
+the caller is asked; then, for each claim, A6, A12, A8, A9, A10 and A14 in
+`Pending::authenticate`. An unsigned request under the `redirect_uri` prefix meets A2, A13 and
+A12 in `Envelope::questions`, and A6 in `Pending::authenticate` under `OriginPolicy::Evaluate`.
 
 **Routed rules.** The routing's rules join the request rules at C5's place, and the named mode's
 own rules after C6. A mode's and a profile's rules carry their own codes (`RequestRule::code`).
@@ -3194,6 +3198,7 @@ them at registration and names no format crate.
 Its text says "values and processing as defined by OpenID4VP", where B.3.3.1 defines a non-empty
 array of strings, and WE BUILD's test bed sends `["sha-256"]`. The core keeps B.3.3.1's rule. The
 Key Binding JWT's `transaction_data_hashes_alg` is the string B.3.3.1 defines for the response.
+engine-oid4vp restarts such a request on `main`'s path under the width rule TS12 (section 10.4).
 
 **28. CS-12 §6.1 step 3's `aud` check.** The step has the wallet compare an `sca-user`
 attestation's `aud` with the requesting bank. CS-12 §7.4 items 3 and 8 and rb-sca-user put the
@@ -4054,7 +4059,8 @@ format.
 - a `transaction_data_types` key other than a base document's type: TS12 §2.3 allows any URI and
   defines no routing from it to a wallet's handler;
 - several TS12 entries, or several credential ids in one (`OneEntry`, `OneCredential`);
-- TS12 §3.1's unsigned path (PaSO Core §3);
+- TS12 §3.1's unsigned path (PaSO Core §3): engine-oid4vp restarts such a request on `main`'s
+  path under the width rule TS12 (section 10.4);
 - TS12 §3.3.1's icons in place of parameter names, and names left out: TS12 defines no metadata
   member that asks for either and leaves both to rulebooks;
 - the embedded disclosure policy (TS12 §3.1; CS-12 §7.3 item 2);
@@ -7277,6 +7283,7 @@ engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague
 engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
 └── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
+siros-brainpool       ECDSA verification on brainpoolP320r1 and brainpoolP512r1, for engine-host-match
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7309,6 +7316,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-testkit | wallet-rs | `paso` | the core (`resolve`); siros-explain; siros-syntax; siros-i18n with `derive`; siros-i18n-formats; siros-qes; `paso`: siros-paso |
 | siros-integration | wallet-rs, `publish = false` | | every crate, as dev-dependencies; siros-i18n with `derive`, `check` |
 | xtask | new, `publish = false` (section 10.7) | | none |
+| siros-brainpool | new, `publish = false` (section 10.4's holder check) | | none |
 
 **The colleague's crates.** Their design stays the colleague's.
 
@@ -7325,7 +7333,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
-| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
+| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials; siros-brainpool, for a holder's signature on brainpoolP320r1 and brainpoolP512r1 |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
@@ -7736,15 +7744,16 @@ that feature:
 
 | Rule | The core refuses |
 | :-- | :-- |
-| U18 | parameters by value (HAIP §5.1) |
+| U18 | parameters by value (HAIP §5.1), outside the `redirect_uri` prefix |
 | U19 | `request` by value (HAIP §5.1) |
-| U10 | an unsigned Request Object: a JSON body, or `alg` `none` |
-| A2 | a prefix the core path registers no plug-in for: `redirect_uri`, `verifier_attestation`, `openid_federation`, a bare `https` id, a pre-registered client |
-| A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, ES256K, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
+| U10 | an unsigned Request Object: a JSON body, or `alg` `none` outside the `redirect_uri` prefix |
+| A2 | a prefix the core path registers no plug-in for: `verifier_attestation`, `openid_federation`, a bare `https` id with or without the drafts' `client_id_scheme=redirect_uri`, a pre-registered client |
+| A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
 | A12 | a request without a `response_uri` |
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
-| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, and a credential the scheme excludes for a query such an entry names, before the End-User's first consent |
+| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, the core's C3 or C4 over such entries, and a credential a profile excludes for a query such an entry names, before the End-User's first consent |
+| TS12 | a TS12 entry of an unsigned request (PaSO Core §3), and a TS12 entry whose `transaction_data_hashes_alg` is a string (CS-12 §8.1) |
 
 engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
 `main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
@@ -7753,6 +7762,19 @@ The core path registers siros-x509, siros-did and siros-direct-post, siros-zkp-r
 `direct_post.cwt` (zkp_req §6.2) with `sealing_mode` over the engine's `CwtEncrypt`, and
 siros-zkp-catalogues' `zkp_req` format for a host that proves. siros-direct-post's
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does.
+
+The core path takes the core's `redirect_uri` prefix (`RedirectUri`, OpenID4VP 1.0 §5.9.3), which
+`main`'s path refuses:
+- It reads an unsigned request by URI whose `client_id` names the prefix: its parameters by value
+  (§5.9.3's example), or an Unsecured JWS Request Object by reference (RFC 7519 §6). The
+  parameter form's members of such a request make the link.
+- It answers at the Client Identifier's original part. A `response_uri` or `redirect_uri` the
+  request names must equal it (A12), and the Verifier may omit both.
+- It refuses a signed request under the prefix (A15): "Requests using the redirect_uri Client
+  Identifier Prefix cannot be signed". The refusal is final.
+- No signature authenticates the Verifier. The engine's `OriginPolicy::Evaluate` asks the trust
+  service about the full Client Identifier, as it asks about an unsigned DC API request's
+  Origin, so the deployment's registration policy reads the flow.
 
 The core path serves the transaction data types `main`'s allow-list names (owner decision D4:
 "soft coded using paso metadata"):
@@ -7768,16 +7790,33 @@ A scheme's entries are no PaSO-targeted entries (PaSO Core §5.2), so every entr
 credential's query binds (OpenID4VP §8.4), and the Key Binding JWT holds each one's hash
 (B.3.3.1). PaSO's own entries keep Core §7.4.2's first match.
 
-PaSO's rules narrow `owf_payment_initiation` on the core path, where `main`'s path applied none:
+The core path narrows `owf_payment_initiation`, where `main`'s path applied no rule:
 - an unsigned request (Core §3);
 - an entry member beyond the four of §5.1, and alternatives that are not transposable (§7.4.1);
+- a `transaction_data_hashes_alg` that lists no algorithm the build registers (OpenID4VP B.3.3.1;
+  `SchemeRule::Hashes`);
 - a payload member outside TS12 §4.3.1's, which the document does not cover (§7.4.2 step 2);
-- TS12's `Reserves`, which keeps an SCA attestation for TS12's entries.
+- TS12's `Reserves`, which keeps an SCA attestation for TS12's entries;
+- the core's C3 and C4 over the type's entries: two queries they name presented together, and an
+  entry of another profile naming their query.
 
-No rule of them guards security for this type: it carries no `request_integrity`, the document
-displays nothing, and the hash binds the entry as received. Such a request restarts on `main`'s
-path under O8, which `crate::owf` detects from the scheme's own refusals and exclusions. A
-refusal of PaSO's or TS12's own entries stays final.
+No rule of them guards security for this type. It carries no `request_integrity`, and the document
+displays nothing. The hash binds the entry as received, and the Verifier checks it. Such a request
+restarts on `main`'s path under O8. `crate::owf` detects it from the scheme's own refusals, the
+core's C3 and C4 over the type's entries, and the profiles' exclusions. An exclusion restarts the
+flow even when another credential matched the query: `main`'s host offered every matching
+credential, and the restart keeps that offer whole.
+
+Two refusals of TS12's entries narrow TS12 against `main`'s path, which handed the entries to the
+host as received:
+- an unsigned request: PaSO Core §3 refuses it, and TS12 §3.1 lets the Wallet Unit warn the User
+  and ask for explicit confirmation instead;
+- a string `transaction_data_hashes_alg`, as CS-12 §8.1's examples write it (reading 27).
+
+Neither guards security. TS12's Key Binding JWT carries no `request_integrity` (TS12 §3.6), and
+`main` read a string as a list of one. Such a request restarts on `main`'s path under TS12, which
+`crate::ts12` detects from siros-ts12's own refusals. Every other refusal of PaSO's or TS12's
+entries stays final.
 
 PaSO's metadata JWTs, held and ad-hoc, verify through siros-paso's `MetadataSignatures` module:
 the engine states ES256 and ES384, the algorithms `main`'s siros-transaction-data verified.
@@ -7817,10 +7856,21 @@ not grow.
   (RFC 7516 §5.2), `zip` `DEF` included.
 - The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id. The
   engine checks the signature under the ask's holder key before the core reads it, as `main`'s
-  `Sign::verified` did: ES256 on P-256 and ES384 on P-384, the algorithms `main` verified. An
-  SD-JWT VC's key is its `cnf.jwk`, and an mdoc's is its `deviceKey`, which siros-mdoc's
-  `DeviceKey::of_cose` reads. Another algorithm, or a signature that does not verify, ends the
-  flow with an error.
+  `Sign::verified` did. An SD-JWT VC's key is its `cnf.jwk`, and an mdoc's is its `deviceKey`,
+  which siros-mdoc's `DeviceKey::of_cose` reads. engine-host-match's `signature` verifies every
+  algorithm the formats register:
+  - ES256, ES384 and ES512, on their JOSE curve for a JWK and on each EC2 curve for a `COSE_Key`
+    (RFC 7518 §3.4; RFC 9053 §2.1);
+  - ESP256, ESP384, ESP512, ESB256, ESB320, ESB384, ESB512 (RFC 9864 §2.1) and ES256K
+    (RFC 8812 §3.2);
+  - EdDSA, Ed25519 and Ed448 (RFC 8037 §3.1; RFC 9864 §2.2);
+  - ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964).
+
+  siros-brainpool computes ECDSA on brainpoolP320r1 and brainpoolP512r1, which no RustCrypto crate
+  implements. It builds each curve as RustCrypto's bp256 and bp384 do, and Wycheproof's vectors
+  gate it. The registration refuses a bound credential whose holder key the check cannot read
+  (`ProjectionError::HolderKey`), so no check fails after the consent. A signature that does not
+  verify ends the flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
   credentials, after the End-User's authentication and before `Prepared::prepare`.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
@@ -7863,9 +7913,11 @@ its contract and ends the flow with an error.
   OpenID4VCI's display. An SCA attestation's Type Metadata also gives the `ts12` document that
   siros-ts12's `compose` writes for every SCA attestation (TS12 §3, §4.1), so TS12's types present
   on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member. A
-  member it left unresolved, or a definition that breaks TS12 §3.3, leaves the `ts12` document
-  out, and the registration reports siros-ts12's refusal (`Forms::ts12_refused`). The credential
-  then presents as any SD-JWT VC and answers no TS12 entry. The answer is a registration under
+  member it left unresolved, or a definition that breaks TS12 §3.3, gives siros-ts12's reserving
+  `ts12` document, which lists no type, and the registration reports siros-ts12's refusal
+  (`Forms::ts12_refused`). The reservation follows TS12 §3's `category` whether or not the types
+  compose (rb-sca-iban §9): the credential stays reserved for TS12's entries, and answers none.
+  The answer is a registration under
   each format the credential presents in, each one member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a

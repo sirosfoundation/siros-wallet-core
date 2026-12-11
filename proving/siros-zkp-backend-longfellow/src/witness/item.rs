@@ -16,7 +16,7 @@
 mod hints;
 mod message;
 
-pub use hints::{count_hints, COUNTED, ELEMENT_IDENTIFIER, STARTS};
+pub use hints::{count_hints, HintError, COUNTED, ELEMENT_IDENTIFIER, STARTS};
 pub use message::{length_parts, Message, TooLong};
 
 use std::ops::Range;
@@ -232,6 +232,13 @@ pub enum BuildError {
     /// A value does not fit its bits.
     #[error("a value does not fit its bits")]
     Width(#[source] WidthError),
+    /// A date or a date-time read holds no character at an offset of its digits (groups H7 and
+    /// H9).
+    #[error("a date read holds no character at an offset of its digits")]
+    Digits,
+    /// The hints of check 4 cannot be written (group H14).
+    #[error("the hints of check 4")]
+    Hints(#[source] HintError),
     /// The trace's bits do not pack.
     #[error("the trace does not pack")]
     Pack(#[source] PackError),
@@ -426,8 +433,8 @@ impl ItemWitness {
         }
         // H7: T − `validFrom` and `validUntil` − T, over the characters' byte values.
         let tau = i128::from(statement.time.value()) + i128::from(TIME_EXCESS);
-        push_modular(&mut bits, tau - nu(&reads.valid_from), VALIDITY_BITS)?;
-        push_modular(&mut bits, nu(&reads.valid_until) - tau, VALIDITY_BITS)?;
+        push_modular(&mut bits, tau - nu(&reads.valid_from)?, VALIDITY_BITS)?;
+        push_modular(&mut bits, nu(&reads.valid_until)? - tau, VALIDITY_BITS)?;
         // H8.
         for at in [
             reads.bsc_identifier_label,
@@ -437,7 +444,7 @@ impl ItemWitness {
             push_position(&mut bits, at, ITEM_POSITION_BITS)?;
         }
         // H9: `birth_date` − E and C − `birth_date`, over the characters' byte values.
-        let mu = weighted(parts.birth_date, &DATE_DIGITS);
+        let mu = weighted(parts.birth_date, &DATE_DIGITS)?;
         let earliest = i128::from(statement.earliest.value()) + i128::from(DATE_EXCESS);
         let cutoff = i128::from(statement.cutoff.value()) + i128::from(DATE_EXCESS);
         push_modular(&mut bits, mu - earliest, AGE_BITS)?;
@@ -466,7 +473,8 @@ impl ItemWitness {
             bsc_item.buffer(),
             bsc_item.len(),
             reads.bsc_identifier_label,
-        );
+        )
+        .map_err(BuildError::Hints)?;
         Ok(Self {
             committed,
             hints,
@@ -594,18 +602,25 @@ fn device_key(s: &Message, positions: &Positions, y: &[u8; 32]) -> Result<Public
 }
 
 /// ν(t) of the 20 characters that end `read`, a label and a date-time (group H7).
-fn nu(read: &[u8]) -> i128 {
-    let date = read
-        .get(read.len().saturating_sub(20)..)
-        .unwrap_or_default();
+///
+/// # Errors
+///
+/// [`BuildError::Digits`]: the read holds fewer than 20 characters.
+fn nu(read: &[u8]) -> Result<i128, BuildError> {
+    let date = read.last_chunk::<20>().ok_or(BuildError::Digits)?;
     weighted(date, &TIME_DIGITS)
 }
 
 /// Σ c_k·10^(n−1−k) over the bytes c_k of `text` at `digits`: a digit string's value plus its
 /// excess, as the circuit reads ASCII digits (groups H7 and H9).
-fn weighted(text: &[u8], digits: &[usize]) -> i128 {
-    digits.iter().fold(0, |value, at| {
-        value * 10 + i128::from(text.get(*at).copied().unwrap_or(0))
+///
+/// # Errors
+///
+/// [`BuildError::Digits`]: an offset of `digits` lies past `text`.
+fn weighted(text: &[u8], digits: &[usize]) -> Result<i128, BuildError> {
+    digits.iter().try_fold(0, |value, at| {
+        let digit = text.get(*at).ok_or(BuildError::Digits)?;
+        Ok(value * 10 + i128::from(*digit))
     })
 }
 
@@ -613,23 +628,13 @@ fn weighted(text: &[u8], digits: &[usize]) -> i128 {
 /// a negative value are its residue modulo 2^`width`.
 fn push_modular(bits: &mut BitString, value: i128, width: u32) -> Result<(), BuildError> {
     let reduced = value & ((1_i128 << width) - 1);
-    let reduced = u64::try_from(reduced).map_err(|_| {
-        BuildError::Width(WidthError {
-            value: u64::MAX,
-            width,
-        })
-    })?;
+    let reduced = u64::try_from(reduced).map_err(|_| BuildError::Width(WidthError { width }))?;
     bits.push_low_bits(reduced, width)
         .map_err(BuildError::Width)
 }
 
 /// Appends a position's `width` bits.
 fn push_position(bits: &mut BitString, at: usize, width: u32) -> Result<(), BuildError> {
-    let at = u64::try_from(at).map_err(|_| {
-        BuildError::Width(WidthError {
-            value: u64::MAX,
-            width,
-        })
-    })?;
+    let at = u64::try_from(at).map_err(|_| BuildError::Width(WidthError { width }))?;
     bits.push_low_bits(at, width).map_err(BuildError::Width)
 }

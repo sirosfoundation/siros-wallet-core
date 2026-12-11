@@ -513,12 +513,15 @@ pub struct ClientBinding {
     pub redirect_uris: Option<Vec<String>>,
 }
 
-/// Whether the wallet asks the caller about the Origin of an unsigned DC API request.
+/// Whether the wallet asks the caller about the identity of an unsigned request, which no
+/// signature binds: the Origin of a DC API request, or the Client Identifier of a request by URI
+/// under the `redirect_uri` prefix (§5.9.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OriginPolicy {
-    /// The platform's Origin stands.
+    /// The identity stands: the platform's Origin, or the Client Identifier that names the
+    /// Response URI.
     Accept,
-    /// An evaluation of the Origin as the subject.
+    /// An evaluation of the identity as the subject.
     Evaluate,
 }
 
@@ -545,7 +548,7 @@ dyn_clone::clone_trait_object!(ObjectRule);
 pub struct TrustConfig {
     /// The clock skew allowed.
     pub skew: Skew,
-    /// Unsigned DC API requests.
+    /// Unsigned requests: over the DC API, and by URI under the `redirect_uri` prefix.
     pub origins: OriginPolicy,
 }
 
@@ -557,8 +560,8 @@ pub enum Unauthenticated {
     #[explain(id = "authenticate.a1")]
     Origin,
     /// A2: a prefix the wallet does not support, or none (a pre-registered client; §5.9.2). A
-    /// signed request under `redirect_uri` is one. §5.9.3: "Requests using the redirect_uri Client
-    /// Identifier Prefix cannot be signed".
+    /// signed request under `redirect_uri` is one in a registry that does not take the prefix;
+    /// one that takes it refuses the request with A15.
     #[error("A2 the Client Identifier {client_id} names no prefix the wallet supports")]
     #[explain(id = "authenticate.a2")]
     UnknownPrefix {
@@ -639,6 +642,24 @@ pub enum Unauthenticated {
     #[error("A14 {0}")]
     #[explain(id = "authenticate.a14")]
     Object(#[source] Refusal),
+    /// A15: a signed request whose Client Identifier names the `redirect_uri` prefix, which the
+    /// registry takes. §5.9.3: "Requests using the redirect_uri Client Identifier Prefix cannot
+    /// be signed".
+    #[error("A15 {client_id}: a redirect_uri request is unsigned")]
+    #[explain(id = "authenticate.a15")]
+    SignedRedirectUri {
+        /// The `client_id`.
+        client_id: String,
+    },
+    /// A12 under the `redirect_uri` prefix: the request names an endpoint other than the Client
+    /// Identifier's original part, which §5.9.3 makes "the Verifier's Redirect URI (or Response
+    /// URI when Response Mode direct_post is used)".
+    #[error("A12 {endpoint:?} differs from the redirect_uri Client Identifier's URI")]
+    #[explain(id = "authenticate.a12_redirect_uri")]
+    RedirectEndpoint {
+        /// The `response_uri` or `redirect_uri` the request names.
+        endpoint: String,
+    },
 }
 
 impl Unauthenticated {
@@ -660,7 +681,9 @@ impl Unauthenticated {
             | Self::Name { .. }
             | Self::Binding(_)
             | Self::Endpoint { .. }
-            | Self::EndpointScheme(_) => ErrorCode::INVALID_REQUEST,
+            | Self::EndpointScheme(_)
+            | Self::SignedRedirectUri { .. }
+            | Self::RedirectEndpoint { .. } => ErrorCode::INVALID_REQUEST,
         }
     }
 }
@@ -670,6 +693,9 @@ impl Unauthenticated {
 pub enum VerifierId<'r> {
     /// An unsigned DC API request: its Origin.
     Origin(&'r Origin<'r>),
+    /// An unsigned request by URI under the `redirect_uri` prefix: its Client Identifier, which
+    /// names the Response URI and which no signature authenticates (§5.9.3).
+    RedirectUri(ClientId<'r>),
     /// A Client Identifier, and the registered prefix that authenticated it (§5.9.1).
     Client {
         /// The Client Identifier, prefix included.
@@ -679,12 +705,14 @@ pub enum VerifierId<'r> {
     },
 }
 
-impl VerifierId<'_> {
-    /// `"origin"` for an Origin, else the prefix the registry matched.
+impl<'r> VerifierId<'r> {
+    /// `"origin"` for an Origin, `"redirect_uri"` for a `redirect_uri` Client Identifier, else
+    /// the prefix the registry matched.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Origin(_) => "origin",
+            Self::RedirectUri(_) => crate::uri::RedirectUri::NAME.as_str(),
             Self::Client { prefix, .. } => prefix.as_str(),
         }
     }
@@ -694,7 +722,16 @@ impl VerifierId<'_> {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Origin(origin) => origin.as_str(),
-            Self::Client { client_id, .. } => client_id.as_str(),
+            Self::RedirectUri(client_id) | Self::Client { client_id, .. } => client_id.as_str(),
+        }
+    }
+
+    /// The Client Identifier with its prefix; `None` for an Origin.
+    #[must_use]
+    pub const fn client_id(&self) -> Option<&ClientId<'r>> {
+        match self {
+            Self::Origin(_) => None,
+            Self::RedirectUri(client_id) | Self::Client { client_id, .. } => Some(client_id),
         }
     }
 }

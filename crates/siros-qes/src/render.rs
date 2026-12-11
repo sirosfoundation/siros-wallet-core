@@ -110,6 +110,7 @@ struct Linked {
 }
 
 /// Where a document's link leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     /// An https URL, shown in its ASCII form.
     Url(HttpsUrl),
@@ -185,6 +186,7 @@ pub(crate) fn render(
         .map(|(n, document)| {
             let linked = document
                 .link
+                .as_ref()
                 .map(|link| linked(link, n, held))
                 .transpose()?;
             Ok((n, document, linked))
@@ -235,9 +237,8 @@ const fn key(name: &'static str) -> Concrete<'static> {
 
 /// Document `n`'s link as the approval shows it. Excluded when the wallet holds the document and
 /// it fails its checksum (§6.3, abort).
-fn linked(link: Link<'_>, n: DocumentNumber, held: &Held) -> Result<Linked, NoCandidate> {
-    let target = Target::of(link.href)
-        .map_err(|e| crate::caused(detail!("QES document {n}: its link"), e))?;
+fn linked(link: &Link<'_>, n: DocumentNumber, held: &Held) -> Result<Linked, NoCandidate> {
+    let target = link.target.clone();
     let integrity = match link.checksum {
         None => None,
         Some(checksum) => Some(match held.get(link.href) {

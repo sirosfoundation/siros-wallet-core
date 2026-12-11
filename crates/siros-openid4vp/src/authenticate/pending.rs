@@ -7,12 +7,13 @@ use siros_i18n::{Context, Text};
 use siros_syntax::AllOf;
 
 use super::{
-    BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId, VerifierSource,
+    BoundEndpoint, EndpointBasis, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId,
+    VerifierSource,
 };
 #[cfg(feature = "signed")]
 use super::{
-    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, MetadataSource, ObjectRule,
-    PrefixClaim, PrefixFault, PrefixName, PrefixRefusal, Unbound, Verifying,
+    ClaimChannel, ClientBinding, ClientClaim, MetadataSource, ObjectRule, PrefixClaim, PrefixFault,
+    PrefixName, PrefixRefusal, Unbound, Verifying,
 };
 #[cfg(feature = "signed")]
 use crate::arrival::ReceivedForm;
@@ -30,7 +31,7 @@ use crate::host::{Host, Platform};
 use crate::ids::{ClientId, DnsName, Origin};
 #[cfg(feature = "signed")]
 use crate::jose::{Signed, TimeError, Validity};
-use crate::json::{Node, Object};
+use crate::json::{Member, Node, Object};
 #[cfg(feature = "signed")]
 use crate::plugins::Build;
 use crate::plugins::Registry;
@@ -41,7 +42,7 @@ use crate::plugins::{Fault, caused};
 use crate::recourse::{self, ErrorRoute, Rejected};
 use crate::request::MetadataError;
 use crate::routing::VerifierMetadata;
-use crate::uri::{Redirects, ResponseUri};
+use crate::uri::{RedirectUri, Redirects, ResponseUri};
 
 /// The audience a Request Object may name: the wallet, discovered statically (§5.8; reading 13).
 #[cfg(feature = "signed")]
@@ -49,6 +50,9 @@ const SELF_ISSUED: &str = "https://self-issued.me/v2";
 
 /// The Origin's evaluation: its subject and resource types, and the action.
 const ORIGIN: EntityType = siros_syntax::checked!(EntityType, "origin");
+/// A `redirect_uri` Client Identifier's evaluation: its subject and resource type, as a prefix's
+/// claim names a Client Identifier.
+const CLIENT_ID: EntityType = siros_syntax::checked!(EntityType, "client_id");
 const VERIFIER: ActionName = siros_syntax::checked!(ActionName, "credential-verifier");
 
 /// A request whose evaluations wait for the caller's decisions: one slot per evaluation, held
@@ -63,10 +67,12 @@ pub struct Pending<'e, H> {
 }
 
 /// What a pending request asked: the Origin's evaluation of an unsigned DC API request under
-/// `OriginPolicy::Evaluate`, nothing under `Accept`, or each signature's claim, the first apart.
+/// `OriginPolicy::Evaluate`, nothing under `Accept`; the `redirect_uri` Client Identifier's
+/// evaluation under the same policy; or each signature's claim, the first apart.
 enum Asked<'e, H> {
     Origin(&'e Origin<'e>, Slots<Evaluation>),
     Nothing(&'e Origin<'e>),
+    Redirect(Redirected<'e>, Option<Slots<Evaluation>>),
     #[cfg(feature = "signed")]
     Claims(Claimed<'e, H>, Vec<Claimed<'e, H>>),
     #[cfg(not(feature = "signed"))]
@@ -125,6 +131,101 @@ impl<'e, H> Claimed<'e, H> {
     }
 }
 
+/// An unsigned request by URI under the `redirect_uri` prefix (§5.9.3): its Client Identifier,
+/// and the endpoint its original part names.
+struct Redirected<'e> {
+    client_id: ClientId<'e>,
+    endpoint: ResponseUri,
+}
+
+impl<'e> Redirected<'e> {
+    /// The request's Client Identifier read under §5.9.3, refused per A2 in a registry that does
+    /// not take the prefix, A13 for an original part that is no absolute `https` URI with a host,
+    /// and A12 for an endpoint the request names that is not the original part: "the original
+    /// Client Identifier part (without the prefix redirect_uri:) is the Verifier's Redirect URI
+    /// (or Response URI when Response Mode direct_post is used)". The Verifier may omit both.
+    fn of<H: CoreHost>(
+        envelope: &Envelope<'e>,
+        registry: &Registry<H>,
+        client_id: &ClientId<'e>,
+    ) -> Result<Self, Unauthenticated> {
+        let original = match client_id.prefixed() {
+            Some((prefix, original))
+                if registry.takes_redirect_uri() && prefix == RedirectUri::NAME.as_str() =>
+            {
+                original
+            }
+            _ => {
+                return Err(Unauthenticated::UnknownPrefix {
+                    client_id: client_id.to_string(),
+                });
+            }
+        };
+        let endpoint =
+            ResponseUri::parse(original.to_owned()).map_err(Unauthenticated::EndpointScheme)?;
+        let parameters = envelope.parameters();
+        for name in ["response_uri", "redirect_uri"] {
+            if let Some(named) = parameters.json(name)
+                && named.as_str() != Some(original)
+            {
+                return Err(Unauthenticated::RedirectEndpoint {
+                    endpoint: named.written_compact(),
+                });
+            }
+        }
+        Ok(Self {
+            client_id: client_id.clone(),
+            endpoint,
+        })
+    }
+
+    /// The Client Identifier's evaluation: may it act as a credential Verifier at its Response
+    /// URI? Its context holds the request's `response_uri` (§15.8.2), with `verifier_info` and
+    /// `dcql_query` as read (reading 22), as a prefix's claim holds them.
+    fn evaluation(&self, envelope: &Envelope<'_>) -> Evaluation {
+        let entity = || Entity {
+            kind: CLIENT_ID,
+            id: EntityId::from(&self.client_id),
+            properties: None,
+        };
+        let text = |value: &str| Node::String(Cow::Owned(value.to_owned()));
+        let parameters = envelope.parameters();
+        let members = [
+            (Cow::Borrowed("channel"), Some(text("uri"))),
+            (
+                Cow::Borrowed("response_uri"),
+                Some(text(self.endpoint.as_str())),
+            ),
+            (
+                Cow::Borrowed("verifier_info"),
+                envelope
+                    .verifier_info()
+                    .map(|info| info.clone().into_owned()),
+            ),
+            (
+                Cow::Borrowed("dcql_query"),
+                parameters
+                    .json("dcql_query")
+                    .map(|query| query.clone().into_owned()),
+            ),
+        ];
+        Evaluation::Decide {
+            subject: entity(),
+            action: Action {
+                name: VERIFIER,
+                properties: None,
+            },
+            resource: entity(),
+            context: Some(Object::distinct(
+                members
+                    .into_iter()
+                    .filter_map(|(name, value)| value.map(|value| Member { name, value }))
+                    .collect(),
+            )),
+        }
+    }
+}
+
 /// A request whose Verifier the wallet authenticated, with the Verifier's metadata. Only
 /// [`Pending::authenticate`] makes one, so a route answers the Verifier the wallet authenticated.
 pub struct Authenticated<'e> {
@@ -154,8 +255,9 @@ impl<'e> Authenticated<'e> {
 
 impl<'e> Envelope<'e> {
     /// The questions that authenticate the Verifier: the Origin's evaluation for an unsigned DC
-    /// API request (as configured), else each signature's prefix claim. Refused per A1 to A3, A5
-    /// and A13, with the route [`Rejected`] describes.
+    /// API request, and the Client Identifier's for an unsigned request under the `redirect_uri`
+    /// prefix (each as configured); else each signature's prefix claim. Refused per A1 to A3, A5,
+    /// A12, A13 and A15, with the route [`Rejected`] describes.
     ///
     /// # Errors
     ///
@@ -182,6 +284,15 @@ impl<'e> Envelope<'e> {
             _ => None,
         };
         let asked = match (self.signatures(), self.channel()) {
+            (Signatures::Unsecured { client_id }, _) => {
+                let redirected = Redirected::of(self, registry, client_id)
+                    .map_err(|cause| reject(cause, self.route()))?;
+                let slots = match config.origins {
+                    OriginPolicy::Accept => None,
+                    OriginPolicy::Evaluate => Some(Slots::of(vec![redirected.evaluation(self)])),
+                };
+                Asked::Redirect(redirected, slots)
+            }
             (Signatures::Unsigned, Channel::DcApi(origin)) => match config.origins {
                 OriginPolicy::Accept => Asked::Nothing(origin),
                 OriginPolicy::Evaluate => {
@@ -283,9 +394,9 @@ impl<'e> Envelope<'e> {
     }
 
     /// A signature's claim, read by the prefix its Client Identifier names (§5.9.1): A1 for
-    /// `origin`, A2 for an unregistered prefix or none (a pre-registered client, §5.9.2), A5 for
-    /// the prefix's rule, A7 for an `alg` the `Haip` the prefix's registration bounded does not
-    /// state.
+    /// `origin`, A15 for `redirect_uri` in a registry that takes it, A2 for an unregistered prefix
+    /// or none (a pre-registered client, §5.9.2), A5 for the prefix's rule, A7 for an `alg` the
+    /// `Haip` the prefix's registration bounded does not state.
     #[cfg(feature = "signed")]
     fn claim<H: Build>(
         &'e self,
@@ -297,6 +408,13 @@ impl<'e> Envelope<'e> {
     ) -> Result<Pieces<'e, H>, Unauthenticated> {
         let (prefix, haip) = match client_id.prefixed() {
             Some(("origin", _)) => return Err(Unauthenticated::Origin),
+            Some((name, _))
+                if registry.takes_redirect_uri() && name == RedirectUri::NAME.as_str() =>
+            {
+                return Err(Unauthenticated::SignedRedirectUri {
+                    client_id: client_id.to_string(),
+                });
+            }
             Some((name, _)) => registry.client_prefix(name),
             None => None,
         }
@@ -309,6 +427,14 @@ impl<'e> Envelope<'e> {
                 request_uri: uri.request_uri(),
                 response_uri: response_uri.cloned(),
             },
+            // A registry that takes the prefix refused the claim above (A15), and `Envelope::parse`
+            // reads this form as `Signatures::Unsecured`: an envelope another registry read
+            // reaches here, and that registry supports no `redirect_uri` prefix.
+            ReceivedForm::UnsignedUri { .. } => {
+                return Err(Unauthenticated::UnknownPrefix {
+                    client_id: client_id.to_string(),
+                });
+            }
         };
         let read = ClientClaim {
             client_id: client_id.clone(),
@@ -401,8 +527,10 @@ impl<'e, H: CoreHost> Pending<'e, H> {
         #[cfg(feature = "signed")]
         let (origin, first, rest): (&[Evaluation], &[Evaluation], &[Claimed<'e, H>]) =
             match &self.asked {
-                Asked::Origin(_, slots) => (slots.questions(), &[], &[]),
-                Asked::Nothing(_) => (&[], &[], &[]),
+                Asked::Origin(_, slots) | Asked::Redirect(_, Some(slots)) => {
+                    (slots.questions(), &[], &[])
+                }
+                Asked::Nothing(_) | Asked::Redirect(_, None) => (&[], &[], &[]),
                 Asked::Claims(first, rest) => (&[], first.questions(), rest),
             };
         #[cfg(feature = "signed")]
@@ -412,8 +540,8 @@ impl<'e, H: CoreHost> Pending<'e, H> {
             .chain(rest.iter().flat_map(Claimed::questions));
         #[cfg(not(feature = "signed"))]
         match &self.asked {
-            Asked::Origin(_, slots) => slots.questions().iter(),
-            Asked::Nothing(_) => [].iter(),
+            Asked::Origin(_, slots) | Asked::Redirect(_, Some(slots)) => slots.questions().iter(),
+            Asked::Nothing(_) | Asked::Redirect(_, None) => [].iter(),
             Asked::Claims(never, _) => match *never {},
         }
     }
@@ -479,6 +607,33 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                 Named::request(envelope),
                 BoundEndpoint::DcApi,
             )),
+            Asked::Redirect(redirected, slots) => {
+                let Redirected {
+                    client_id,
+                    endpoint,
+                } = redirected;
+                let permitted = slots.is_none_or(|slots| {
+                    slots
+                        .fill(decide)
+                        .replies()
+                        .iter()
+                        .all(|reply| reply.answer().verdict == Verdict::Permit)
+                });
+                if !permitted {
+                    let cause = Unauthenticated::Untrusted {
+                        client_id: client_id.to_string(),
+                    };
+                    return Err(Box::new(Rejected::of(cause, envelope.route())));
+                }
+                Ok(authenticated(
+                    VerifierId::RedirectUri(client_id),
+                    Named::request(envelope),
+                    BoundEndpoint::ResponseUri {
+                        uri: endpoint,
+                        basis: EndpointBasis::Request,
+                    },
+                ))
+            }
             Asked::Origin(origin, slots) => {
                 let filled = slots.fill(decide);
                 if filled

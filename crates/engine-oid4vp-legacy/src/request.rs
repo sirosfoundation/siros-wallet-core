@@ -414,13 +414,13 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
 }
 
 /// The JWS algorithms `main`'s path verifies a Request Object under, each through jose-rs under
-/// the public key its Client Identifier Prefix binds: ECDSA (RFC 7518 §3.4, RFC 8812 §3.2), RSA
-/// (§3.3, §3.5) and EdDSA (RFC 8037 §3.1; RFC 9864 §2.2). An HMAC (RFC 7518 §3.2) needs a key the
-/// Verifier shares, which no prefix gives: a public key read as one lets anyone sign (RFC 8725
-/// §2.1, §3.1).
-pub const REQUEST_OBJECT_ALGORITHMS: [&str; 13] = [
-    "ES256", "ES384", "ES512", "ES256K", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
-    "EdDSA", "Ed25519", "Ed448",
+/// the public key its Client Identifier Prefix binds: ECDSA (RFC 7518 §3.4), RSA (§3.3, §3.5)
+/// and EdDSA (RFC 8037 §3.1; RFC 9864 §2.2). jose-rs 0.13 verifies no ES256K (RFC 8812 §3.2), so
+/// the list leaves it out. An HMAC (RFC 7518 §3.2) needs a key the Verifier shares, which no
+/// prefix gives: a public key read as one lets anyone sign (RFC 8725 §2.1, §3.1).
+pub const REQUEST_OBJECT_ALGORITHMS: [&str; 12] = [
+    "ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "EdDSA",
+    "Ed25519", "Ed448",
 ];
 
 /// Whether `main`'s path verifies a Request Object signed under `alg`

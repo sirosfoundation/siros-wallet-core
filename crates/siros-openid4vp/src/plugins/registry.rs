@@ -50,7 +50,7 @@ use crate::scope::{ScopeEntry, ScopeValue, Scopes};
 #[cfg(feature = "request-decryption")]
 use crate::uri::EncryptedRequests;
 #[cfg(feature = "uri")]
-use crate::uri::{AnswerReader, RequestPost};
+use crate::uri::{AnswerReader, RedirectUri, RequestPost};
 #[cfg(feature = "match")]
 use crate::wallet::Credential;
 use crate::wallet_metadata::{
@@ -695,6 +695,8 @@ pub struct Registry<H: Build = NoHost> {
     #[cfg(feature = "uri")]
     post: Option<Post<H>>,
     #[cfg(feature = "uri")]
+    redirect_uri: bool,
+    #[cfg(feature = "uri")]
     contributions: Vec<Box<dyn HostedPostContribution<H>>>,
     #[cfg(feature = "uri")]
     readers: Vec<Box<dyn AnswerReader>>,
@@ -772,6 +774,8 @@ pub struct RegistryBuilder<H: Build = NoHost> {
     #[cfg(feature = "request-decryption")]
     encrypted: Vec<DecryptionAccess<H>>,
     #[cfg(feature = "uri")]
+    redirect_uris: Vec<RedirectUri>,
+    #[cfg(feature = "uri")]
     contributions: Vec<Box<dyn HostedPostContribution<H>>>,
     #[cfg(feature = "uri")]
     readers: Vec<Box<dyn AnswerReader>>,
@@ -800,6 +804,8 @@ impl<H: Build> Default for RegistryBuilder<H> {
             posts: Vec::new(),
             #[cfg(feature = "request-decryption")]
             encrypted: Vec::new(),
+            #[cfg(feature = "uri")]
+            redirect_uris: Vec::new(),
             #[cfg(feature = "uri")]
             contributions: Vec::new(),
             #[cfg(feature = "uri")]
@@ -953,6 +959,14 @@ impl<H: Build> RegistryBuilder<H> {
             .push(|host| Has::<dyn RequestDecryption>::module(host));
     }
 
+    /// The `redirect_uri` Client Identifier Prefix (§5.9.3): with it, the core reads an unsigned
+    /// request by URI whose `client_id` names the prefix, and refuses a signed one (A15). `build`
+    /// refuses it twice, and beside a prefix plug-in of its name (`PrefixTwice`; feature `uri`).
+    #[cfg(feature = "uri")]
+    pub fn redirect_uri(&mut self, prefix: RedirectUri) {
+        self.redirect_uris.push(prefix);
+    }
+
     /// Members of `wallet_metadata` and parameters of the `request_uri` POST a profile or a
     /// deployment adds (§10.1, §5.10: "Additional parameters MAY be defined"), keyed by their
     /// names: `build` refuses a name another part declares (`NameTwice`) and a name the core
@@ -999,6 +1013,8 @@ impl<H: Build> RegistryBuilder<H> {
             posts,
             #[cfg(feature = "request-decryption")]
             encrypted,
+            #[cfg(feature = "uri")]
+            redirect_uris,
             #[cfg(feature = "uri")]
             contributions,
             #[cfg(feature = "uri")]
@@ -1091,6 +1107,8 @@ impl<H: Build> RegistryBuilder<H> {
         let names = declarations.iter().map(|prefix| prefix.name());
         #[cfg(feature = "signed")]
         let names = names.chain(clients.iter().map(|registered| registered.prefix.name()));
+        #[cfg(feature = "uri")]
+        let names = names.chain(redirect_uris.iter().map(ClientPrefix::name));
         let names: Vec<PrefixName> = names.collect();
         if let Some(twice) = names.iter().enumerate().find_map(|(k, name)| {
             names
@@ -1224,6 +1242,8 @@ impl<H: Build> RegistryBuilder<H> {
             #[cfg(feature = "uri")]
             post,
             #[cfg(feature = "uri")]
+            redirect_uri: !redirect_uris.is_empty(),
+            #[cfg(feature = "uri")]
             contributions,
             #[cfg(feature = "uri")]
             readers,
@@ -1268,12 +1288,24 @@ impl<H: Build> Registry<H> {
             .map(|registered| (registered.prefix.as_ref(), registered.haip))
     }
 
-    /// The registered prefixes' names, in registration order.
+    /// The registered prefixes' names, in registration order, then `redirect_uri` when the
+    /// registry takes it.
     #[cfg(feature = "uri")]
     pub(crate) fn prefix_names(&self) -> impl Iterator<Item = crate::authenticate::PrefixName> {
         self.clients
             .iter()
             .map(|registered| registered.prefix.name())
+            .chain(self.redirect_uri.then_some(RedirectUri::NAME))
+    }
+
+    /// Whether the registry takes the `redirect_uri` prefix (`RedirectUri`); never in a build
+    /// without the feature `uri`.
+    #[cfg(feature = "resolve")]
+    pub(crate) const fn takes_redirect_uri(&self) -> bool {
+        #[cfg(feature = "uri")]
+        return self.redirect_uri;
+        #[cfg(not(feature = "uri"))]
+        false
     }
 
     /// The registered POST contributions, in registration order.
@@ -1470,6 +1502,8 @@ impl<H: Has<dyn Platform>> Registry<H> {
             object_rules: self.object_rules.clone(),
             #[cfg(feature = "uri")]
             post: self.post.clone(),
+            #[cfg(feature = "uri")]
+            redirect_uri: self.redirect_uri,
             #[cfg(feature = "uri")]
             contributions: self.contributions.clone(),
             #[cfg(feature = "uri")]

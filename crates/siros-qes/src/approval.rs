@@ -11,6 +11,7 @@ use siros_openid4vp::refusal::ReprOption;
 use siros_openid4vp::rows::NumberLiteral;
 
 use crate::binding::ApprovalHash;
+use crate::render::Target;
 
 /// The members an entry may hold: OpenID4VP §5.1's, §7.1.1's and its example's.
 const KNOWN: [&str; 7] = [
@@ -73,6 +74,18 @@ pub enum Problem {
     OtpWithoutPassword {
         /// The document.
         document: DocumentAt,
+    },
+    /// A document's `href` is neither an https URL nor a URL of another scheme, whose document
+    /// came with the request (CSC §6.3, §7.1.1; RFC 9110 §4.2.2).
+    #[error(
+        "documentInfos[{document}].href is no https URL and no URL of another scheme: {reason}"
+    )]
+    #[explain(id = "problem.link")]
+    Link {
+        /// The document.
+        document: DocumentAt,
+        /// Why the `href` is no https URL.
+        reason: String,
     },
     /// `locations` is no array of strings.
     #[error("locations is not an array of strings")]
@@ -205,17 +218,20 @@ impl fmt::Display for SignatureQualifier {
     }
 }
 
-/// A document's link: its `href`, and its `checksum` (W3C SRI metadata) when given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A document's link: its `href`, where it leads, and its `checksum` (W3C SRI metadata) when
+/// given.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Link<'e> {
-    /// The URI.
+    /// The URI, as written: the key of a document the profile holds.
     pub(crate) href: &'e str,
+    /// Where the URI leads.
+    pub(crate) target: Target,
     /// The integrity metadata.
     pub(crate) checksum: Option<&'e str>,
 }
 
 /// One of `documentInfos`, as the rendering and the checksums read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DocumentInfo<'e> {
     /// The `label`.
     pub(crate) label: Option<&'e str>,
@@ -255,7 +271,8 @@ const DOCUMENT: [(&str, Kind); 6] = [
 
 impl<'e> DocumentInfo<'e> {
     /// The document at `at`: an object of the document members, each of its type, holding `hash`
-    /// and `hashType`; an access of type `OTP` holds its `oneTimePassword` as a string.
+    /// and `hashType`; an access of type `OTP` holds its `oneTimePassword` as a string; an `href`
+    /// leads where [`Target::of`] reads it.
     fn parse(value: &'e Node<'_>, at: DocumentAt) -> Result<Self, Problem> {
         let not_a_document = || Problem::NotADocument { document: at };
         let object = value.as_object().ok_or_else(not_a_document)?;
@@ -278,13 +295,24 @@ impl<'e> DocumentInfo<'e> {
             _ => None,
         };
         let text = |name: &str| object.get(name).and_then(Node::as_str);
+        let link = match text("href") {
+            None => None,
+            Some(href) => {
+                let target = Target::of(href).map_err(|cause| Problem::Link {
+                    document: at,
+                    reason: cause.to_string(),
+                })?;
+                Some(Link {
+                    href,
+                    target,
+                    checksum: text("checksum"),
+                })
+            }
+        };
         Ok(Self {
             label: text("label"),
             one_time_password,
-            link: text("href").map(|href| Link {
-                href,
-                checksum: text("checksum"),
-            }),
+            link,
         })
     }
 }

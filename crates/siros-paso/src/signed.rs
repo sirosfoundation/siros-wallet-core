@@ -82,8 +82,9 @@ impl<'h> Held<'h> {
 /// The device-signed namespace of Core §6.3, which no `sub` names (§7 step 6).
 const SCA_NAMESPACE: &str = "urn:paso:sca:1";
 
-/// The wallet's modules a metadata JWT verifies through: HAIP's signature verification, the
-/// trust store of credential issuers, and the clock.
+/// The wallet's modules a metadata JWT verifies through: the metadata JWTs' signature check
+/// ([`crate::modules::MetadataSignatures`]), the trust store of credential issuers, and the
+/// clock.
 #[derive(Clone, Copy)]
 pub struct Modules<'m> {
     /// The signature verification (step 2).
@@ -99,10 +100,10 @@ pub struct Modules<'m> {
 pub(crate) enum Step {
     /// Step 1: the `typ`, as written when present.
     Typ(Option<String>),
-    /// Step 3, x5c-based keys: no `x5c` chain, a `kid`, or a chain without a path to the trust
-    /// store.
+    /// Step 3, x5c-based keys: no `x5c` chain, or a chain without a path to the trust store.
     Untrusted,
-    /// Step 3, key-set keys: no `kid` of the issuer's key set, or a chain.
+    /// Step 3, key-set keys: no `kid` of the issuer's key set, or a chain (§4: "`x5c` SHALL NOT
+    /// be used").
     UnknownKey,
     /// Step 2: the signature, or an `alg` the verifying module does not verify.
     Signature,
@@ -114,6 +115,8 @@ pub(crate) enum Step {
     Binding,
     /// Step 6, x5c-based keys: the chain's root or its leaf's Subject.
     ForeignChain,
+    /// §4 and §5.2: no `iat`, which both JWTs hold, REQUIRED.
+    Iat,
 }
 
 /// What a metadata JWT binds to (§7 step 6): the credential issuer's key material, the
@@ -126,6 +129,11 @@ pub(crate) struct Bound<'b> {
 
 /// §7's steps 1 to 6 over a JWS of type `typ` and its payload, in order; step 3 finds the key
 /// step 2 verifies under, so a key that fails step 3 is refused before the signature is checked.
+/// Then the payload's `iat`, REQUIRED in the signed credential metadata JWT (§4) and in the
+/// ad-hoc metadata JWT (§5.2): a NumericDate, which no step compares with the clock.
+///
+/// With x5c-based keys, a `kid` beside the chain names no key and stays unread: §4 forbids an
+/// `x5c` beside a key set's `kid` alone.
 pub(crate) fn steps(
     jws: &CompactJws<'_>,
     payload: &Node<'_>,
@@ -143,7 +151,7 @@ pub(crate) fn steps(
     let kid = header.kid();
     let (key, foreign) = match bound.issuer {
         Issuer::Chain { root, subject, .. } => {
-            if kid.is_some() || !x5c {
+            if !x5c {
                 return Err(Step::Untrusted);
             }
             let chain = X5c::of(header).map_err(|_| Step::Untrusted)?;
@@ -192,7 +200,10 @@ pub(crate) fn steps(
     if foreign {
         return Err(Step::ForeignChain);
     }
-    Ok(())
+    match payload.get("iat") {
+        Some(Node::Number(iat)) if iat.to_double().is_some_and(f64::is_finite) => Ok(()),
+        _ => Err(Step::Iat),
+    }
 }
 
 /// Why a signed credential metadata JWT is invalid (§7, §8). The wallet excludes the credential.
@@ -216,12 +227,12 @@ pub enum SignedFailure {
     #[error("the signature does not verify")]
     #[explain(id = "signed.signature")]
     Signature,
-    /// Step 3, x5c-based keys: no `x5c` chain, a `kid`, or a chain without a path to the
-    /// wallet's trust store.
+    /// Step 3, x5c-based keys: no `x5c` chain, or a chain without a path to the wallet's trust
+    /// store.
     #[error("no x5c chain to the wallet's trust store")]
     #[explain(id = "signed.untrusted")]
     Untrusted,
-    /// Step 3, key-set keys: no `kid` of the credential issuer's key set, or a chain.
+    /// Step 3, key-set keys: no `kid` of the credential issuer's key set, or a chain (§4).
     #[error("signed by no key of the credential issuer's key set")]
     #[explain(id = "signed.unknown_key")]
     UnknownKey,
@@ -271,6 +282,7 @@ impl From<Step> for SignedFailure {
             Step::Expired => Self::Expired,
             Step::Binding => Self::Binding,
             Step::ForeignChain => Self::ForeignChain,
+            Step::Iat => Self::Member { member: "iat" },
         }
     }
 }

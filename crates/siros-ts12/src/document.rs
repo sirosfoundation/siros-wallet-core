@@ -168,8 +168,7 @@ pub fn compose(
     served: Served<'_>,
     fetched: &Keyed<HttpsUrl, FetchedDocument>,
 ) -> Result<Option<ComposedDocument>, ComposeError> {
-    let sca = own.get("category").and_then(Node::as_str) == Some(SCA_CATEGORY);
-    if !sca || !served.serves(types) {
+    if !served_sca(own, types, served) {
         return Ok(None);
     }
     let entries = own
@@ -199,6 +198,33 @@ pub fn compose(
             .as_bytes()
             .to_vec(),
     )))
+}
+
+/// The document of an SCA attestation whose types [`compose`] refuses: it lists no type, so no
+/// TS12 entry renders for the credential, and the scheme keeps it reserved for TS12's entries.
+/// The reservation follows TS12 §3's `category` whether or not the types compose: rb-sca-iban §9
+/// says the attestation "is exclusively used in presentation scenarios where transaction data is
+/// present in the presentation request". `None` for a credential that is no SCA attestation the
+/// wallet serves.
+#[must_use]
+pub fn reserving(own: &Node<'_>, types: &[&str], served: Served<'_>) -> Option<ComposedDocument> {
+    served_sca(own, types, served).then(|| {
+        let document = known_object! {
+            "transaction_data_types" => Some(Node::Object(Object::default())),
+        };
+        ComposedDocument(
+            JsonText::from(&Node::Object(document))
+                .as_str()
+                .as_bytes()
+                .to_vec(),
+        )
+    })
+}
+
+/// Whether the Type Metadata `own` makes the credential an SCA attestation the wallet serves:
+/// its top-level `category` is TS12 §3's, and `served` serves one of its types.
+fn served_sca(own: &Node<'_>, types: &[&str], served: Served<'_>) -> bool {
+    own.get("category").and_then(Node::as_str) == Some(SCA_CATEGORY) && served.serves(types)
 }
 
 /// A served type's metadata in PaSO's form, from the type's entry with its fetched members.

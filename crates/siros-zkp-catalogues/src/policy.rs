@@ -297,7 +297,7 @@ fn protocol(envelope: &Envelope<'_>) -> Option<DcApiProtocol> {
             DcApiRequest::Signed(_) => DcApiProtocol::Signed,
             DcApiRequest::Multisigned(_) => DcApiProtocol::Multisigned,
         }),
-        ReceivedForm::Uri { .. } => None,
+        ReceivedForm::Uri { .. } | ReceivedForm::UnsignedUri { .. } => None,
     }
 }
 
@@ -333,11 +333,12 @@ impl PolicyRequest for Envelope<'_> {
     }
 }
 
-/// The Client Identifier the core authenticated the Verifier by; `None` for an Origin.
+/// The Client Identifier the core authenticated the Verifier by; `None` for an Origin, and for a
+/// `redirect_uri` Client Identifier, which no signature authenticates (§5.9.3).
 fn authenticated_client<'v>(verifier: &'v Verifier<'_>) -> Option<&'v ClientId<'v>> {
     match verifier.id() {
         AuthenticatedId::Client { client_id, .. } => Some(client_id),
-        AuthenticatedId::Origin(_) => None,
+        AuthenticatedId::Origin(_) | AuthenticatedId::RedirectUri(_) => None,
     }
 }
 

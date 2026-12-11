@@ -318,12 +318,19 @@ fn a_held_field_without_claim_metadata_ceases() {
 
 /// Whether the profile bound no entry for the credential.
 fn no_entry(result: &Result<siros_openid4vp::plugins::Bound, NoCandidate>) -> bool {
+    excluded_by(result).is_some_and(|rule| matches!(rule, BindExcluded::NoEntry { .. }))
+}
+
+/// The binding's exclusion of the credential, when PaSO's.
+fn excluded_by(
+    result: &Result<siros_openid4vp::plugins::Bound, NoCandidate>,
+) -> Option<&BindExcluded> {
     match result {
         Err(NoCandidate::Excluded(excluded)) => {
             let rule: &dyn std::error::Error = excluded.rule();
-            rule.downcast_ref::<BindExcluded>() == Some(&BindExcluded::NoEntry)
+            rule.downcast_ref::<BindExcluded>()
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -542,10 +549,79 @@ fn each_requirement_a_payload_breaks_leaves_its_entry_not_compatible() {
             };
             assert_eq!(claim.repr_text(), lacking, "{kind} {payload}");
         });
-        assert!(no_entry(&bound_entry(SCA_ACCOUNT, &written, &["en"])));
+        // The binding's exclusion carries why the entry does not render.
+        let bound = bound_entry(SCA_ACCOUNT, &written, &["en"]);
+        let Some(BindExcluded::NoEntry { outcomes }) = excluded_by(&bound) else {
+            panic!("{kind} {payload}: {bound:?}");
+        };
+        let [Outcome::NotCompatible(NotCompatible::Required { claim, .. })] = outcomes.items()
+        else {
+            panic!("{kind} {payload}: {outcomes:?}");
+        };
+        assert_eq!(claim.repr_text(), lacking, "{kind} {payload}");
     }
     // The same entries whole render.
     let whole = aisp(r#""legal_name": "L", "brand_name": "B", "domain_name": "d.example""#);
     let held = entry(ACCESS, r#""sca""#, ALG, &format!(r#", "payload": {whole}"#));
     assert!(bound_entry(SCA_ACCOUNT, &held, &["en"]).is_ok());
+}
+
+/// A scheme whose one type displays nothing, served from the deployment, as engine-oid4vp serves
+/// `owf_payment_initiation`.
+const PLAIN: siros_paso::scheme::Scheme = siros_paso::scheme::Scheme {
+    types: siros_paso::scheme::Types::Exact("org.example.plain"),
+    source: siros_paso::scheme::Source::Deployment(
+        r#"{"transaction_data_types": {"org.example.plain": {"claims": [{"path": ["transaction_id"]}]}}}"#,
+    ),
+    limits: siros_paso::labels::LabelLimits::PASO,
+    claims: Some(&siros_openid4vp::hash::MEMBERS),
+    elements: None,
+    rules: &[],
+    requirements: &[],
+};
+
+/// OpenID4VP 1.0 B.3.3.1: the Key Binding JWT names one `transaction_data_hashes_alg` for every
+/// entry it hashes. Two entries naming the credential's query, one allowing sha-256 alone (the
+/// default) and one sha-384 alone, exclude the credential at the binding. Both under sha-256
+/// bind. The build registers both algorithms, so each entry alone passes the request's hash rule.
+#[test]
+fn entries_without_a_hash_algorithm_in_common_exclude_the_credential() {
+    let plain = |alg: &str| {
+        format!(
+            r#"{{"type": "org.example.plain", "credential_ids": ["sca"]{alg}, "payload": {{"transaction_id": "t"}}}}"#
+        )
+    };
+    let (sha256, sha384) = (
+        plain(""),
+        plain(r#", "transaction_data_hashes_alg": ["sha-384"]"#),
+    );
+    let env = env(&["en"]);
+    let held = credential(None);
+    let bind = |entries: &[&str]| {
+        with_signed(&parameters(entries, ""), |request| {
+            let offered: Vec<EntryIndex> =
+                request.indexed_entries().map(|(index, _)| index).collect();
+            siros_paso::scheme::SchemeProfile::new(PLAIN).bind(
+                siros_openid4vp::plugins::Binding {
+                    request,
+                    query: request.queries().first().expect("a query"),
+                    credential: &held,
+                    entries: &offered,
+                    placement: Some(Placement::Claims),
+                    additions: &siros_openid4vp::plugins::ViewTypes::new(Vec::new()),
+                    carriage: Carriage::Carried,
+                },
+                &env,
+                context(&env),
+            )
+        })
+    };
+    let refused = bind(&[&sha256, &sha384]);
+    assert_eq!(
+        excluded_by(&refused),
+        Some(&BindExcluded::NoCommonAlgorithm),
+        "{refused:?}"
+    );
+    let bound = bind(&[&sha256, &sha256]).expect("sha-256 in common");
+    assert_eq!(bound.entries.entries().len(), 2, "both entries bind");
 }

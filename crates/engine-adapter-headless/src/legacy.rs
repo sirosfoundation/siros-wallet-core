@@ -71,32 +71,20 @@ pub(crate) struct Ts12Claims<'a> {
     pub(crate) amr: &'a [AmrMethod],
 }
 
-/// The claims path `text` names: a JSON array of strings, `null` and integers in `u64`
-/// (OpenID4VP 1.0 §7.1), as `main` reads it.
-///
-/// # Errors
-///
-/// Why `text` names no claims path.
-pub(crate) fn claim_path(text: &str) -> Result<ClaimPath<'_>, String> {
-    let refused = |why: &str| format!("the selection {text} {why} (OpenID4VP 1.0 §7.1)");
-    let node = Node::parse(text).map_err(|e| refused(&format!("is no JSON: {e}")))?;
-    let negative = node
-        .as_array()
-        .ok_or_else(|| refused("is no JSON array"))?
-        .iter()
-        .any(|step| match step {
-            Node::Number(number) => number.text().starts_with('-'),
-            _ => false,
-        });
-    let path = ClaimPath::parse(&node).ok_or_else(|| refused("is no claims path"))?;
+/// The claims path `text` names, when `main` reads it as one: a JSON array of strings, `null`
+/// and integers in `u64` (OpenID4VP 1.0 §7.1). `main` passes over any other text.
+pub(crate) fn claim_path(text: &str) -> Option<ClaimPath<'_>> {
+    let node = Node::parse(text).ok()?;
+    let negative = node.as_array()?.iter().any(|step| match step {
+        Node::Number(number) => number.text().starts_with('-'),
+        _ => false,
+    });
+    let path = ClaimPath::parse(&node)?;
     let beyond = path
         .steps()
         .iter()
         .any(|step| matches!(step, Step::Beyond(_)));
-    if negative || beyond {
-        return Err(refused("holds an index outside u64"));
-    }
-    Ok(path)
+    (!negative && !beyond).then_some(path)
 }
 
 /// Refuses a DCQL query that breaks OpenID4VP 1.0 §6's form: §6.1 and §6.2 as the core reads

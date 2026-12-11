@@ -37,14 +37,58 @@ const ECDH_ES_HKDF_256: i64 = -25;
 /// The octets of AES-GCM's nonce (RFC 9053, Section 4.1: "The nonce MUST be 12 bytes").
 const NONCE: usize = 12;
 
-/// A content encryption's COSE algorithm and key length in octets (RFC 9053, Section 4.1;
-/// `zkp_req` Section 6.2: "A128GCM 1, A192GCM 2, A256GCM 3").
-fn content(enc: ContentEncryption<'_>) -> Option<(i64, usize)> {
-    match enc.as_str() {
-        "A128GCM" => Some((1, 16)),
-        "A192GCM" => Some((2, 24)),
-        "A256GCM" => Some((3, 32)),
-        _ => None,
+/// A content encryption the module seals under: AES-GCM under a key of 128, 192 or 256 bits
+/// (`zkp_req` Section 6.2: "A128GCM 1, A192GCM 2, A256GCM 3").
+#[derive(Debug, Clone, Copy)]
+enum Content {
+    A128,
+    A192,
+    A256,
+}
+
+impl Content {
+    /// The encryption `enc` names; `None` for one the module does not state.
+    fn of(enc: ContentEncryption<'_>) -> Option<Self> {
+        match enc.as_str() {
+            "A128GCM" => Some(Self::A128),
+            "A192GCM" => Some(Self::A192),
+            "A256GCM" => Some(Self::A256),
+            _ => None,
+        }
+    }
+
+    /// The COSE algorithm (RFC 9053, Section 4.1).
+    const fn algorithm(self) -> i64 {
+        match self {
+            Self::A128 => 1,
+            Self::A192 => 2,
+            Self::A256 => 3,
+        }
+    }
+
+    /// The key's length in octets (RFC 9053, Section 4.1).
+    const fn length(self) -> usize {
+        match self {
+            Self::A128 => 16,
+            Self::A192 => 24,
+            Self::A256 => 32,
+        }
+    }
+
+    /// `payload` sealed under `cek` and `iv`.
+    fn seal(self, cek: &[u8], iv: [u8; NONCE], payload: Payload<'_, '_>) -> Result<Vec<u8>, Fault> {
+        match self {
+            Self::A128 => Aes128Gcm::new_from_slice(cek)
+                .map_err(|e| caused(detail!("an A128GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+            Self::A192 => AesGcm::<Aes192, U12>::new_from_slice(cek)
+                .map_err(|e| caused(detail!("an A192GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+            Self::A256 => Aes256Gcm::new_from_slice(cek)
+                .map_err(|e| caused(detail!("an A256GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+        }
+        .map_err(|e| caused(detail!("AES-GCM's sealing"), e))
     }
 }
 
@@ -81,7 +125,7 @@ impl CwtEncrypt for EngineCwtEncrypt {
         enc: ContentEncryption<'_>,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, Fault> {
-        let (algorithm, length) = content(enc).ok_or_else(|| {
+        let content = Content::of(enc).ok_or_else(|| {
             fault(detail!(
                 "direct_post.cwt was asked to seal under {enc}, which the module does not state",
                 enc = enc.as_str().to_owned()
@@ -103,6 +147,7 @@ impl CwtEncrypt for EngineCwtEncrypt {
         // PartyV identities, and SuppPubInfo of the key's bits and the recipient's protected
         // header. HKDF with SHA-256 and no salt (Section 5.1).
         let party = || Value::Array(vec![Value::Null, Value::Null, Value::Null]);
+        let (algorithm, length) = (content.algorithm(), content.length());
         let bits = i64::try_from(length * 8)
             .map_err(|e| caused(detail!("the content key's bit length"), e))?;
         let context = encode(&Value::Array(vec![
@@ -131,18 +176,7 @@ impl CwtEncrypt for EngineCwtEncrypt {
             msg: plaintext,
             aad: &aad,
         };
-        let sealed = match algorithm {
-            1 => Aes128Gcm::new_from_slice(&cek)
-                .map_err(|e| caused(detail!("an A128GCM key"), e))?
-                .encrypt(&iv.into(), payload),
-            2 => AesGcm::<Aes192, U12>::new_from_slice(&cek)
-                .map_err(|e| caused(detail!("an A192GCM key"), e))?
-                .encrypt(&iv.into(), payload),
-            _ => Aes256Gcm::new_from_slice(&cek)
-                .map_err(|e| caused(detail!("an A256GCM key"), e))?
-                .encrypt(&iv.into(), payload),
-        }
-        .map_err(|e| caused(detail!("AES-GCM's sealing"), e))?;
+        let sealed = content.seal(&cek, iv, payload)?;
         // RFC 9053, Section 7.1.1: the ephemeral key as an EC2 key (1: 2) on P-256 (-1: 1) with
         // x (-2) and y (-3).
         let public = ephemeral.public_key().to_sec1_bytes();

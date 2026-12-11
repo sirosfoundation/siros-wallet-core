@@ -134,7 +134,42 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             ))],
         },
     });
-    let rows: [(&str, Value, Option<HttpResponse>); 12] = [
+    // TS12 (TS12 §3.1; CS-12 §8.1): a TS12 entry of `main`'s fixtures, as received.
+    let sca = |hashes_alg: &str| {
+        format!(
+            r#"{{"type":"urn:eudi:sca:payment:1","credential_ids":["pid"],"transaction_data_hashes_alg":{hashes_alg},"payload":{{{payment}}}}}"#
+        )
+    };
+    let unsigned_ts12 = json!({
+        "origin": "https://client.example.org",
+        "protocol": "openid4vp-v1-unsigned",
+        "data": {
+            "response_type": "vp_token",
+            "response_mode": "dc_api",
+            "nonce": NONCE,
+            "dcql_query": pid_query(),
+            "transaction_data": [base64_url(&sca(r#"["sha-256"]"#))],
+        },
+    });
+    let string_alg = owf(&sca(r#""sha-256""#));
+    // C3: one `owf_payment_initiation` entry names two queries, both required.
+    let two_queries = json!({"credentials": [
+        pid_query()["credentials"][0].clone(),
+        {"id": "card", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:example:card:1"]},
+            "claims": [{"path": ["given_name"]}]},
+    ]});
+    let two_ids = owf(&format!(
+        r#"{{"type":"owf_payment_initiation","credential_ids":["pid","card"],"payload":{{{payment}}}}}"#
+    ));
+    // C4: an `owf_payment_initiation` entry and a TS12 entry name one query.
+    let two_profiles = format!(
+        r#","transaction_data":["{}","{}"]"#,
+        base64_url(&format!(
+            r#"{{"type":"owf_payment_initiation","credential_ids":["pid"],"payload":{{{payment}}}}}"#
+        )),
+        base64_url(&sca(r#"["sha-256"]"#))
+    );
+    let rows: [(&str, Value, Option<HttpResponse>); 16] = [
         ("U18: parameters by value", json!(parameters), None),
         ("U19: request by value", json!(by_value), None),
         (
@@ -183,6 +218,32 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             "O8: an owf_payment_initiation payload member outside TS12 §4.3.1 (PaSO Core §7.4.2)",
             json!(link(SAN)),
             signed("direct_post.jwt", &p256_key(), &uncovered),
+        ),
+        (
+            "O8: an owf_payment_initiation entry naming two required queries (C3)",
+            json!(link(SAN)),
+            jwt(signed_object(&payload(
+                SAN,
+                "direct_post.jwt",
+                &p256_key(),
+                &two_queries,
+                &two_ids,
+            ))),
+        ),
+        (
+            "O8: an owf_payment_initiation entry and a TS12 entry naming one query (C4)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &two_profiles),
+        ),
+        (
+            "TS12: an unsigned TS12 request (PaSO Core §3; TS12 §3.1)",
+            unsigned_ts12,
+            None,
+        ),
+        (
+            "TS12: a string transaction_data_hashes_alg (CS-12 §8.1)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &string_alg),
         ),
     ];
     for (row, params, object) in rows {
@@ -253,8 +314,9 @@ fn base64_url(text: &str) -> String {
 
 /// Catches a start form that neither path serves. `main`'s flow reads the link's query members as
 /// an object; SDK apps start every presentation so. The core path reads those that name a
-/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and restarts the others
-/// on `main`'s path before it sends or asks anything.
+/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and those of a
+/// `redirect_uri` Client Identifier by value (§5.9.3). It restarts the others on `main`'s path
+/// before it sends or asks anything.
 #[tokio::test]
 async fn each_start_form_takes_the_path_that_reads_it() {
     let object = || signed("direct_post", &p256_key(), "");
@@ -278,9 +340,19 @@ async fn each_start_form_takes_the_path_that_reads_it() {
         "dcql_query": pid_query().to_string(),
     });
     let request = signed_object(&payload(SAN, "direct_post", &p256_key(), &pid_query(), ""));
+    // OpenID4VP 1.0 §5.9.3's request by value, which the core path reads.
+    let redirect_uri = json!({
+        "client_id": format!("redirect_uri:{RESPONSE_URI}"),
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "nonce": NONCE,
+        "state": STATE,
+        "dcql_query": pid_query().to_string(),
+    });
     // (row, start, the core path presents)
-    let rows: [(&str, Value, bool); 8] = [
+    let rows: [(&str, Value, bool); 9] = [
         ("the link", json!(link(SAN)), true),
+        ("redirect_uri parameters by value", redirect_uri, true),
         (
             "the link's members",
             json!({"client_id": SAN, "request_uri": REQUEST_URI}),

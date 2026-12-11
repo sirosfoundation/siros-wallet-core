@@ -185,7 +185,12 @@ pub struct WalletHost {
     pub fails: Option<(&'static str, Fails)>,
     /// Whether the host's keystore signs another input than the ask's.
     pub forges: bool,
+    /// The keystore's signer, when a test made the holder key: the signature of an input.
+    pub signs: Option<Signer>,
 }
+
+/// A keystore's signature of an input.
+pub type Signer = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 
 impl WalletHost {
     pub fn new(log: Arc<Log>, wallet: Option<WalletResult>, acts: Acts) -> Self {
@@ -200,6 +205,15 @@ impl WalletHost {
             proofs: None,
             fails: None,
             forges: false,
+            signs: None,
+        }
+    }
+
+    /// The host whose keystore signs with `signs`, the key a test made.
+    pub fn signing(self, signs: Signer) -> Self {
+        Self {
+            signs: Some(signs),
+            ..self
         }
     }
 
@@ -273,8 +287,9 @@ impl Host for WalletHost {
                 .find(|(id, _)| *id == key_id)
                 .map(|(_, key)| key)
         });
-        let signature = match device {
-            Some(scalar) => {
+        let signature = match (device, &self.signs) {
+            (_, Some(signs)) => signs(&to_sign),
+            (Some(scalar), None) => {
                 use p256::ecdsa::signature::Signer as _;
                 let key = p256::ecdsa::SigningKey::from_slice(scalar)
                     .map_err(|e| HostError::Cannot(e.to_string()))?;
@@ -283,7 +298,7 @@ impl Host for WalletHost {
             }
             // The test wallet's keystore: the stand-in issuers bind each credential to the test
             // holder key of its algorithm.
-            None => siros_testkit::holder::sign(&params.algorithm, &to_sign)
+            (None, None) => siros_testkit::holder::sign(&params.algorithm, &to_sign)
                 .map_err(|e| HostError::Cannot(e.to_string()))?,
         };
         Ok(SignResult { signature })

@@ -9,7 +9,7 @@ use siros_openid4vp::ids::{FormatId, InvalidId};
 use siros_openid4vp::modes::{DcApi, DcApiJwt, DirectPostJwt};
 use siros_openid4vp::plugins::{Format as _, Registry, RegistryError};
 use siros_openid4vp::routing::VpToken;
-use siros_openid4vp::uri::{EncryptedRequests, RequestPost};
+use siros_openid4vp::uri::{EncryptedRequests, RedirectUri, RequestPost};
 use siros_paso::scheme::SchemeProfile;
 use siros_paso::PasoProfile;
 use siros_ts12::Ts12Profile;
@@ -49,7 +49,8 @@ pub(crate) fn zkp_req() -> Result<FormatId<'static>, BuildError> {
 ///   through the engine's module, as `main`'s zkp_req answered;
 /// - the POST of `wallet_metadata` with encrypted Request Objects (§5.10);
 /// - SD-JWT VC and mdoc;
-/// - `x509_hash`, `x509_san_dns`, `x509_san_uri` and `decentralized_identifier`;
+/// - `x509_hash`, `x509_san_dns`, `x509_san_uri` and `decentralized_identifier`, and the core's
+///   `redirect_uri` for an unsigned request by URI (§5.9.3);
 /// - TS12's profile, the scheme of `owf_payment_initiation` (decision O8), and PaSO's when `paso`
 ///   holds;
 /// - siros-zkp-catalogues' `zkp_req` format when `proves` holds: the host answers its seed and
@@ -79,6 +80,7 @@ pub(crate) fn build(paso: bool, proves: bool) -> Result<Registry<EngineHost>, Bu
     builder.client_prefix(siros_x509::X509SanDns);
     builder.client_prefix(siros_x509::X509SanUri);
     builder.client_prefix(siros_did::DecentralizedIdentifier);
+    builder.redirect_uri(RedirectUri);
     Ts12Profile::default().register(&mut builder)?;
     SchemeProfile::new(OWF).register(&mut builder)?;
     if paso {

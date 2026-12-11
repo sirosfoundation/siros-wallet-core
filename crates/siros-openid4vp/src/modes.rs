@@ -28,7 +28,7 @@ use crate::refusal::Refusal;
 use crate::refusal::{ErrorCode, RequestRule};
 #[cfg(any(feature = "dc-api", feature = "uri"))]
 use crate::request::Request;
-use crate::request::{Agreements, ContentEncryption, Curve, KeyAgreement};
+use crate::request::{AgreeableKey, Agreements, ContentEncryption, Curve, KeyAgreement};
 #[cfg(all(feature = "resolve", feature = "dc-api"))]
 use crate::resolve::DcApiData;
 #[cfg(all(feature = "resolve", any(feature = "dc-api", feature = "uri")))]
@@ -165,6 +165,16 @@ const JWE_NAMES: [ParameterName; 2] = [
 /// The octets of each coordinate of a P-256 point (RFC 7518 §6.2.1.2, §6.2.1.3).
 const P_256_OCTETS: usize = 32;
 
+/// HAIP §5's key shape: an `EC` key whose `x` and `y` are 32 octets each (RFC 7518 §6.2.1.2,
+/// §6.2.1.3), the size of the P-256 point the rule seals to. Every mode that seals to a P-256
+/// key applies it, so phase 1 and the module choose the same key.
+#[must_use]
+pub fn p256_shaped(key: &AgreeableKey<'_>) -> bool {
+    key.kty().as_str() == "EC"
+        && key.point().x().len() == P_256_OCTETS
+        && key.point().y().is_some_and(|y| y.len() == P_256_OCTETS)
+}
+
 /// HAIP §5's key rule under the sealing statement `sealer`: the first `EC` key whose curve and
 /// `alg`, present (§8.3: "The alg parameter MUST be present in the JWKs"), both the rule and
 /// `sealer` state, each coordinate 32 octets; then the first `enc` in `sealer`'s order of
@@ -184,12 +194,10 @@ pub fn key_rule<'k>(
         .iter()
         .find(|candidate| {
             let key = candidate.key();
-            key.kty().as_str() == "EC"
+            p256_shaped(key)
                 && key.alg().is_some_and(|alg| {
                     KEY_RULE.agrees(key.curve(), alg) && sealer.agrees(key.curve(), alg)
                 })
-                && key.point().x().len() == P_256_OCTETS
-                && key.point().y().is_some_and(|y| y.len() == P_256_OCTETS)
         })
         .ok_or(KeyRule::Key { mode })?;
     let enc = sealer

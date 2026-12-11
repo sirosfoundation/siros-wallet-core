@@ -878,6 +878,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-host-match"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bp256",
+ "bp384",
+ "ecdsa 0.17.0",
+ "ed25519-dalek",
+ "ed448-goldilocks",
+ "engine-ports",
+ "k256",
+ "ml-dsa",
+ "p256 0.14.0",
+ "p384 0.14.0",
+ "p521",
+ "sha2 0.11.1",
+ "siros-brainpool",
+ "siros-mdoc",
+ "siros-openid4vp",
+ "siros-sdjwt",
+ "siros-syntax",
+ "siros-trust",
+ "siros-ts12",
+ "siros-wallet-state",
+ "siros-zkp-catalogues",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "engine-oid4vp"
 version = "0.1.0"
 dependencies = [
@@ -885,6 +914,7 @@ dependencies = [
  "async-trait",
  "base64",
  "engine-core",
+ "engine-host-match",
  "engine-oid4vp-legacy",
  "engine-ports",
  "engine-trust-map",
@@ -892,7 +922,6 @@ dependencies = [
  "jose-rs",
  "miniz_oxide 0.8.9",
  "p256 0.14.0",
- "p384 0.14.0",
  "parking_lot",
  "rand_chacha 0.9.0",
  "serde",
@@ -2700,6 +2729,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "siros-brainpool"
+version = "0.1.0"
+dependencies = [
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder 0.14.0",
+]
+
+[[package]]
 name = "siros-consent-ui"
 version = "0.1.0"
 dependencies = [
@@ -2942,6 +2981,16 @@ dependencies = [
  "siros-openid4vp",
  "siros-paso",
  "siros-syntax",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "siros-wallet-state"
+version = "0.11.0"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
