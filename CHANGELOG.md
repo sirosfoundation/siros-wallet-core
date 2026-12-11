@@ -94,7 +94,7 @@ agreement:
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
   (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:275`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
-  start of each request (`engine-adapter-wasm/src/lib.rs:209`; `dispatch.rs:172`). With the
+  start of each request (`engine-adapter-wasm/src/lib.rs:210`; `dispatch.rs:172`). With the
   page's `now`, the flows read that time too, for the whole request (`ports.rs`, `PageNow`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
@@ -134,6 +134,9 @@ agreement:
   `wmp.flow.complete` with `declined: true`? The host bridge reads the first from a child flow
   (`engine-adapter-server/src/host_bridge.rs:363`, `:388`). A declined presentation ends with the
   second (`engine-oid4vp/src/flow.rs:1195`, `:1199`).
+- Should a failed flow send `wmp.flow.error`? `FlowContext::error` has no caller outside the tests
+  (`engine-core/src/runtime.rs:157`). A failed flow answers its `wmp.flow.start` or
+  `wmp.flow.action` call with the error, and engine-adapter-wasm's page receives that rejection.
 - Should an error answer on `signing_key` other than a rejection fail the issuance?
   engine-adapter-server reads every `wmp.flow.error` and `wmp.flow.cancel` of the ask as no key,
   as `main` did (`engine-adapter-server/src/ports.rs:283-290`). The proof then names no key.
@@ -1697,6 +1700,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   constructor built a stand-in for each missing host callback with `new Function`, as `main`'s
   does. Such a policy refuses `new Function`. The ask of a missing callback fails at once, as the
   stand-in's rejection did.
+- engine-adapter-wasm's typings and docs state that a failed flow rejects its `request` call. They
+  promised a `wmp.flow.error` notification, and `FlowContext::error` has no caller outside the
+  tests.
 - The engine verifies the host's signature under every holder key the formats register, where it
   verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
   one, ended with an error after the End-User's consent. The registration refuses a key the check

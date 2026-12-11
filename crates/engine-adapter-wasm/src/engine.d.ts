@@ -13,7 +13,10 @@ export interface WasmEngineConfig {
   pdp: TrustPdp;
   /** The flow stash. Without it the stash is in-memory. */
   kv?: FlowStash;
-  /** Each `wmp.flow.progress`, `wmp.flow.complete` and `wmp.flow.error`, as JSON-RPC text. */
+  /**
+   * Each `wmp.flow.progress` and `wmp.flow.complete`, as JSON-RPC text. Without it, the engine
+   * drops them. A failed flow rejects its `request` call with the JSON-RPC error.
+   */
   onNotification?(message: string): void;
   /**
    * The clock in seconds since the Unix epoch, for a fixed clock in tests. Each request reads it

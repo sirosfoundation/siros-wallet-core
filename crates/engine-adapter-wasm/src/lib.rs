@@ -101,9 +101,10 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   `wmp.session.resume` with the session's id and resumption token restores the session, and an
 ///   authorization-code flow of that session resumes with `wmp.flow.action`. Without `kv` both
 ///   live in memory and end with the page.
-/// - `onNotification` (optional): `(message) -> void`, each `wmp.flow.progress`,
-///   `wmp.flow.complete` and `wmp.flow.error` as JSON-RPC text. The flows' progress reaches the
-///   page here alone.
+/// - `onNotification` (optional): `(message) -> void`, each `wmp.flow.progress` and
+///   `wmp.flow.complete` as JSON-RPC text. The flows' progress reaches the page here alone.
+///   Without it, the engine drops them. A failed flow rejects its `wmp.flow.start` or
+///   `wmp.flow.action` call with the JSON-RPC error `{code, message, data?}`.
 /// - `wording` (optional, with the mini host): `{locales, sources}`, the wording of the
 ///   presentation core's screens. The mini host gives its wallet to the core path only with it.
 /// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. Each request reads it
@@ -265,12 +266,11 @@ impl WasmEngine {
         let entropy: wmp_core::sessionservice::EntropyFn =
             std::sync::Arc::new(|bytes: &mut [u8]| js_rng_fill(bytes));
 
-        // The outgoing notifications — `wmp.flow.progress`, `complete`,
-        // `error` — forwarded to the page's `onNotification` callback
-        // as JSON text. The flow results the resolved start answer
-        // alone never carries (the Digital Credentials API response:
-        // OpenID4VP 1.0 §8.4) reach the page this way; a config without
-        // the callback drops them (the legacy behaviour).
+        // The flow notifications — `wmp.flow.progress` and `complete` —
+        // forwarded to the page's `onNotification` callback as JSON text.
+        // The flow results the resolved start answer alone never carries
+        // (the Digital Credentials API response: OpenID4VP 1.0 §8.4) reach
+        // the page this way. A config without the callback drops them.
         let outgoing = optional(&config, "onNotification")?.map(|sink| {
             std::sync::Arc::new(OutgoingTransport::new(sink))
                 as std::sync::Arc<dyn wmp_core::transport::Transport>
@@ -484,13 +484,12 @@ fn text(object: &JsValue, name: &str) -> Result<Option<String>, JsValue> {
         .transpose()
 }
 
-/// The peer-transport forwarder: the engine's outgoing notifications —
-/// `wmp.flow.progress`, `wmp.flow.complete`, `wmp.flow.error` — handed
-/// to the page's `onNotification` callback as JSON text, so the page
-/// sees the flow results the resolved `wmp.flow.start` answer alone
-/// never carries (the Digital Credentials API response is one:
-/// OpenID4VP 1.0 §8.4's data returns through the host, not an HTTP
-/// POST).
+/// The peer-transport forwarder: the engine's flow notifications —
+/// `wmp.flow.progress` and `wmp.flow.complete` — handed to the page's
+/// `onNotification` callback as JSON text, so the page sees the flow
+/// results the resolved `wmp.flow.start` answer alone never carries
+/// (the Digital Credentials API response is one: OpenID4VP 1.0 §8.4's
+/// data returns through the host, not an HTTP POST).
 ///
 /// The read side refuses — the page never feeds peer messages back
 /// through this surface; its requests go through [`WasmEngine::request`].

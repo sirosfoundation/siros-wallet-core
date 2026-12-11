@@ -89,7 +89,7 @@ impl Dispatcher {
     /// the session's id keys resume with it.
     ///
     /// `outgoing` receives the engine's peer notifications — the
-    /// `wmp.flow.progress`/`complete`/`error` messages — the wasm
+    /// `wmp.flow.progress` and `wmp.flow.complete` messages — the wasm
     /// side's JS forwarder. With `None`, the peer's transport drops each
     /// notification, so a flow that awaits its sends still runs.
     pub fn new(
