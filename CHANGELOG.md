@@ -1397,11 +1397,12 @@ agreement:
 - `direct_post.cwt` seals to the first key of HAIP §5's shape: `kty` `EC`, with 32-octet `x` and
   `y` (zkp_req §6.2; OpenID4VP 1.0 §8.3). It took a key of another shape, and the engine faulted
   after the consent and the proof. siros-openid4vp's `modes::p256_shaped` states the shape once.
-- siros-qes reads a document's link through one reader at the approval's rendering and at phase
-  2's fetches. A URL of another scheme is a document that came with the request. A link that is
-  no such URL, such as `https://` without a host or text that is no URL, fails with the link's
-  fault. The rendering showed such a link as included in the request, and phase 2 neither
-  fetched nor refused it.
+- siros-qes reads a document's link once, when it reads the entry, and the approval's rendering
+  and phase 2's fetches and checks use that reading. A URL of another scheme is a document that
+  came with the request. A link that is no such URL, such as `https://` without a host or text
+  that is no URL, refuses the request with `invalid_transaction_data` (`Problem::Link`; CSC
+  §7.1.1, OpenID4VP 1.0 §5.1). The rendering showed such a link as included in the request, and
+  phase 2 neither fetched nor refused it.
 - siros-paso's `Verified::of` refuses an ad-hoc metadata JWT that does not read (Proof Metadata
   §5.2) for each credential holding a PaSO document, with the reason. It left the entry out, so
   the URI flow refused it as unverified and the reason was lost.

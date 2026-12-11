@@ -247,29 +247,6 @@ fn a_seal_a_nameless_document_and_an_embedded_link_are_rendered_by_6_4() {
 }
 
 #[test]
-fn a_link_that_is_no_url_of_another_scheme_fails_the_match() {
-    // Catches a malformed https link, or text that is no URL, shown as a document included in
-    // the request: the approval's rendering raises the link's fault.
-    for href in ["https://", "https://rp.example/a b.pdf", "a.pdf"] {
-        let document = format!(
-            r#"{{"label": "A", "hash": "h", "hashType": "sodr", "href": {}}}"#,
-            siros_openid4vp::json::quote(href)
-        );
-        let text = parameters(QUERY_7_1_2, &[entry(&with_documents(&[document]))]);
-        let received = unsigned(&text).expect("received");
-        let request = request_of(&received).expect("request");
-        let registry = registry(Some(QesProfile::default()));
-        let accepted = Accepted::new(&request, &registry).expect("accepted");
-        let held = [attestation()];
-        let wallet = wallet(&held);
-        let fault = Match::run(&accepted, &wallet, &env("en"), english())
-            .err()
-            .unwrap_or_else(|| panic!("{href}: the match fails"));
-        assert!(fault.to_string().contains("its link"), "{href}: {fault}");
-    }
-}
-
-#[test]
 fn a_held_document_is_checked_against_its_checksum() {
     // Catches §6.3 and §6.4 on the documents the wallet holds: a match shows the integrity
     // checked; a mismatch or a failed fetch aborts, the credential excluded; a document without

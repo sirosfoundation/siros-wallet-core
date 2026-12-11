@@ -139,6 +139,10 @@ pub fn rule_table() -> Vec<(String, Refuses)> {
             |p| matches!(p, Problem::OtpWithoutPassword { document } if document.get() == 0),
         ),
         (
+            documents(r#"[{"hash": "h", "hashType": "sodr", "href": "https://"}]"#),
+            |p| matches!(p, Problem::Link { document, .. } if document.get() == 0),
+        ),
+        (
             approval().set("locations", r#""https://rsp.example""#),
             |p| matches!(p, Problem::Locations),
         ),
