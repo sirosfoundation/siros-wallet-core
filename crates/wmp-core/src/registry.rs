@@ -43,6 +43,38 @@ struct Inner {
     next_gen: u64,
 }
 
+impl Inner {
+    /// Reserves `flow_id` in `session_id`, and answers whether it did. The
+    /// id is not available while another start of it runs, while a route
+    /// holds it, or once the session used it, live or ended (wmp-core
+    /// §6.2). A route is a claim, another session's flow, a route still in
+    /// use, or a flow of this session: none of them is replaced.
+    fn reserve(&mut self, flow_id: &str, session_id: &str) -> bool {
+        let used = self
+            .used_flows
+            .get(session_id)
+            .is_some_and(|used| used.contains_key(flow_id));
+        if used || self.starting.contains_key(flow_id) || self.flows.contains_key(flow_id) {
+            return false;
+        }
+        self.used_flows
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(flow_id.to_owned(), ());
+        self.starting.insert(
+            flow_id.to_owned(),
+            StartState {
+                session: session_id.to_owned(),
+                queue: Vec::new(),
+                progress: 0,
+                terminal: 0,
+                cancel: 0,
+            },
+        );
+        true
+    }
+}
+
 /// The route of one flow instance. `gen` identifies the instance: a flow_id
 /// reused after the flow ended gets a new generation, so a message or a
 /// cleanup that belongs to the old instance cannot touch the new one.
@@ -282,43 +314,29 @@ impl Registry {
         start_id: [u8; 32],
     ) -> Result<StartOutcome, HandlerError> {
         let mut inner = self.write_lock()?;
-        if inner.starting.contains_key(flow_id) {
-            return Ok(StartOutcome::Refused);
+        let repeated = !inner.starting.contains_key(flow_id)
+            && inner.flows.get(flow_id).is_some_and(|entry| {
+                entry.managed && entry.start_id == start_id && !entry.terminal
+            });
+        if repeated {
+            return Ok(StartOutcome::Duplicate);
         }
-        if let Some(entry) = inner.flows.get(flow_id) {
-            if entry.managed && entry.start_id == start_id && !entry.terminal {
-                return Ok(StartOutcome::Duplicate);
-            }
-            // Live under this id — a claim, another session's flow, a
-            // route in use, or a flow of this session. All of them are
-            // uses of it (wmp-core §6.1): none is replaced.
-            return Ok(StartOutcome::Refused);
-        }
-        if inner
-            .used_flows
-            .get(session_id)
-            .is_some_and(|used| used.contains_key(flow_id))
-        {
-            // The id was used by an ended flow of this session (§6.1:
-            // live or ended).
-            return Ok(StartOutcome::Refused);
-        }
-        inner
-            .used_flows
-            .entry(session_id.to_owned())
-            .or_default()
-            .insert(flow_id.to_owned(), ());
-        inner.starting.insert(
-            flow_id.to_owned(),
-            StartState {
-                session: session_id.to_owned(),
-                queue: Vec::new(),
-                progress: 0,
-                terminal: 0,
-                cancel: 0,
-            },
-        );
-        Ok(StartOutcome::Reserved)
+        Ok(if inner.reserve(flow_id, session_id) {
+            StartOutcome::Reserved
+        } else {
+            StartOutcome::Refused
+        })
+    }
+
+    /// Reserves `flow_id` in `session_id` for a flow that moves into the
+    /// session. The moved flow then holds the id there, as a started flow
+    /// does (wmp-core §6.2). The rule of [`Registry::begin_start`] applies,
+    /// and the reservation ends as a start's does. Answers whether it
+    /// reserved the id.
+    ///
+    /// A poisoned lock answers `-32603`.
+    pub(crate) fn begin_move(&self, flow_id: &str, session_id: &str) -> Result<bool, HandlerError> {
+        Ok(self.write_lock()?.reserve(flow_id, session_id))
     }
 
     /// Publishes the flow of a start that [`Registry::begin_start`]

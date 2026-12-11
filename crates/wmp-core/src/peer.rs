@@ -1285,14 +1285,7 @@ impl Peer {
                 // The flow_id was already used in the session, live or
                 // ended (wmp-core 6.1, spec #83): the existing flow is
                 // untouched.
-                Err(RpcError::new(
-                    ERR_FLOW_ERROR,
-                    Some(serde_json::json!({
-                        "reason": "flow_id_in_use",
-                        "retryable": false,
-                    })),
-                )
-                .into())
+                Err(RpcError::flow_id_in_use().into())
             }
             StartOutcome::Duplicate => {
                 // The same start again (a re-issue after a resume): the flow
@@ -1310,13 +1303,31 @@ impl Peer {
         }
     }
 
-    /// Ends the reservation of a start whose run has returned.
+    /// Reserves `flow_id` in `session_id` for a flow that moves into that
+    /// session. The moved flow then holds the id there, as a started flow
+    /// does (wmp-core §6.2). The rule of [`Peer::reserve_flow_start`]
+    /// applies. A reservation made here ends with
+    /// [`Peer::finish_flow_start`].
     ///
-    /// - A start that `created` its flow keeps its `flow_id` in the session
-    ///   for good. The messages held for the flow while it started apply
-    ///   now, in arrival order.
-    /// - A start that created no flow returns its `flow_id` to the session,
-    ///   and the held messages are dropped. A retry with the same
+    /// `Ok(false)` when the session already used the `flow_id`, live or
+    /// ended. A `flow_id` held by another running start, or by another
+    /// session's route, answers the same.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the registry's lock is poisoned.
+    pub fn reserve_flow_move(&self, session_id: &str, flow_id: &str) -> Result<bool, HandlerError> {
+        self.registry.begin_move(flow_id, session_id)
+    }
+
+    /// Ends a reservation of [`Peer::reserve_flow_start`] or
+    /// [`Peer::reserve_flow_move`], once its start or its move has returned.
+    ///
+    /// - A reservation whose flow now exists under the id (`created`) keeps
+    ///   the `flow_id` in the session for good. The messages held for the
+    ///   flow meanwhile apply now, in arrival order.
+    /// - A reservation without such a flow returns its `flow_id` to the
+    ///   session, and the held messages are dropped. A retry with the same
     ///   `flow_id` then runs.
     ///
     /// # Errors
