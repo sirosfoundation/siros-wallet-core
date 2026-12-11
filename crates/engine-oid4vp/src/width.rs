@@ -9,8 +9,9 @@ use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::authenticate::Unauthenticated;
 use siros_openid4vp::jose::JwsError;
 use siros_openid4vp::json::Node;
+use siros_openid4vp::matching::CoreRule;
 use siros_openid4vp::modes::KeyRule;
-use siros_openid4vp::refusal::Refused;
+use siros_openid4vp::refusal::{Refusal, Refused};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::routing::RoutingRule;
 
@@ -44,11 +45,16 @@ pub enum WidthRule {
     Mode,
     /// C7: no key of `client_metadata.jwks` the JWE mode's key rule accepts (§8.3, HAIP §5).
     Key,
-    /// O8: an `owf_payment_initiation` entry that the core's scheme of the type refuses, or a
-    /// credential the scheme excludes for a query such an entry names. PaSO's rules narrow the
-    /// type on the core path, and `main`'s path hands each entry to the host as received (the
-    /// owner's decision O8; `crate::owf` states why no rule of them guards security).
+    /// O8: an `owf_payment_initiation` entry that the core's scheme of the type refuses, the
+    /// core's C3 or C4 over such entries, or a credential a profile excludes for a query such an
+    /// entry names. PaSO's rules narrow the type on the core path, and `main`'s path hands each
+    /// entry to the host as received (the owner's decision O8; `crate::owf` states why no rule of
+    /// them guards security).
     Owf,
+    /// TS12: a TS12 entry of an unsigned request, or one whose `transaction_data_hashes_alg` is a
+    /// string. siros-ts12 refuses both, and `main`'s path hands each entry to the host as
+    /// received (TS12 §3.1; CS-12 §8.1; `crate::ts12` states why neither guards security).
+    Ts12,
 }
 
 impl WidthRule {
@@ -65,6 +71,7 @@ impl WidthRule {
             Self::Mode => "C5",
             Self::Key => "C7",
             Self::Owf => "O8",
+            Self::Ts12 => "TS12",
         }
     }
 }
@@ -115,16 +122,40 @@ fn of_signature(cause: &Unauthenticated) -> Option<WidthRule> {
     }
 }
 
-/// The width rule of phase 1's refusals, when each is C5, C7 or O8; `None` when one is another
-/// rule, which is final. `request` is the request phase 1 read, `None` when it did not read.
+/// A refusal as phase 1 reports it: its rule's id and its text.
+pub(crate) fn key(refusal: &Refusal) -> (&'static str, String) {
+    (refusal.rule().id(), refusal.text())
+}
+
+/// The width rule of phase 1's refusals, when each is C5, C7, O8 or TS12; `None` when one is
+/// another rule, which is final. `request` is the request phase 1 read, `None` when it did not
+/// read.
+///
+/// The schemes' narrowing refusals ([`crate::owf::narrowings`], [`crate::ts12::narrowings`]) each
+/// match one of phase 1's refusals by its key, then leave. An equal refusal of another profile,
+/// such as PaSO's own `Unsigned`, stays unmatched and final.
 pub(crate) fn of_refused(refused: &Refused, request: Option<&Request<'_>>) -> Option<WidthRule> {
-    let owf = match request {
-        Some(request) => crate::owf::narrowed(request, refused),
+    let mut narrowings: Vec<Option<(WidthRule, (&'static str, String))>> = match request {
+        Some(request) => crate::owf::narrowings(request)
+            .into_iter()
+            .map(|key| (WidthRule::Owf, key))
+            .chain(
+                crate::ts12::narrowings(request)
+                    .into_iter()
+                    .map(|key| (WidthRule::Ts12, key)),
+            )
+            .map(Some)
+            .collect(),
         None => Vec::new(),
     };
     let mut rules = refused.refusals().iter().map(|refusal| {
-        if owf.iter().any(|narrowed| std::ptr::eq(*narrowed, refusal)) {
-            return Some(WidthRule::Owf);
+        let made = key(refusal);
+        if let Some((width, _)) = narrowings
+            .iter_mut()
+            .find(|narrowing| narrowing.as_ref().is_some_and(|(_, key)| *key == made))
+            .and_then(Option::take)
+        {
+            return Some(width);
         }
         let rule: &dyn Error = refusal.rule();
         if let Some(routing) = rule.downcast_ref::<RoutingRule>() {
@@ -132,6 +163,10 @@ pub(crate) fn of_refused(refused: &Refused, request: Option<&Request<'_>>) -> Op
                 .then_some(WidthRule::Mode)
         } else if rule.downcast_ref::<KeyRule>().is_some() {
             Some(WidthRule::Key)
+        } else if let Some(core) = rule.downcast_ref::<CoreRule>() {
+            request
+                .is_some_and(|request| crate::owf::core(request, core))
+                .then_some(WidthRule::Owf)
         } else {
             None
         }

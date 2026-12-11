@@ -1394,6 +1394,18 @@ agreement:
 
 ### Fixed
 
+- A TS12 request that `main` served restarts on `main`'s path under the new width rule TS12, where
+  the core path's refusal was final:
+  - a TS12 entry of an unsigned request (PaSO Core §3; TS12 §3.1 lets the Wallet Unit warn);
+  - a TS12 entry whose `transaction_data_hashes_alg` is a string, as CS-12 §8.1 writes it.
+
+  Neither refusal guards security: TS12's Key Binding JWT binds no signed request, and `main` read
+  a string as a list of one.
+- O8 also restarts the core's C3 and C4 over `owf_payment_initiation` entries: an entry naming two
+  required queries, and an entry of another profile naming the query an `owf` entry names. `owf.rs`
+  names B.3.3.1's `SchemeRule::Hashes` among the type's narrowings.
+- `owf.rs` states that an exclusion restarts the flow even when another credential matched the
+  query. The restart keeps `main`'s offer whole, under the no-loss rule.
 - siros-paso reads a metadata JWT's key and `iat` as `main`'s port did (Proof Metadata §4,
   §5.2). With x5c-based keys, a `kid` beside the chain stays unread. A JWT without an `iat`
   NumericDate fails. An `x5c` beside a key set's `kid` stays refused: §4 says "`x5c` SHALL NOT be

@@ -134,7 +134,42 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             ))],
         },
     });
-    let rows: [(&str, Value, Option<HttpResponse>); 12] = [
+    // TS12 (TS12 §3.1; CS-12 §8.1): a TS12 entry of `main`'s fixtures, as received.
+    let sca = |hashes_alg: &str| {
+        format!(
+            r#"{{"type":"urn:eudi:sca:payment:1","credential_ids":["pid"],"transaction_data_hashes_alg":{hashes_alg},"payload":{{{payment}}}}}"#
+        )
+    };
+    let unsigned_ts12 = json!({
+        "origin": "https://client.example.org",
+        "protocol": "openid4vp-v1-unsigned",
+        "data": {
+            "response_type": "vp_token",
+            "response_mode": "dc_api",
+            "nonce": NONCE,
+            "dcql_query": pid_query(),
+            "transaction_data": [base64_url(&sca(r#"["sha-256"]"#))],
+        },
+    });
+    let string_alg = owf(&sca(r#""sha-256""#));
+    // C3: one `owf_payment_initiation` entry names two queries, both required.
+    let two_queries = json!({"credentials": [
+        pid_query()["credentials"][0].clone(),
+        {"id": "card", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:example:card:1"]},
+            "claims": [{"path": ["given_name"]}]},
+    ]});
+    let two_ids = owf(&format!(
+        r#"{{"type":"owf_payment_initiation","credential_ids":["pid","card"],"payload":{{{payment}}}}}"#
+    ));
+    // C4: an `owf_payment_initiation` entry and a TS12 entry name one query.
+    let two_profiles = format!(
+        r#","transaction_data":["{}","{}"]"#,
+        base64_url(&format!(
+            r#"{{"type":"owf_payment_initiation","credential_ids":["pid"],"payload":{{{payment}}}}}"#
+        )),
+        base64_url(&sca(r#"["sha-256"]"#))
+    );
+    let rows: [(&str, Value, Option<HttpResponse>); 16] = [
         ("U18: parameters by value", json!(parameters), None),
         ("U19: request by value", json!(by_value), None),
         (
@@ -183,6 +218,32 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             "O8: an owf_payment_initiation payload member outside TS12 §4.3.1 (PaSO Core §7.4.2)",
             json!(link(SAN)),
             signed("direct_post.jwt", &p256_key(), &uncovered),
+        ),
+        (
+            "O8: an owf_payment_initiation entry naming two required queries (C3)",
+            json!(link(SAN)),
+            jwt(signed_object(&payload(
+                SAN,
+                "direct_post.jwt",
+                &p256_key(),
+                &two_queries,
+                &two_ids,
+            ))),
+        ),
+        (
+            "O8: an owf_payment_initiation entry and a TS12 entry naming one query (C4)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &two_profiles),
+        ),
+        (
+            "TS12: an unsigned TS12 request (PaSO Core §3; TS12 §3.1)",
+            unsigned_ts12,
+            None,
+        ),
+        (
+            "TS12: a string transaction_data_hashes_alg (CS-12 §8.1)",
+            json!(link(SAN)),
+            signed("direct_post.jwt", &p256_key(), &string_alg),
         ),
     ];
     for (row, params, object) in rows {

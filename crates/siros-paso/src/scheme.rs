@@ -91,7 +91,8 @@ pub enum Types {
 
 impl Types {
     /// Whether the scheme serves the type identifier.
-    fn serve(self, kind: &str) -> bool {
+    #[must_use]
+    pub fn serves(self, kind: &str) -> bool {
         match self {
             Self::Prefix(prefix) => kind.starts_with(prefix),
             Self::Exact(exact) => kind == exact,
@@ -431,7 +432,7 @@ impl SchemeProfile {
         types: &'d Object<'d>,
         kind: &'d str,
     ) -> Option<Result<Typed<'d>, Outcome>> {
-        let given = types.get(kind).filter(|_| self.scheme.types.serve(kind))?;
+        let given = types.get(kind).filter(|_| self.scheme.types.serves(kind))?;
         Some(Typed::scheme(
             &Scheme::rendered(kind),
             given,

@@ -3194,6 +3194,7 @@ them at registration and names no format crate.
 Its text says "values and processing as defined by OpenID4VP", where B.3.3.1 defines a non-empty
 array of strings, and WE BUILD's test bed sends `["sha-256"]`. The core keeps B.3.3.1's rule. The
 Key Binding JWT's `transaction_data_hashes_alg` is the string B.3.3.1 defines for the response.
+engine-oid4vp restarts such a request on `main`'s path under the width rule TS12 (section 10.4).
 
 **28. CS-12 §6.1 step 3's `aud` check.** The step has the wallet compare an `sca-user`
 attestation's `aud` with the requesting bank. CS-12 §7.4 items 3 and 8 and rb-sca-user put the
@@ -4054,7 +4055,8 @@ format.
 - a `transaction_data_types` key other than a base document's type: TS12 §2.3 allows any URI and
   defines no routing from it to a wallet's handler;
 - several TS12 entries, or several credential ids in one (`OneEntry`, `OneCredential`);
-- TS12 §3.1's unsigned path (PaSO Core §3);
+- TS12 §3.1's unsigned path (PaSO Core §3): engine-oid4vp restarts such a request on `main`'s
+  path under the width rule TS12 (section 10.4);
 - TS12 §3.3.1's icons in place of parameter names, and names left out: TS12 defines no metadata
   member that asks for either and leaves both to rulebooks;
 - the embedded disclosure policy (TS12 §3.1; CS-12 §7.3 item 2);
@@ -7744,7 +7746,8 @@ that feature:
 | A12 | a request without a `response_uri` |
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
-| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, and a credential the scheme excludes for a query such an entry names, before the End-User's first consent |
+| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, the core's C3 or C4 over such entries, and a credential a profile excludes for a query such an entry names, before the End-User's first consent |
+| TS12 | a TS12 entry of an unsigned request (PaSO Core §3), and a TS12 entry whose `transaction_data_hashes_alg` is a string (CS-12 §8.1) |
 
 engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
 `main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
@@ -7768,16 +7771,33 @@ A scheme's entries are no PaSO-targeted entries (PaSO Core §5.2), so every entr
 credential's query binds (OpenID4VP §8.4), and the Key Binding JWT holds each one's hash
 (B.3.3.1). PaSO's own entries keep Core §7.4.2's first match.
 
-PaSO's rules narrow `owf_payment_initiation` on the core path, where `main`'s path applied none:
+The core path narrows `owf_payment_initiation`, where `main`'s path applied no rule:
 - an unsigned request (Core §3);
 - an entry member beyond the four of §5.1, and alternatives that are not transposable (§7.4.1);
+- a `transaction_data_hashes_alg` that lists no algorithm the build registers (OpenID4VP B.3.3.1;
+  `SchemeRule::Hashes`);
 - a payload member outside TS12 §4.3.1's, which the document does not cover (§7.4.2 step 2);
-- TS12's `Reserves`, which keeps an SCA attestation for TS12's entries.
+- TS12's `Reserves`, which keeps an SCA attestation for TS12's entries;
+- the core's C3 and C4 over the type's entries: two queries they name presented together, and an
+  entry of another profile naming their query.
 
-No rule of them guards security for this type: it carries no `request_integrity`, the document
-displays nothing, and the hash binds the entry as received. Such a request restarts on `main`'s
-path under O8, which `crate::owf` detects from the scheme's own refusals and exclusions. A
-refusal of PaSO's or TS12's own entries stays final.
+No rule of them guards security for this type. It carries no `request_integrity`, and the document
+displays nothing. The hash binds the entry as received, and the Verifier checks it. Such a request
+restarts on `main`'s path under O8. `crate::owf` detects it from the scheme's own refusals, the
+core's C3 and C4 over the type's entries, and the profiles' exclusions. An exclusion restarts the
+flow even when another credential matched the query: `main`'s host offered every matching
+credential, and the restart keeps that offer whole.
+
+Two refusals of TS12's entries narrow TS12 against `main`'s path, which handed the entries to the
+host as received:
+- an unsigned request: PaSO Core §3 refuses it, and TS12 §3.1 lets the Wallet Unit warn the User
+  and ask for explicit confirmation instead;
+- a string `transaction_data_hashes_alg`, as CS-12 §8.1's examples write it (reading 27).
+
+Neither guards security. TS12's Key Binding JWT carries no `request_integrity` (TS12 §3.6), and
+`main` read a string as a list of one. Such a request restarts on `main`'s path under TS12, which
+`crate::ts12` detects from siros-ts12's own refusals. Every other refusal of PaSO's or TS12's
+entries stays final.
 
 PaSO's metadata JWTs, held and ad-hoc, verify through siros-paso's `MetadataSignatures` module:
 the engine states ES256 and ES384, the algorithms `main`'s siros-transaction-data verified.

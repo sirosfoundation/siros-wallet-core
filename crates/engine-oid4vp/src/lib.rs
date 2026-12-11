@@ -44,6 +44,7 @@ mod owf;
 mod registry;
 mod replay;
 mod trust;
+mod ts12;
 mod wallet;
 mod width;
 
