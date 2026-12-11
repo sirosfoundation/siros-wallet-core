@@ -968,8 +968,10 @@ pub trait Host: Send + Sync {
     /// Asks the host's user for the transaction code.
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError>;
 
-    /// Opens the authorization URL in the host's browser (the authorization
-    /// code flow's user agent step).
+    /// Opens `url` in the host's browser. For an issuance flow, `url` is the
+    /// authorization-code grant's authorization URL (the grant's user agent
+    /// step). For a presentation flow, it is the `redirect_uri` that the
+    /// Verifier answered (OpenID4VP 1.0 §8.2). `flow_id` names the flow.
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError>;
 
     /// Asks the host to construct and sign the VP token for the

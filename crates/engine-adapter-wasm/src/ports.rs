@@ -232,8 +232,10 @@ pub struct JsHost {
     pub consent: Option<js_sys::Function>,
     /// `txCode({flow_id}) -> Promise<string>`: the pre-authorized grant's transaction code.
     pub tx_code: Option<js_sys::Function>,
-    /// `openAuthorization({flow_id, url}) -> Promise<void>`: the authorization-code grant's
-    /// navigation.
+    /// `openAuthorization({flow_id, url}) -> Promise<void>`: opens `url` in the user's browser.
+    /// For an issuance flow, `url` is the authorization-code grant's authorization URL. For a
+    /// presentation flow, it is the `redirect_uri` that the Verifier answered. `flow_id` names
+    /// the flow.
     pub open_authorization: Option<js_sys::Function>,
     /// `vp(params) -> Promise<{vp_token, refusal?}>` of `main`'s path.
     pub vp: Option<js_sys::Function>,

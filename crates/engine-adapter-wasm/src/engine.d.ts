@@ -186,7 +186,11 @@ export interface FlowAsk {
   flow_id: string;
 }
 
-/** The authorization URL the host opens. */
+/**
+ * A URL the host opens in the user's browser. For an issuance flow, `url` is the
+ * authorization-code grant's authorization URL. For a presentation flow, it is the
+ * `redirect_uri` that the verifier answered. `flow_id` names the flow.
+ */
 export interface AuthorizationAsk {
   flow_id: string;
   url: string;

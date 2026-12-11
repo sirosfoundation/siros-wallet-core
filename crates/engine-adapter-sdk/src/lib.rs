@@ -806,7 +806,10 @@ pub trait Host: Send + Sync {
     /// Asks the host's user for the transaction code.
     async fn request_tx_code(&self, flow_id: String) -> Result<String, SdkError>;
 
-    /// Opens the authorization URL in the host's browser.
+    /// Opens `url` in the host's browser. For an issuance flow, `url` is the
+    /// authorization-code grant's authorization URL. For a presentation flow,
+    /// it is the `redirect_uri` that the Verifier answered. `flow_id` names the
+    /// flow.
     async fn open_authorization(&self, flow_id: String, url: String) -> Result<(), SdkError>;
 
     /// Asks the host for the public JWK of a named signing key, so the
