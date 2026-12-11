@@ -16,7 +16,7 @@ use siros_openid4vp::detail;
 use siros_openid4vp::host::Has;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::modes::ErrorForm;
+use siros_openid4vp::modes::{self, ErrorForm};
 use siros_openid4vp::plugins::{Detail, Fault};
 use siros_openid4vp::refusal::{ErrorCode, Refusal, RequestRule};
 use siros_openid4vp::request::{
@@ -86,7 +86,7 @@ pub struct DirectPostCwt;
 /// A request `direct_post.cwt` cannot answer: Section 6.2's key rule under the statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum CwtRule {
-    /// No P-256 key of `client_metadata.jwks` whose `alg` is `ECDH-ES`.
+    /// No P-256 key of `client_metadata.jwks` of HAIP §5's shape whose `alg` is `ECDH-ES`.
     #[error("direct_post.cwt: client_metadata offers no ECDH-ES key on P-256")]
     #[explain(id = "cwt.key")]
     Key,
@@ -131,9 +131,9 @@ fn caused(detail: Detail, cause: impl Error + Send + Sync + 'static) -> Fault {
 }
 
 /// Section 6.2's key under `sealer`: "The Wallet picks the Verifier's key as OpenID4VP 1.0,
-/// Section 8.3 says", the first key whose curve and `alg` the statement states; then the first
-/// content encryption in the statement's order that the Verifier lists, A128GCM when it lists
-/// none (`VerifierMetadata::lists`).
+/// Section 8.3 says", the first key of HAIP §5's shape (`modes::p256_shaped`) whose curve and
+/// `alg` the statement states; then the first content encryption in the statement's order that
+/// the Verifier lists, A128GCM when it lists none (`VerifierMetadata::lists`).
 ///
 /// # Errors
 ///
@@ -147,9 +147,10 @@ pub fn key_rule<'k>(
         .iter()
         .find(|candidate| {
             let key = candidate.key();
-            key.alg().is_some_and(|alg| {
-                STATEMENT.agrees(key.curve(), alg) && sealer.agrees(key.curve(), alg)
-            })
+            modes::p256_shaped(key)
+                && key.alg().is_some_and(|alg| {
+                    STATEMENT.agrees(key.curve(), alg) && sealer.agrees(key.curve(), alg)
+                })
         })
         .ok_or(CwtRule::Key)?;
     let enc = sealer

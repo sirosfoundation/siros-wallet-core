@@ -1394,6 +1394,9 @@ agreement:
 
 ### Fixed
 
+- `direct_post.cwt` seals to the first key of HAIP §5's shape: `kty` `EC`, with 32-octet `x` and
+  `y` (zkp_req §6.2; OpenID4VP 1.0 §8.3). It took a key of another shape, and the engine faulted
+  after the consent and the proof. siros-openid4vp's `modes::p256_shaped` states the shape once.
 - siros-qes reads a document's link through one reader at the approval's rendering and at phase
   2's fetches. A URL of another scheme is a document that came with the request. A link that is
   no such URL, such as `https://` without a host or text that is no URL, fails with the link's
