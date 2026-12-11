@@ -33,6 +33,10 @@ All notable changes to this workspace. The format follows
   its own `credential_response_encryption` (OpenID4VCI 1.0 §9.1), and a plain Deferred Credential
   Response to it is refused (§9.2), as the Credential Response is. `main` sent the
   `transaction_id` alone and accepted a plain answer.
+- A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
+  202 opens under the offered key. A plain 202 after an offered key is refused as
+  `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
+  passed.
 - engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
