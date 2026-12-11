@@ -529,7 +529,7 @@ impl DpopVerifier {
         // (§6.1.3 g).
         for pair in parsed.windows(2) {
             let [cert, issuer] = pair.first_chunk::<2>()?;
-            if !window_encloses(cert, now) || !window_encloses(issuer, now) {
+            if !window_encloses(cert, now)? || !window_encloses(issuer, now)? {
                 return None;
             }
             verify_link_signature(cert, issuer)?;
@@ -555,8 +555,9 @@ impl DpopVerifier {
 }
 
 /// Whether a certificate's validity window encloses `now` (RFC 5280
-/// §6.1.3 g), unix seconds.
-fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
+/// §6.1.3 g), unix seconds. `None` for a `now` before the epoch, which no
+/// window is read against.
+fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> Option<bool> {
     let not_before = certificate
         .tbs_certificate
         .validity
@@ -568,11 +569,8 @@ fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
         .not_after
         .to_system_time();
     let now_time = std::time::SystemTime::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(
-            u64::try_from(now).unwrap_or(0),
-        ))
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    now_time >= not_before && now_time <= not_after
+        .checked_add(std::time::Duration::from_secs(u64::try_from(now).ok()?))?;
+    Some(now_time >= not_before && now_time <= not_after)
 }
 
 /// The WMP participant identifiers a certificate's subject alternative
@@ -604,42 +602,62 @@ fn identifiers_of(leaf: &x509_cert::Certificate) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Verifies one chain link: `certificate`'s signature under `issuer`'s
-/// key (RFC 5280 §6.1.2/§6.1.3), the ECDSA families this verifier
-/// itself serves (P-256 with SHA-256, P-384 with SHA-384 — wmp-core
-/// §5.4a's registry-limited posture, everything else failing closed).
+/// Verifies one chain link (RFC 5280 §6.1.3 a.1): `certificate`'s signature
+/// under `issuer`'s key, by the algorithm the certificate states in
+/// `signatureAlgorithm` (§4.1.1.2), which must equal its TBS `signature`
+/// (§4.1.2.3). The verifier serves ECDSA with SHA-256 or SHA-384 (RFC 5758
+/// §3.2) under an issuer key on P-256 or P-384 (RFC 5480 §2.1.1.1):
+/// wmp-core §5.4a's registry-limited posture, everything else failing
+/// closed. The digest is the algorithm's, whatever the curve. `None` is a
+/// refused link, an unreadable signature or key included.
 fn verify_link_signature(
     certificate: &x509_cert::Certificate,
     issuer: &x509_cert::Certificate,
 ) -> Option<()> {
+    use sha2::Digest as _;
+    use x509_cert::der::oid::db::rfc5912::{
+        ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_256_R_1, SECP_384_R_1,
+    };
     use x509_cert::der::Encode;
+    let algorithm = &certificate.signature_algorithm;
+    if certificate.tbs_certificate.signature != *algorithm {
+        return None;
+    }
     let tbs = certificate.tbs_certificate.to_der().ok()?;
-    let signature = certificate.signature.as_bytes().unwrap_or(&[]);
-    let spki_bytes = issuer
-        .tbs_certificate
-        .subject_public_key_info
-        .subject_public_key
-        .as_bytes()
-        .unwrap_or(&[]);
-    // The SPKI's curve names the family; the signature algorithm names
-    // the digest (RFC 5280 §4.1.2.3).
-    let signed_by_p256 = || -> Option<()> {
-        use p256::ecdsa::signature::Verifier as _;
+    let digest = if algorithm.oid == ECDSA_WITH_SHA_256 {
+        sha2::Sha256::digest(&tbs).to_vec()
+    } else if algorithm.oid == ECDSA_WITH_SHA_384 {
+        sha2::Sha384::digest(&tbs).to_vec()
+    } else {
+        return None;
+    };
+    let signature = certificate.signature.as_bytes()?;
+    let spki = &issuer.tbs_certificate.subject_public_key_info;
+    if spki.algorithm.oid != ID_EC_PUBLIC_KEY {
+        return None;
+    }
+    let curve = spki
+        .algorithm
+        .parameters
+        .as_ref()?
+        .decode_as::<x509_cert::der::oid::ObjectIdentifier>()
+        .ok()?;
+    let key = spki.subject_public_key.as_bytes()?;
+    if curve == SECP_256_R_1 {
+        use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
         use p256::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
+        let key = VerifyingKey::from_sec1_bytes(key).ok()?;
         let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    let signed_by_p384 = || -> Option<()> {
-        use p384::ecdsa::signature::Verifier as _;
+        key.verify_prehash(&digest, &signature).ok()
+    } else if curve == SECP_384_R_1 {
+        use p384::ecdsa::signature::hazmat::PrehashVerifier as _;
         use p384::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
+        let key = VerifyingKey::from_sec1_bytes(key).ok()?;
         let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    signed_by_p256.or(signed_by_p384)
+        key.verify_prehash(&digest, &signature).ok()
+    } else {
+        None
+    }
 }
 
 /// A proof that passed every check of [`DpopVerifier::verify_proof`]:

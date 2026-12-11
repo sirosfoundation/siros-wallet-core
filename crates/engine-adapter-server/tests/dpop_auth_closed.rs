@@ -441,3 +441,72 @@ fn the_anchor_reads_the_leafs_subject_alt_name_by_its_oid() {
         "the SAN names {outside}, outside the anchor's entries"
     );
 }
+
+/// A link verifies under the algorithm its certificate states (RFC 5280 §4.1.1.2), with that
+/// algorithm's digest whatever the issuer's curve: a P-256 root that signs its leaf with
+/// ecdsa-with-SHA384 (RFC 5758 §3.2) vouches.
+#[test]
+fn a_p256_issuer_that_signs_with_ecdsa_with_sha384_vouches() {
+    use p256::ecdsa::signature::hazmat::PrehashSigner as _;
+    use sha2::Digest as _;
+    use x509_cert::der::{Decode, Encode};
+    let (root, ca_params, ca_key) = root_ca();
+    let uri = "ebcore:iso6523:0007:5595421942";
+    let mut leaf_params = rcgen::CertificateParams::new(Vec::new()).expect("the leaf params");
+    leaf_params.subject_alt_names = vec![rcgen::SanType::URI(
+        uri.try_into().expect("the SAN URI is IA5"),
+    )];
+    let leaf_key = rcgen::KeyPair::generate().expect("the leaf key");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("the CA signs the leaf");
+
+    // The root signs the leaf again, under ecdsa-with-SHA384 (1.2.840.10045.4.3.3).
+    let mut certificate = x509_cert::Certificate::from_der(leaf.der()).expect("the leaf parses");
+    let sha384 = x509_cert::spki::AlgorithmIdentifierOwned {
+        oid: x509_cert::der::oid::ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3"),
+        parameters: None,
+    };
+    certificate.tbs_certificate.signature = sha384.clone();
+    certificate.signature_algorithm = sha384;
+    let tbs = certificate
+        .tbs_certificate
+        .to_der()
+        .expect("the TBS encodes");
+    let ca_jwk = jose_rs::jwk::pem::jwk_from_pem(&ca_key.serialize_pem()).expect("the CA key");
+    let scalar = jose_rs::base64url::decode(ca_jwk.d.as_deref().expect("the CA's d"))
+        .expect("the CA's d decodes");
+    let signer = p256::ecdsa::SigningKey::from_slice(&scalar).expect("a P-256 scalar");
+    let signature: p256::ecdsa::Signature = signer
+        .sign_prehash(&sha2::Sha384::digest(&tbs))
+        .expect("the root signs");
+    certificate.signature =
+        x509_cert::der::asn1::BitString::from_bytes(signature.to_der().as_bytes())
+            .expect("the signature bit string");
+    let leaf_der = certificate.to_der().expect("the leaf encodes");
+
+    let mut key =
+        jose_rs::jwk::pem::jwk_from_pem(&leaf_key.serialize_pem()).expect("the key imports");
+    key.alg = Some("ES256".to_owned());
+    let chain = vec![leaf_der, root.der().to_vec()];
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        now(),
+        "jti-anchor-sha384-1",
+    );
+    let jws = proof(&key, &chain, "wmp-proof+jwt", &payload);
+    let verifier = DpopVerifier::new().with_anchors(vec![Anchor {
+        roots: vec![root.der().to_vec()],
+        identifiers: IdentifierEntries(vec![format!("x509:san:uri:{uri}")]),
+    }]);
+    let principal = verifier
+        .verify_session_proof(
+            &jws,
+            &request(None),
+            wmp_core::principal::PrincipalMode::User,
+        )
+        .expect("the SHA-384 link verifies under the P-256 root");
+    assert_eq!(principal.subject, uri);
+}

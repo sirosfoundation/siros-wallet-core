@@ -104,6 +104,13 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   (`engine-adapter-server/src/dpop.rs`, `identifiers_of`). It took the first extension that
   decoded as `GeneralNames`. An IssuerAltName placed first then scoped the leaf against the
   anchor, while the principal came from the SAN outside the anchor's entries.
+- Each link of a DPoP chain verifies under the algorithm its certificate states, ECDSA with
+  SHA-256 or SHA-384, under an issuer key on P-256 or P-384 (RFC 5280 §4.1.1.2; `dpop.rs`,
+  `verify_link_signature`). `main` tried P-256 with SHA-256, then P-384 with SHA-384, and never
+  read the `signatureAlgorithm`. A P-256 issuer that signs with ecdsa-with-SHA384 now vouches.
+- A DPoP chain whose signature or key bit string does not read is refused. `main` read it as
+  empty bytes. A now before the epoch refuses a window, where `main` read it as the epoch
+  (`window_encloses`).
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
