@@ -232,8 +232,7 @@ impl From<SignPurpose> for engine_ports::SignPurpose {
 }
 
 /// The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
-/// expects, and checks that `to_sign` has the purpose's structure. A host that ignores `purpose`
-/// signs as before.
+/// expects, and checks that `to_sign` has the purpose's structure. A host may ignore `purpose`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SignParams {
     /// The flow the request belongs to.

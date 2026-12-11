@@ -4826,8 +4826,7 @@ public func FfiConverterTypeResponseEncryptionKeyResult_lower(_ value: ResponseE
 
 /**
  * The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
- * expects, and checks that `to_sign` has the purpose's structure. A host that ignores `purpose`
- * signs as before.
+ * expects, and checks that `to_sign` has the purpose's structure. A host may ignore `purpose`.
  */
 public struct SignParams {
     /**

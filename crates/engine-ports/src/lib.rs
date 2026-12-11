@@ -201,7 +201,7 @@ pub struct SignParams {
     pub flow_id: String,
     /// What `to_sign` is. The engine names one purpose per kind of signed artifact. A key store
     /// signs only the purposes it expects, and checks that `to_sign` has the purpose's
-    /// structure. A host that ignores the member signs as before.
+    /// structure. A host may ignore the member.
     pub purpose: SignPurpose,
     /// The bytes the host signs, as `purpose` defines them. The engine builds them, and the host
     /// signs them unchanged.
