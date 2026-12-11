@@ -202,7 +202,27 @@ impl NymIssuer {
 impl HttpClient for NymIssuer {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
         match request.url.as_str() {
-            "https://nym.example/.well-known/openid-credential-issuer" => Ok(json_reply(&json!({
+            "https://nym.example/.well-known/openid-credential-issuer" => {
+                Ok(json_reply(&self.metadata()))
+            }
+            "https://nym.example/.well-known/oauth-authorization-server" => {
+                Ok(json_reply(&json!({
+                    "issuer": ISSUER, "token_endpoint": "https://nym.example/token"
+                })))
+            }
+            "https://nym.example/token" => Ok(json_reply(&json!({
+                "access_token": "at-nym", "token_type": "Bearer", "c_nonce": "n-nym"
+            }))),
+            "https://nym.example/credential" => self.credential(&request),
+            other => Err(HttpError::Transport(format!("unexpected fetch: {other}"))),
+        }
+    }
+}
+
+impl NymIssuer {
+    /// The Credential Issuer Metadata (OpenID4VCI 1.0 §12.2).
+    fn metadata(&self) -> Value {
+        json!({
                 "credential_issuer": ISSUER,
                 "credential_endpoint": "https://nym.example/credential",
                 "credential_response_encryption": {
@@ -220,18 +240,7 @@ impl HttpClient for NymIssuer {
                     "enc_values_supported": ["A256GCM"]
                 },
                 "credential_configurations_supported": { "nym": self.configuration() }
-            }))),
-            "https://nym.example/.well-known/oauth-authorization-server" => {
-                Ok(json_reply(&json!({
-                    "issuer": ISSUER, "token_endpoint": "https://nym.example/token"
-                })))
-            }
-            "https://nym.example/token" => Ok(json_reply(&json!({
-                "access_token": "at-nym", "token_type": "Bearer", "c_nonce": "n-nym"
-            }))),
-            "https://nym.example/credential" => self.credential(&request),
-            other => Err(HttpError::Transport(format!("unexpected fetch: {other}"))),
-        }
+        })
     }
 }
 
@@ -491,25 +500,73 @@ async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
 }
 
 /// privatedata-spec 5A.2: "A mismatch is a failed issuance: the seed MUST NOT be stored or used".
-/// The engine checks each delivered seed against its credential, so a seed with one bit flipped
-/// fails the issuance with the flow error's stable code, and the host receives no completion.
-/// The error's `reason` is wording, which the row leaves alone.
+/// The engine checks each delivered seed against its credential. A seed with one bit flipped
+/// fails the flow, and the host receives no completion. The engine's typed result names the
+/// cause: the credential request answers `SeedError::Mismatch`.
 #[tokio::test]
 async fn a_seed_that_opens_no_commitment_fails_the_issuance() {
     for (vector, delivery) in deliveries() {
         let name = format!("{} {delivery:?}", vector.name);
         let mut seed = vector.secret_seed();
         seed[0] ^= 0x01;
-        let (_, outcome, completion) = issue(&vector, delivery, seed).await;
-        let Err(wmp_core::handler::HandlerError::Rpc(error)) = outcome else {
-            panic!("{name}: the issuance of a seed that opens no commitment: {outcome:?}");
-        };
-        assert_eq!(error.code, wmp_core::error::ERR_FLOW_ERROR, "{name}");
+        let (issuer, outcome, completion) = issue(&vector, delivery, seed).await;
+        assert!(outcome.is_err(), "{name}: the flow fails");
         assert!(
             completion.is_none(),
             "{name}: the host receives no completion"
         );
+
+        let requested = requested(&issuer).await;
+        assert!(
+            matches!(
+                requested,
+                Err(engine_core::oid4vci::credential::CredentialError::Seed(
+                    engine_core::oid4vci::seeds::SeedError::Mismatch
+                ))
+            ),
+            "{name}: {requested:?}"
+        );
     }
+}
+
+/// The engine's Credential Request to `issuer`, its response key engine-held: the typed result
+/// the flow turns into its error.
+async fn requested(
+    issuer: &NymIssuer,
+) -> Result<
+    engine_core::oid4vci::credential::CredentialResponse,
+    engine_core::oid4vci::credential::CredentialError,
+> {
+    let metadata: engine_core::oid4vci::types::IssuerMetadata =
+        serde_json::from_value(issuer.metadata()).expect("the metadata parses");
+    let token: engine_core::oid4vci::token::TokenResponse =
+        serde_json::from_value(json!({"access_token": "at-nym", "token_type": "Bearer"}))
+            .expect("the token parses");
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let encryption = engine_core::oid4vci::encryption::NegotiatedResponseEncryption {
+        negotiated: engine_core::oid4vci::encryption::NegotiatedEncryption {
+            alg: "ECDH-ES".to_owned(),
+            enc: "A256GCM".to_owned(),
+        },
+        key: engine_core::oid4vci::encryption::ResponseKey::Engine(Box::new(key)),
+        required: true,
+    };
+    let host = Issuing::new(String::new(), Vec::new());
+    engine_core::oid4vci::credential::request_credential(
+        issuer,
+        &host,
+        &metadata,
+        &token,
+        "nym",
+        "flow-1",
+        Some(&engine_core::oid4vci::credential::CredentialRequestAux {
+            encryption: Some(&encryption),
+            delivers_secret: true,
+            ..engine_core::oid4vci::credential::CredentialRequestAux::default()
+        }),
+        Some("n-nym"),
+    )
+    .await
 }
 
 /// Credential Auxiliary Data §3: "A Wallet MUST ignore entries of an unrecognized `type`." The
