@@ -77,7 +77,9 @@ pub enum Problem {
     },
     /// A document's `href` is neither an https URL nor a URL of another scheme, whose document
     /// came with the request (CSC §6.3, §7.1.1; RFC 9110 §4.2.2).
-    #[error("documentInfos[{document}].href is no https URL and no URL of another scheme: {reason}")]
+    #[error(
+        "documentInfos[{document}].href is no https URL and no URL of another scheme: {reason}"
+    )]
     #[explain(id = "problem.link")]
     Link {
         /// The document.
