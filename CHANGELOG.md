@@ -130,6 +130,10 @@ agreement:
 - May the progress step `credential_excluded` go on the wire? The core path sends one for each
   credential it leaves out, with the credential's id and the reason
   (`engine-oid4vp/src/flow.rs:947`).
+- May the WMP `sign` ask carry the sign ask's `purpose`? engine-adapter-server sends `main`'s
+  members alone: `flow_id`, `to_sign`, `credential_configuration_id`, `key_id` and `algorithm`
+  (`engine-adapter-server/src/ports.rs:248`, `WmpSignAsk`). With the purpose, the client's key
+  store could refuse bytes of any other kind.
 - Which form ends a decline: `wmp.flow.error` `-31006` with `data.reason` `rejected`, or
   `wmp.flow.complete` with `declined: true`? The host bridge reads the first from a child flow
   (`engine-adapter-server/src/host_bridge.rs:363`, `:388`). A declined presentation ends with the
@@ -373,6 +377,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   from the page's `kv`, and Valkey sessions outlive a server restart. The new peer starts without
   the ids of the session's ended flows. A start may then reuse an ended flow's `flow_id`, which
   wmp-core §6.2 refuses.
+- No WMP document defines the host bridge's `sign` ask. WMP Core §6.4 gives the `sign` flow's
+  params as `action`, `nonce`, `audience` and `payload`, with `action` REQUIRED. `main`'s ask
+  carries none of them (`main`'s `engine-adapter-server/src/ports.rs:244-261`).
 
 ### Security
 
@@ -541,6 +548,25 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - siros-zkp-req-wasm's `jobSystem` names the system of a job of the engine's `prove` ask. A page
   loads that system's prover before it calls `ZkpProvers.answer`. A refusal of
   `ZkpProvers.prove` names the job's system in a `system` member.
+- The sign ask's `purpose` names what `to_sign` is, so a key store can refuse any other bytes.
+  engine-ports' `SignPurpose` has one variant per kind of signed artifact:
+  - `key_proof`: the OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1);
+  - `client_assertion`: the RFC 7523 client assertion;
+  - `dpop_proof`: the RFC 9449 DPoP proof;
+  - `sd_jwt_key_binding`: the SD-JWT Key Binding JWT (RFC 9901 §4.3);
+  - `mdoc_device_authentication`: the mdoc device signature (ISO/IEC 18013-5 §9.1.3.6);
+  - `zkp_statement`: the `zkp_req` statement (nym_auth rulebook, "Binding").
+
+  Each variant documents its bytes: a JWS Signing Input with its header's `typ`, or the COSE
+  `Sig_structure` of DeviceAuthenticationBytes. The engine sets the purpose at each call site, and
+  the bytes stay as they were.
+  - siros-openid4vp's `SignAsk` names the format that asks it, and the core checks that name
+    against the query's format. engine-oid4vp names a presentation's purpose by that format.
+  - engine-adapter-wasm's `SignParams` and the SDK's UniFFI `SignParams` carry the purpose. A host
+    that ignores it signs as before.
+  - engine-adapter-headless signs `key_proof` and `client_assertion` alone, and checks their JWS
+    header's `typ` and `alg`. The wasm mini host signs each purpose with its own key alone.
+  - engine-adapter-server's WMP `sign` ask keeps `main`'s members, without the purpose.
 - siros-brainpool verifies ECDSA on brainpoolP320r1 and brainpoolP512r1 (RFC 5639 §3.5, §3.7).
   ISO/IEC 18013-5 lists both curves for an mdoc's device key, and no RustCrypto crate implements
   either.
