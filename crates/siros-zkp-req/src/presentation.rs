@@ -431,21 +431,35 @@ impl ProofEnvelope {
 pub fn vp_token_json(
     answers: &[(QueryId<'static>, Vec<ZkpPresentation>)],
 ) -> Result<serde_json::Value, CborError> {
-    let map = answers
+    let encoded = answers
         .iter()
         .map(|(query_id, presentations)| {
             let list = presentations
                 .iter()
-                .map(|p| {
-                    Ok(serde_json::Value::String(
-                        URL_SAFE_NO_PAD.encode(p.encode()?),
-                    ))
-                })
-                .collect::<Result<_, CborError>>()?;
-            Ok((query_id.as_str().to_owned(), serde_json::Value::Array(list)))
+                .map(ZkpPresentation::encode)
+                .collect::<Result<Vec<_>, CborError>>()?;
+            Ok((query_id.clone(), list))
         })
-        .collect::<Result<_, CborError>>()?;
-    Ok(serde_json::Value::Object(map))
+        .collect::<Result<Vec<_>, CborError>>()?;
+    Ok(vp_token_json_encoded(&encoded))
+}
+
+/// The `vp_token` of JSON Response Modes (Section 6.1) over presentations in their CBOR
+/// encoding: each is the base64url, without padding, of its bytes.
+#[must_use]
+pub fn vp_token_json_encoded(answers: &[(QueryId<'static>, Vec<Vec<u8>>)]) -> serde_json::Value {
+    serde_json::Value::Object(
+        answers
+            .iter()
+            .map(|(query_id, presentations)| {
+                let list = presentations
+                    .iter()
+                    .map(|bytes| serde_json::Value::String(URL_SAFE_NO_PAD.encode(bytes)))
+                    .collect();
+                (query_id.as_str().to_owned(), serde_json::Value::Array(list))
+            })
+            .collect(),
+    )
 }
 
 /// The `vp_token` as `direct_post.cwt` carries it (Section 6.1): each presentation is the map

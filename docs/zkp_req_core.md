@@ -240,10 +240,12 @@ the Holder's side (`presenter::Prepared`), which proves in-process through a
 
 `wasm-pack build proving/siros-zkp-req-wasm --target web`, for a desktop browser. JavaScript
 receives `ZkpProvers` (its constructor, `loadLongfellow(circuits_zst)`, `loadVega(shapes_zst)` and
-`systems()`) and `vpTokenJson`. Bytes are `Uint8Array`. A refusal throws `{error_code, kind,
-code}`. Rust code proves through `ZkpProvers` as a `Prover<NymAuthRulebook>`, on one thread, with no Web
-Worker pool and no cross-origin isolation. The wasm surface itself is unchanged by G4: the
-generic machinery sits beneath it, instantiated at the nym_auth rulebook.
+`systems()`) and `vpTokenJson`. `vpTokenJson` takes each presentation as `ZkpPresenter.assemble`
+writes it, in the shape of the nym_auth rulebook's PR #12 (decision O7). Bytes are `Uint8Array`. A
+refusal throws `{error_code, kind, code}`. Rust code proves through `ZkpProvers` as a
+`Prover<NymAuthRulebook>`, on one thread, with no Web Worker pool and no cross-origin isolation.
+The wasm surface itself is unchanged by G4: the generic machinery sits beneath it, instantiated at
+the nym_auth rulebook.
 
 Built with wasm-pack 0.15.0 and wasm-opt 116, the module is about 2.6 MB (0.68 MB with brotli at
 quality 11) and its JavaScript glue 23 KB (5 KB); the exact sizes vary with the source paths the

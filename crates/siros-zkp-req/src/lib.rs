@@ -68,8 +68,8 @@ pub use outcome::{
     ClaimsFault, ErrorCode, IdentifierFault, OptionFault, RequestRule, ReturnFault, TypeValueFault,
 };
 pub use presentation::{
-    read_item, vp_token_cbor, vp_token_json, CborFault, EncodingError, Member, ProofContent,
-    ProofEnvelope, Unsupported, ZkProof, ZkpPresentation, MAX_DEPTH,
+    read_item, vp_token_cbor, vp_token_json, vp_token_json_encoded, CborFault, EncodingError,
+    Member, ProofContent, ProofEnvelope, Unsupported, ZkProof, ZkpPresentation, MAX_DEPTH,
 };
 pub use query::{CredentialType, QueryOption, ReqItem, ReqSets, ZkpReqQuery};
 pub use select::{usable_backend, PairRefusal, System};

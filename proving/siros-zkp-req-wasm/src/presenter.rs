@@ -251,11 +251,9 @@ impl ZkpPresenter {
     /// member the verifier refuses). The prover still produces the
     /// draft-0.1 `ProofEnvelope` internally; this boundary promotes its
     /// `inputs` to the rulebook's top level. The rest of the draft-0.1
-    /// lineage on this side (the typed `ZkpPresentation`,
-    /// `vp_token_json`, the catalogues' verifier-side parser) is the
-    /// zkp owners' alignment follow-up. Note: `vpTokenJson` decodes the
-    /// draft-0.1 shape — a host driving THIS assemble builds the
-    /// `vp_token` JSON itself (the mini-wallet seam does).
+    /// lineage on this side (the typed `ZkpPresentation`, the
+    /// catalogues' verifier-side parser) is the zkp owners' alignment
+    /// follow-up. `vpTokenJson` takes these bytes unchanged.
     #[wasm_bindgen(js_name = assemble)]
     pub fn assemble(&self, output: &JsProofOutput) -> Result<Vec<u8>, JsValue> {
         use siros_zkp_req::presentation::ProofEnvelope;

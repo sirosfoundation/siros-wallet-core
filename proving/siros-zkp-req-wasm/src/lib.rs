@@ -8,8 +8,9 @@
 //! `Prover<NymAuthRulebook>` — the
 //! generic prover interface (G4) instantiated at the default nym_auth rulebook. Its `answer`
 //! answers the engine's `prove` ask: a job on siros-zkp-catalogues' wire in, the answer on the
-//! wire out. `vpTokenJson` writes the `vp_token`. A refusal throws an object `{error_code, kind, code}`: `error_code` is
-//! what the wallet sends the verifier (`zkp_req`, Section 5).
+//! wire out. `vpTokenJson` writes the `vp_token` of the presentations `ZkpPresenter.assemble`
+//! writes. A refusal throws an object `{error_code, kind, code}`: `error_code` is what the wallet
+//! sends the verifier (`zkp_req`, Section 5).
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -31,6 +32,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::ids::QueryId;
 use siros_zkp_backend_longfellow::v07::{self, V07ItemProver, V07Prover};
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
@@ -40,7 +42,7 @@ use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure}
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::wire::ProofAnswer;
-use siros_zkp_req::{ErrorCode, ZkpPresentation};
+use siros_zkp_req::ErrorCode;
 
 pub mod circuits;
 pub mod presenter;
@@ -356,34 +358,88 @@ struct JsVpTokenEntry {
     presentations: Vec<ByteBuf>,
 }
 
+/// A presentation in the shape of the nym_auth rulebook's PR #12 (decision O7), which
+/// [`ZkpPresenter::assemble`] writes. It holds the bytes as read, which the `vp_token` carries.
+struct RulebookPresentation(Vec<u8>);
+
+impl RulebookPresentation {
+    /// Reads `bytes` as one CBOR map of these members, each once:
+    /// - `system_id`, a text;
+    /// - `proof`, a byte string;
+    /// - `issuer_key_set`, an array of one or more byte strings;
+    /// - `proof_time`, optional, a text under tag 0;
+    /// - `results`, a map whose keys are texts.
+    ///
+    /// # Errors
+    ///
+    /// Throws `{kind: "host"}`: `presentation_not_cbor` for bytes that are no one CBOR item, and
+    /// `presentation_member` for a member that is missing, unknown or of another type.
+    fn read(bytes: Vec<u8>) -> Result<Self, JsValue> {
+        let item = siros_zkp_req::read_item(&bytes).map_err(|_| host("presentation_not_cbor"))?;
+        let member = || host("presentation_member");
+        let entries = item.as_map().ok_or_else(member)?;
+        let mut read = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let name = key.as_text().ok_or_else(member)?;
+            let typed = match name {
+                "system_id" => value.is_text(),
+                "proof" => value.is_bytes(),
+                "issuer_key_set" => value
+                    .as_array()
+                    .is_some_and(|keys| !keys.is_empty() && keys.iter().all(Cbor::is_bytes)),
+                "proof_time" => matches!(value, Cbor::Tag(0, date) if date.is_text()),
+                "results" => value
+                    .as_map()
+                    .is_some_and(|results| results.iter().all(|(key, _)| key.is_text())),
+                _ => false,
+            };
+            if !typed {
+                return Err(member());
+            }
+            read.push(name);
+        }
+        // `read_item` refuses a repeated key, so each member was read once.
+        if ["system_id", "proof", "issuer_key_set", "results"]
+            .iter()
+            .all(|required| read.contains(required))
+        {
+            Ok(Self(bytes))
+        } else {
+            Err(member())
+        }
+    }
+}
+
 /// The `vp_token` of JSON Response Modes (`zkp_req`, Section 6.1), from `[{query_id,
-/// presentations}]`.
+/// presentations}]`. Each presentation is a [`ZkpPresenter::assemble`] answer, which the
+/// `vp_token` carries unchanged.
 ///
 /// # Errors
 ///
-/// Throws `{kind: "host"}` for bytes that are no presentation.
+/// Throws `{kind: "host"}` for a `query_id` that is no DCQL identifier or that repeats, and for
+/// bytes that are no presentation of that shape.
 #[wasm_bindgen(js_name = vpTokenJson)]
 pub fn vp_token_json(entries: JsValue) -> Result<String, JsValue> {
     let entries: Vec<JsVpTokenEntry> = from_js(entries, "vp_token_entries")?;
-    let answers = entries
-        .into_iter()
-        .map(|e| {
-            let query_id = QueryId::parse(e.query_id.clone()).map_err(|_| {
-                host(if e.query_id.is_empty() {
-                    "query_id_empty"
-                } else {
-                    "query_id_character"
-                })
-            })?;
-            let presentations = e
-                .presentations
-                .iter()
-                .map(|p| ZkpPresentation::decode(p).map_err(|_| host("presentation_not_cbor")))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((query_id, presentations))
-        })
-        .collect::<Result<Vec<_>, JsValue>>()?;
-    siros_zkp_req::vp_token_json(&answers)
-        .map(|token| token.to_string())
-        .map_err(|_| host("presentation_unencodable"))
+    let mut answers: Vec<(QueryId<'static>, Vec<Vec<u8>>)> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let query_id = QueryId::parse(entry.query_id.clone()).map_err(|_| {
+            host(if entry.query_id.is_empty() {
+                "query_id_empty"
+            } else {
+                "query_id_character"
+            })
+        })?;
+        // A second entry of a query would replace the first in the token's object.
+        if answers.iter().any(|(seen, _)| *seen == query_id) {
+            return Err(host("query_id_repeated"));
+        }
+        let presentations = entry
+            .presentations
+            .into_iter()
+            .map(|bytes| RulebookPresentation::read(bytes.into_vec()).map(|read| read.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        answers.push((query_id, presentations));
+    }
+    Ok(siros_zkp_req::vp_token_json_encoded(&answers).to_string())
 }
