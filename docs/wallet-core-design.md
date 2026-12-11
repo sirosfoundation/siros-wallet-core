@@ -7837,10 +7837,19 @@ not grow.
   (RFC 7516 §5.2), `zip` `DEF` included.
 - The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id. The
   engine checks the signature under the ask's holder key before the core reads it, as `main`'s
-  `Sign::verified` did: ES256 on P-256 and ES384 on P-384, the algorithms `main` verified. An
-  SD-JWT VC's key is its `cnf.jwk`, and an mdoc's is its `deviceKey`, which siros-mdoc's
-  `DeviceKey::of_cose` reads. Another algorithm, or a signature that does not verify, ends the
-  flow with an error.
+  `Sign::verified` did. An SD-JWT VC's key is its `cnf.jwk`, and an mdoc's is its `deviceKey`,
+  which siros-mdoc's `DeviceKey::of_cose` reads. engine-host-match's `signature` verifies every
+  algorithm the formats register:
+  - ES256, ES384 and ES512, on their JOSE curve for a JWK and on each EC2 curve for a `COSE_Key`
+    (RFC 7518 §3.4; RFC 9053 §2.1);
+  - ESP256, ESP384, ESP512, ESB256, ESB384 (RFC 9864 §2.1) and ES256K (RFC 8812 §3.2);
+  - EdDSA, Ed25519 and Ed448 (RFC 8037 §3.1; RFC 9864 §2.2);
+  - ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964).
+
+  No implementation the engine links computes on brainpoolP320r1 or brainpoolP512r1. The
+  registration refuses a bound credential whose holder key the check cannot read
+  (`ProjectionError::HolderKey`), so no check fails after the consent. A signature that does not
+  verify ends the flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
   credentials, after the End-User's authentication and before `Prepared::prepare`.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is

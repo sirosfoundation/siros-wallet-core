@@ -203,10 +203,14 @@ agreement:
 - **The engine checks the holder's signature (siros-presentation's `Sign::verified`, a426d3fc)**:
   the core's `SignAsk` carries the credential's holder key (`HolderKey`): an SD-JWT VC's
   `cnf.jwk`, or an mdoc's encoded `deviceKey`. engine-oid4vp checks the host's signature under it
-  before the core reads it: ES256 on P-256 and ES384 on P-384. A signature that does not verify,
-  or one under another algorithm, ends the flow with an error, and no presentation leaves.
-  siros-testkit's stand-in issuers bind a P-256 or P-384 credential to its test holder keys
-  (`siros_testkit::holder`), which the test hosts sign with.
+  before the core reads it, through engine-host-match's `signature`, for every algorithm the
+  formats register: ES256, ES384, ES512, ESP256, ESP384, ESP512, ESB256, ESB384, ES256K, EdDSA,
+  Ed25519, Ed448 and the three ML-DSA sets. A signature that does not verify ends the flow with an
+  error, and no presentation leaves. The registration refuses a bound credential whose holder key
+  the check cannot read, such as a device key on brainpoolP320r1 or brainpoolP512r1
+  (`ProjectionError::HolderKey`). siros-testkit's stand-in issuers bind a P-256 or P-384
+  credential to its test holder keys (`siros_testkit::holder`), and `issue_bound` binds one to a
+  key the test made.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
   - The PDP receives only a key that the request's signature verified under. An unsigned request
     gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no
@@ -1399,6 +1403,10 @@ agreement:
 
 ### Fixed
 
+- The engine verifies the host's signature under every holder key the formats register, where it
+  verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
+  one, ended with an error after the End-User's consent. The registration refuses a key the check
+  cannot read, so no such fault follows a consent.
 - The 0.7 item-layout witness raises an error where an unexpected state arises, with no default
   after it (F38):
   - a date read without a digit at an offset the circuit reads (`BuildError::Digits`);

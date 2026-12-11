@@ -18,6 +18,9 @@ engine-trust-map = { path = "../engine-trust-map" }
 # under a width rule. Only src/dispatch.rs names it.
 engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
 wmp-core = { path = "../wmp-core" }
+# The signatures the engine verifies under a holder key, and a PaSO metadata JWT's
+# (`engine_host_match::signature`), the checks its registration refuses an unverifiable key by.
+engine-host-match = { path = "../engine-host-match" }
 siros-openid4vp = { workspace = true, features = [
     "resolve",
     "dc-api",
@@ -59,8 +62,6 @@ siros-explain = { workspace = true }
 # aes-gcm and miniz_oxide's DEFLATE (RFC 1951).
 jose-rs = { version = "0.13.1", default-features = false }
 p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
-# The host's ES384 signatures, checked under the holder key (RFC 7518 §3.4), as `main` checked them.
-p384 = { workspace = true, features = ["ecdsa"] }
 sha2 = { workspace = true }
 aes-gcm = { workspace = true }
 miniz_oxide = { workspace = true }
@@ -76,6 +77,16 @@ parking_lot = "0.12"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
+# The holder keys and signatures of `holder_signature`, each made by its algorithm's crate.
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+p384 = { workspace = true, features = ["ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
+ed25519-dalek = { version = "3", default-features = false }
+ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["signing"] }
+ml-dsa = { version = "0.1.2", default-features = false }
 siros-testkit = { workspace = true, features = ["paso"] }
 # nym_auth 0.7's vectors, the test prover and its verifier, and the Verifier's checks.
 siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }
@@ -86,9 +97,6 @@ rcgen = "0.14"
 # The Verifier's side of `direct_post.cwt`: HKDF (RFC 5869) written over HMAC, apart from the
 # engine's hkdf.
 hmac = "0.13"
-# The registration an app's stored credential takes (`register`): the core path's TS12 types, and
-# the item-layout PID under both its formats (nym_auth rulebook, "Non-disclosure").
-engine-host-match = { path = "../engine-host-match" }
 siros-trust = { workspace = true }
 
 [lints]

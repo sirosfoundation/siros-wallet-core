@@ -20,6 +20,11 @@
 //! registration reports it with its reason, and the other credentials register (design, decision
 //! 22).
 //!
+//! A bound credential registers when the engine verifies a signature under its holder key
+//! ([`signature`]): its presentation asks the host's signature, which the engine checks after the
+//! End-User's consent. Another holder key makes the credential unusable
+//! ([`ProjectionError::HolderKey`]).
+//!
 //! Beside the view and the document, the registration records:
 //! - whether the credential is bound: the store names a key for it, and the credential binds one
 //!   (OpenID4VP §6.1);
@@ -46,13 +51,16 @@
     )
 )]
 
+pub mod signature;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_ports::{HeldAuthority, RegisteredCredential, RegisteredDocument};
 use siros_mdoc::stored::StoredMdoc;
 use siros_openid4vp::claims::kit::IssuedMetadata;
-use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::host::{HolderKey, Timestamp};
 use siros_openid4vp::ids::{AuthorityType, CredentialType};
+use siros_openid4vp::jose::{PublicJwk, VerificationKey};
 use siros_openid4vp::json::{JsonError, Node, Object};
 use siros_openid4vp::wallet::{DerCertificate, Holder};
 use siros_syntax::Keyed;
@@ -261,6 +269,17 @@ pub enum ProjectionError {
         #[source]
         cause: siros_ts12::ComposeError,
     },
+    /// The engine verifies no signature of the credential's holder key: its algorithm, its
+    /// curve, or its key ([`signature::SignatureCheck::of`]). The host's signature would end its
+    /// presentation after the End-User's consent.
+    #[error("credential {credential}: its holder key: {cause}")]
+    HolderKey {
+        /// The credential.
+        credential: String,
+        /// The algorithm or the key the engine does not verify under.
+        #[source]
+        cause: signature::Unverifiable,
+    },
     /// The view a plug-in wrote does not read.
     #[error("credential {credential}: its view: {cause}")]
     View {
@@ -308,11 +327,20 @@ pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projec
         .collect()
 }
 
-/// One format's registration of a credential: the format, the view and the documents.
+/// One format's registration of a credential: the format, the view, the documents, and the
+/// signature its presentation asks of a bound credential's key.
 struct Form {
     format: &'static str,
     view: Vec<u8>,
     documents: Vec<(&'static str, Vec<u8>)>,
+    signs: Option<Signs>,
+}
+
+/// The signature a presentation asks of the holder key: its algorithm, and the key it verifies
+/// under, as the format's `SignAsk` names them.
+struct Signs {
+    alg: String,
+    key: HolderKey,
 }
 
 /// A registration's parts: its forms, and what its stored form states.
@@ -367,6 +395,21 @@ fn registered(
         (true, Holder::Bound) => Holder::Bound,
         _ => Holder::Unbound,
     };
+    // A bound credential's presentation asks the host's signature, which the engine verifies
+    // under the holder key after the consent: a key it cannot verify under is refused here.
+    if holder == Holder::Bound {
+        for signs in std::iter::once(&registration.form)
+            .chain(registration.zkp_req.as_ref())
+            .filter_map(|form| form.signs.as_ref())
+        {
+            signature::SignatureCheck::of(&signs.alg, &signs.key).map_err(|cause| {
+                ProjectionError::HolderKey {
+                    credential: id.to_owned(),
+                    cause,
+                }
+            })?;
+        }
+    }
     let facts = IssuerFacts::at(
         registration.chain.as_ref(),
         provisioned.trust,
@@ -508,11 +551,16 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
         },
         None => None,
     };
+    let signs = match registered.holder() {
+        Holder::Bound => Some(kb_signs(id, &view, &parsed)?),
+        Holder::Unbound => None,
+    };
     Ok(Parts {
         form: Form {
             format: SD_JWT_VC,
             documents,
             view,
+            signs,
         },
         zkp_req: None,
         ts12_refused,
@@ -551,9 +599,10 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
     let (form, zkp_req) = match nym_auth::Registered::of(data) {
-        Ok(nym) if nym.registers_in_own_format() => {
-            (own_mdoc(id, data, resolved)?, Some(nym_form(&nym)))
-        }
+        Ok(nym) if nym.registers_in_own_format() => (
+            own_mdoc(id, data, resolved, &stored)?,
+            Some(nym_form(&nym, &stored)),
+        ),
         Ok(nym) => {
             let displayed = [
                 ("issuer_display", resolved.issuer_display),
@@ -567,9 +616,11 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
                     cause: "display metadata, given for a nym_auth credential".to_owned(),
                 });
             }
-            (nym_form(&nym), None)
+            (nym_form(&nym, &stored), None)
         }
-        Err(nym_auth::RegistrationError::NoLayout) => (own_mdoc(id, data, resolved)?, None),
+        Err(nym_auth::RegistrationError::NoLayout) => {
+            (own_mdoc(id, data, resolved, &stored)?, None)
+        }
         Err(cause) => {
             return Err(ProjectionError::NymAuth {
                 credential: id.to_owned(),
@@ -648,7 +699,12 @@ fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Ts12, Projection
 }
 
 /// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.
-fn own_mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Form, ProjectionError> {
+fn own_mdoc(
+    id: &str,
+    data: &str,
+    resolved: &Resolved<'_>,
+    stored: &StoredMdoc,
+) -> Result<Form, ProjectionError> {
     let resolved = siros_mdoc::registration::Resolved {
         issued: issued(id, resolved)?,
         ..siros_mdoc::registration::Resolved::default()
@@ -660,6 +716,7 @@ fn own_mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Form, Proje
                 cause,
             }
         })?;
+    let device_key = stored.mso().device_key();
     Ok(Form {
         format: MSO_MDOC,
         view: registered.view().as_bytes().to_vec(),
@@ -667,16 +724,53 @@ fn own_mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Form, Proje
             siros_mdoc::issuer_signed::DOCUMENT,
             registered.document().as_bytes().to_vec(),
         )],
+        // ISO/IEC 18013-5 §9.1.3.6: the device signature, under the algorithm the device key
+        // signs with; a key that signs nothing authenticates by device MAC (§9.1.3.5).
+        signs: device_key.algorithm().map(|alg| Signs {
+            alg: alg.name().to_owned(),
+            key: HolderKey::Cose(device_key.encoded().to_vec()),
+        }),
     })
 }
 
-/// The `zkp_req` plug-in's registration of a nym_auth credential.
-fn nym_form(nym: &nym_auth::Registered) -> Form {
+/// The `zkp_req` plug-in's registration of a nym_auth credential. Its presentation asks an ES256
+/// signature of the MSO's device key (nym_auth rulebook, "Device binding").
+fn nym_form(nym: &nym_auth::Registered, stored: &StoredMdoc) -> Form {
     Form {
         format: ZKP_REQ,
         view: nym.view().as_bytes().to_vec(),
         documents: vec![(nym_auth::DOCUMENT, nym.document().as_bytes().to_vec())],
+        signs: Some(Signs {
+            alg: "ES256".to_owned(),
+            key: HolderKey::Cose(stored.mso().device_key().encoded().to_vec()),
+        }),
     }
+}
+
+/// The Key Binding JWT's signature of a bound SD-JWT VC (RFC 9901 §4.3): its algorithm, the
+/// view's `key_alg`, and its key, `cnf.jwk` (RFC 7800 §3.2), as siros-sdjwt's presentation asks
+/// it.
+fn kb_signs(id: &str, view: &[u8], sd_jwt: &siros_sdjwt::SdJwt) -> Result<Signs, ProjectionError> {
+    let unreadable = |cause: String| ProjectionError::View {
+        credential: id.to_owned(),
+        cause,
+    };
+    let text = std::str::from_utf8(view).map_err(|e| unreadable(e.to_string()))?;
+    let node = Node::parse(text).map_err(|e: JsonError| unreadable(e.to_string()))?;
+    let alg = node
+        .get("key_alg")
+        .and_then(Node::as_str)
+        .ok_or_else(|| unreadable("a bound credential's view states no key_alg".to_owned()))?;
+    let values = sd_jwt.values();
+    let jwk = values
+        .get("cnf")
+        .and_then(|cnf| cnf.get("jwk"))
+        .ok_or_else(|| unreadable("a bound credential holds no cnf.jwk".to_owned()))?;
+    let jwk = PublicJwk::parse(jwk.clone()).map_err(|e| unreadable(e.to_string()))?;
+    Ok(Signs {
+        alg: alg.to_owned(),
+        key: HolderKey::Jwk(VerificationKey::of(jwk)),
+    })
 }
 
 /// The issuer chain of `certificates`, the signer's first; `None` without one.

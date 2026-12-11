@@ -208,7 +208,27 @@ pub fn issue_as(
     view: &Node<'_>,
     value_of: impl Fn(&str, &Node<'_>) -> Result<Value, IssueError>,
 ) -> Result<Vec<u8>, IssueError> {
-    issued(view, value_of, Value::Bytes(b"issuer-certificate".to_vec()))
+    issued(
+        view,
+        value_of,
+        Value::Bytes(b"issuer-certificate".to_vec()),
+        None,
+    )
+}
+
+/// [`issue`] whose MSO's `deviceKey` is the `COSE_Key` `device_key` (ISO/IEC 18013-5 §9.1.2.4):
+/// a credential bound to a key the test made, whatever its view's `device_curve` states.
+///
+/// # Errors
+///
+/// As [`issue`].
+pub fn issue_bound(view: &Node<'_>, device_key: &Value) -> Result<Vec<u8>, IssueError> {
+    issued(
+        view,
+        |_, value| Ok(cbor::of_json(value)?),
+        Value::Bytes(b"issuer-certificate".to_vec()),
+        Some(device_key),
+    )
 }
 
 /// [`issue`] whose IssuerAuth's `x5chain` holds the DER certificates `chain`, the signer's first:
@@ -222,13 +242,14 @@ pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<Vec<u8>, Issu
         [one] => Value::Bytes(one.clone()),
         more => Value::Array(more.iter().cloned().map(Value::Bytes).collect()),
     };
-    issued(view, |_, value| Ok(cbor::of_json(value)?), x5chain)
+    issued(view, |_, value| Ok(cbor::of_json(value)?), x5chain, None)
 }
 
 fn issued(
     view: &Node<'_>,
     value_of: impl Fn(&str, &Node<'_>) -> Result<Value, IssueError>,
     x5chain: Value,
+    device: Option<&Value>,
 ) -> Result<Vec<u8>, IssueError> {
     let doctype = view
         .get("type")
@@ -241,12 +262,7 @@ fn issued(
     let alg = iana::Algorithm::from_i64(integer(view, "issuer_alg")?).ok_or(IssueError::View {
         member: "issuer_alg",
     })?;
-    let curve = view
-        .get("device_curve")
-        .and_then(Node::as_str)
-        .ok_or(IssueError::View {
-            member: "device_curve",
-        })?;
+    let curve = view.get("device_curve").and_then(Node::as_str);
     let text = |s: &str| Value::Text(s.to_owned());
     let (mut spaces, mut digests, mut digest_id) = (Vec::new(), Vec::new(), 0u64);
     // The reference model's views hold scalars and arrays beside the name spaces, which no
@@ -297,14 +313,20 @@ fn issued(
     }
     let date = |at: i64| Value::Tag(0, Box::new(text(&tdate(at))));
     let (not_before, not_after) = validity_of(view)?;
-    let device_alg = match view.get("device_alg") {
-        None => None,
-        Some(_) => Some(integer(view, "device_alg")?),
+    let device_key = match device {
+        Some(key) => key.clone(),
+        None => {
+            let curve = curve.ok_or(IssueError::View {
+                member: "device_curve",
+            })?;
+            let device_alg = match view.get("device_alg") {
+                None => None,
+                Some(_) => Some(integer(view, "device_alg")?),
+            };
+            Value::Map(device_key(curve, device_alg)?)
+        }
     };
-    let mut device_info = vec![(
-        text("deviceKey"),
-        Value::Map(device_key(curve, device_alg)?),
-    )];
+    let mut device_info = vec![(text("deviceKey"), device_key)];
     if let Some(authorizations) = key_authorizations(view)? {
         device_info.push((text("keyAuthorizations"), authorizations));
     }

@@ -975,3 +975,41 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_reserved() 
         .collect();
     assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
 }
+
+/// A bound credential whose holder key the engine verifies no signature under registers as
+/// unusable, naming the key. No implementation the engine links computes ECDSA on
+/// brainpoolP320r1, so an mdoc whose device key signs ES384 there (RFC 9053 §2.1, §7.1) would
+/// end its presentation after the End-User's consent.
+#[test]
+fn a_holder_key_the_engine_cannot_verify_under_is_refused_at_registration() {
+    let view = Node::parse(
+        r#"{"type": "org.iso.18013.5.1.mDL", "metadata": {}, "values": {"org.iso.18013.5.1": {"given_name": "Jane"}}, "issuer_alg": -7, "device_alg": -35, "device_curve": "brainpoolP320r1"}"#,
+    )
+    .expect("a view");
+    let issued = siros_testkit::issuer::issue_chained(&view, &chain()).expect("an mdoc");
+    let stored = StoreCredential {
+        store_id: "mdl".to_owned(),
+        format: "mso_mdoc".to_owned(),
+        data: URL_SAFE_NO_PAD.encode(issued),
+        binding_kid: Some("key-mdl".to_owned()),
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let registration = register(
+        &stored,
+        &Resolved::default(),
+        Provisioned {
+            trust: &trust,
+            now: NOW,
+        },
+    );
+    match registration {
+        Some(Registration::Unusable(ProjectionError::HolderKey {
+            credential,
+            cause: engine_host_match::signature::Unverifiable::Curve { curve },
+        })) => {
+            assert_eq!(credential, "mdl");
+            assert_eq!(curve, "brainpoolP320r1");
+        }
+        other => panic!("the registration refuses the holder key: {other:?}"),
+    }
+}

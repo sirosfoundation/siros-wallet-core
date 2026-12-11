@@ -91,8 +91,9 @@ fn confirmation(view: &Node<'_>) -> Result<Option<Node<'static>>, IssueError> {
     Ok(Some(Node::object([(Cow::Borrowed("jwk"), jwk)])?))
 }
 
-/// The claims the issuer keeps permanent, in the order the payload holds them.
-fn permanent(view: &Node<'_>) -> Result<Members, IssueError> {
+/// The claims the issuer keeps permanent, in the order the payload holds them: `cnf` holds `jwk`
+/// when given, else [`confirmation`]'s.
+fn permanent(view: &Node<'_>, jwk: Option<&Node<'_>>) -> Result<Members, IssueError> {
     let mut claims: Members = vec![("vct".into(), text(member(view, "type")?))];
     if let Some(iss) = view.get("issuer").and_then(Node::as_str) {
         claims.push(("iss".into(), text(iss)));
@@ -103,7 +104,14 @@ fn permanent(view: &Node<'_>) -> Result<Members, IssueError> {
             claims.push((claim.into(), date.clone().into_owned()));
         }
     }
-    if let Some(confirmation) = confirmation(view)? {
+    let confirmation = match jwk {
+        Some(jwk) => Some(Node::object([(
+            Cow::Borrowed("jwk"),
+            jwk.clone().into_owned(),
+        )])?),
+        None => confirmation(view)?,
+    };
+    if let Some(confirmation) = confirmation {
         claims.push(("cnf".into(), confirmation));
     }
     Ok(claims)
@@ -196,7 +204,17 @@ impl Issuing {
 /// The view lacks `type`, `alg` or an object `values`, or a claim name of `values` is reserved or
 /// permanent.
 pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
-    issued(view, &[], TYP)
+    issued(view, &[], TYP, None)
+}
+
+/// [`issue`] whose `cnf` holds the public JWK `jwk` (RFC 7800 §3.2): a credential bound to a key
+/// the test made, whatever its `key_alg` and `key_curve` state.
+///
+/// # Errors
+///
+/// As [`issue`].
+pub fn issue_bound(view: &Node<'_>, jwk: &Node<'_>) -> Result<String, IssueError> {
+    issued(view, &[], TYP, Some(jwk))
 }
 
 /// [`issue`] whose header's `typ` is `typ`.
@@ -205,7 +223,7 @@ pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
 ///
 /// As [`issue`].
 pub fn issue_typed(view: &Node<'_>, typ: &str) -> Result<String, IssueError> {
-    issued(view, &[], typ)
+    issued(view, &[], typ, None)
 }
 
 /// [`issue`] whose header holds `x5c` (RFC 7515 §4.1.6): the DER certificates `chain`, the
@@ -215,10 +233,15 @@ pub fn issue_typed(view: &Node<'_>, typ: &str) -> Result<String, IssueError> {
 ///
 /// As [`issue`].
 pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
-    issued(view, chain, TYP)
+    issued(view, chain, TYP, None)
 }
 
-fn issued(view: &Node<'_>, chain: &[Vec<u8>], typ: &str) -> Result<String, IssueError> {
+fn issued(
+    view: &Node<'_>,
+    chain: &[Vec<u8>],
+    typ: &str,
+    jwk: Option<&Node<'_>>,
+) -> Result<String, IssueError> {
     let values = view
         .get("values")
         .filter(|values| values.as_object().is_some())
@@ -229,7 +252,7 @@ fn issued(view: &Node<'_>, chain: &[Vec<u8>], typ: &str) -> Result<String, Issue
         .get("_sd")
         .ok_or(IssueError::View { member: "values" })?
         .clone();
-    let mut payload = permanent(view)?;
+    let mut payload = permanent(view, jwk)?;
     let collides = |name: &str| payload.iter().any(|(permanent, _)| permanent == name);
     if values
         .as_object()
@@ -273,7 +296,7 @@ pub fn registered_view(view: &Node<'_>) -> Result<Node<'static>, IssueError> {
         .get("values")
         .and_then(Node::as_object)
         .ok_or(IssueError::View { member: "values" })?;
-    let mut merged = permanent(view)?;
+    let mut merged = permanent(view, None)?;
     merged.extend(values.members().iter().map(|member| {
         (
             member.name.clone().into_owned().into(),

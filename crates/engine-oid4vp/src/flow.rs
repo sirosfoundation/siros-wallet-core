@@ -64,6 +64,7 @@ use crate::replay::Fetched as Exchange;
 use crate::trust::TrustService;
 use crate::wallet::WalletData;
 use crate::width::{self, WidthRule};
+use engine_host_match::signature::SignatureCheck;
 
 /// The Request Object's size bound: design §4.3, 2 MiB at least.
 const MAX_REQUEST_OBJECT: usize = 2 << 20;
@@ -1499,13 +1500,23 @@ async fn sign(ctx: &FlowContext, ask: &SignAsk) -> Result<Signature, SignFailed>
         .await
     {
         Ok(result) => {
-            crate::holder::verified(ask, &result.signature).map_err(|e| {
-                SignFailed::Fault(crate::fault::fault(siros_openid4vp::detail!(
-                    "{credential}: {cause}",
-                    credential = ask.credential().to_string(),
-                    cause = e.to_string()
-                )))
-            })?;
+            // The registration refused a holder key the engine cannot verify under, so a check
+            // that does not read is the wallet's fault, as a signature that does not verify is
+            // the keystore's (`main`'s `Sign::verified`).
+            SignatureCheck::of(ask.algorithm().as_str(), ask.key())
+                .map_err(|e| e.to_string())
+                .and_then(|check| {
+                    check.verify(ask.input(), &result.signature).map_err(|_| {
+                        "the host's signature does not verify under the holder key".to_owned()
+                    })
+                })
+                .map_err(|cause| {
+                    SignFailed::Fault(crate::fault::fault(siros_openid4vp::detail!(
+                        "{credential}: {cause}",
+                        credential = ask.credential().to_string(),
+                        cause = cause
+                    )))
+                })?;
             Ok(Signature::new(result.signature))
         }
         Err(HostError::Declined) => Err(SignFailed::Cancelled),

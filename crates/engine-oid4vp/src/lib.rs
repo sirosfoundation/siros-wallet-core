@@ -38,7 +38,6 @@ mod fault;
 mod flow;
 mod haip;
 mod hold;
-mod holder;
 mod host;
 mod owf;
 mod registry;
