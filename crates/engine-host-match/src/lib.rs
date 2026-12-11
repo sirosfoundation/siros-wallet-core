@@ -117,9 +117,9 @@ pub struct Forms {
     /// The same credential under `zkp_req`, beside its `mso_mdoc` form: an item-layout
     /// credential of another `docType` (the module documentation).
     pub zkp_req: Option<RegisteredCredential>,
-    /// siros-ts12's refusal of the SCA attestation's Type Metadata, whose `ts12` document the
-    /// registration then leaves out: the credential presents as any SD-JWT VC, and answers no
-    /// TS12 entry (TS12 §3.2 step 2).
+    /// siros-ts12's refusal of the SCA attestation's Type Metadata. The registration then holds
+    /// siros-ts12's reserving `ts12` document, which lists no type: the credential stays
+    /// reserved for TS12's entries and answers none (rb-sca-iban §9; TS12 §3.2 step 2).
     pub ts12_refused: Option<Box<ProjectionError>>,
 }
 
@@ -165,8 +165,8 @@ pub struct Projection {
     pub credentials: Vec<RegisteredCredential>,
     /// The credentials the registration refuses, each with its reason.
     pub unusable: Vec<ProjectionError>,
-    /// The `ts12` documents the registration leaves out of a credential that registers, each
-    /// with siros-ts12's refusal ([`Forms::ts12_refused`]).
+    /// siros-ts12's refusals of the Type Metadata of credentials that register, each holding the
+    /// reserving `ts12` document ([`Forms::ts12_refused`]).
     pub ts12_refused: Vec<ProjectionError>,
 }
 
@@ -491,16 +491,20 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
         siros_sdjwt::DOCUMENT,
         registered.document().as_bytes().to_vec(),
     )];
-    // A `ts12` document siros-ts12 refuses to compose is left out, and the refusal travels with
-    // the registration: the credential stays usable for every presentation but TS12's.
+    // A `ts12` document siros-ts12 refuses to compose gives way to the reserving document, which
+    // lists no type, and the refusal travels with the registration. The SCA attestation stays
+    // reserved for TS12's entries and answers none (rb-sca-iban §9).
     let ts12_refused = match &resolved.metadata {
-        Some(metadata) => match ts12(id, &view, metadata) {
-            Ok(composed) => {
-                documents.extend(composed.map(|ts12| (siros_ts12::DOCUMENT, ts12)));
+        Some(metadata) => match ts12(id, &view, metadata)? {
+            Ts12::Other => None,
+            Ts12::Composed(composed) => {
+                documents.push((siros_ts12::DOCUMENT, composed));
                 None
             }
-            Err(refused @ ProjectionError::Ts12 { .. }) => Some(Box::new(refused)),
-            Err(other) => return Err(other),
+            Ts12::Uncomposed { reserving, refused } => {
+                documents.push((siros_ts12::DOCUMENT, reserving));
+                Some(refused)
+            }
         },
         None => None,
     };
@@ -583,11 +587,25 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     })
 }
 
+/// The `ts12` document of an SD-JWT VC, by what its Type Metadata makes of it (TS12 §3).
+enum Ts12 {
+    /// No SCA attestation.
+    Other,
+    /// An SCA attestation whose types compose: siros-ts12's document.
+    Composed(Vec<u8>),
+    /// An SCA attestation whose types do not compose: siros-ts12's reserving document, which
+    /// lists no type, and siros-ts12's refusal.
+    Uncomposed {
+        reserving: Vec<u8>,
+        refused: Box<ProjectionError>,
+    },
+}
+
 /// The `ts12` document of an SD-JWT VC whose Type Metadata `metadata` makes it an SCA attestation
 /// (TS12 §3): siros-ts12's composition over the types its view names, its `vct` and each type it
-/// extends. The host serves TS12 for every SCA attestation (`Served::Every`), as `main`'s hosts
-/// did. `None` for another credential.
-fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Option<Vec<u8>>, ProjectionError> {
+/// extends, or its reserving document when they do not compose. The host serves TS12 for every
+/// SCA attestation (`Served::Every`), as `main`'s hosts did.
+fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Ts12, ProjectionError> {
     let unreadable = |cause: String| ProjectionError::View {
         credential: id.to_owned(),
         cause,
@@ -607,12 +625,26 @@ fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Option<Vec<u8>>,
     };
     let types: Vec<&str> = std::iter::once(kind).chain(extends).collect();
     let own = Node::Object(metadata.clone());
-    siros_ts12::compose(&own, &types, siros_ts12::Served::Every, &Keyed::empty())
-        .map(|composed| composed.map(|document| document.content().as_bytes().to_vec()))
-        .map_err(|cause| ProjectionError::Ts12 {
-            credential: id.to_owned(),
-            cause,
-        })
+    let served = siros_ts12::Served::Every;
+    match siros_ts12::compose(&own, &types, served, &Keyed::empty()) {
+        Ok(None) => Ok(Ts12::Other),
+        Ok(Some(document)) => Ok(Ts12::Composed(document.content().as_bytes().to_vec())),
+        Err(cause) => {
+            // siros-ts12 refuses the types of an SCA attestation the wallet serves alone.
+            let reserving = siros_ts12::reserving(&own, &types, served).ok_or_else(|| {
+                unreadable(format!(
+                    "siros-ts12 refused the types of no SCA attestation: {cause}"
+                ))
+            })?;
+            Ok(Ts12::Uncomposed {
+                reserving: reserving.content().as_bytes().to_vec(),
+                refused: Box::new(ProjectionError::Ts12 {
+                    credential: id.to_owned(),
+                    cause,
+                }),
+            })
+        }
+    }
 }
 
 /// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.

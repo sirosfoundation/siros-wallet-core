@@ -7883,9 +7883,11 @@ its contract and ends the flow with an error.
   OpenID4VCI's display. An SCA attestation's Type Metadata also gives the `ts12` document that
   siros-ts12's `compose` writes for every SCA attestation (TS12 §3, §4.1), so TS12's types present
   on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member. A
-  member it left unresolved, or a definition that breaks TS12 §3.3, leaves the `ts12` document
-  out, and the registration reports siros-ts12's refusal (`Forms::ts12_refused`). The credential
-  then presents as any SD-JWT VC and answers no TS12 entry. The answer is a registration under
+  member it left unresolved, or a definition that breaks TS12 §3.3, gives siros-ts12's reserving
+  `ts12` document, which lists no type, and the registration reports siros-ts12's refusal
+  (`Forms::ts12_refused`). The reservation follows TS12 §3's `category` whether or not the types
+  compose (rb-sca-iban §9): the credential stays reserved for TS12's entries, and answers none.
+  The answer is a registration under
   each format the credential presents in, each one member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a

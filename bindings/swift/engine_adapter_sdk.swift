@@ -7504,8 +7504,9 @@ public enum Registration {
          * `credentials` of the app's `request_wallet` answer.
          */credentials: [String], 
         /**
-         * siros-ts12's refusal of an SCA attestation's Type Metadata, whose `ts12` document the
-         * registration left out: the credential answers no TS12 entry.
+         * siros-ts12's refusal of an SCA attestation's Type Metadata. The registration holds the
+         * reserving `ts12` document, which lists no type: the credential stays reserved for
+         * TS12's entries and answers none.
          */ts12Refused: String?
     )
     /**

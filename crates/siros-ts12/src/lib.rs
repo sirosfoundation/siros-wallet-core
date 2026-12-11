@@ -90,7 +90,7 @@ use siros_paso::scheme::{Condition, Requirement, Rule, Scheme, Source, Types};
 pub use amr::{AmrCategory, AmrMethod, amr};
 pub use base::{BaseError, FieldPath};
 pub use document::{
-    ComposeError, ComposedDocument, FetchedDocument, Served, TwinnedMember, compose,
+    ComposeError, ComposedDocument, FetchedDocument, Served, TwinnedMember, compose, reserving,
 };
 #[cfg(feature = "resolve")]
 pub use phase2::Ts12Profile;

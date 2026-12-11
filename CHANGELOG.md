@@ -489,7 +489,6 @@ agreement:
   `initial_amount_number` and `apr` as their exact decimal values.
 - engine-host-match's `register` writes an SCA attestation's `ts12` document from its Type
   Metadata (TS12 §3, §4.1), so an app's credential presents TS12's four types on the core path.
-  Type Metadata siros-ts12 cannot compose makes the credential unusable (`ProjectionError::Ts12`).
 - siros-paso verifies a signed credential metadata JWT (PaSO Proof Metadata §7, §8;
   `signed::verify`), ported from `main`'s `siros-transaction-data` sources: `typ`, the signature,
   the key's trust, `iss`, `exp`, the credential binding and `credential_metadata_uri`. A JWT that
@@ -509,10 +508,12 @@ agreement:
 - siros-paso's `MetadataSignatures` module verifies the held and the ad-hoc metadata JWTs. The
   engine states ES256 and ES384, as `main`'s siros-transaction-data verified them;
   `TestMetadataSignatures` is the double. `signed::Modules::signatures` replaces `haip`.
-- engine-host-match leaves out a `ts12` document that siros-ts12 refuses to compose, and the
-  credential stays usable for every presentation but TS12's. `Forms::ts12_refused` and
-  `Projection::ts12_refused` carry the refusal. The SDK's `Registration::Registered` gains
-  `ts12_refused`, and the wasm `registerCredential` answer `ts12Refused`.
+- engine-host-match writes siros-ts12's reserving `ts12` document (`siros_ts12::reserving`), which
+  lists no type, for an SCA attestation whose types siros-ts12 refuses to compose. The credential
+  registers, stays reserved for TS12's entries and answers none (rb-sca-iban §9).
+  `Forms::ts12_refused` and `Projection::ts12_refused` carry the refusal. The SDK's
+  `Registration::Registered` gains `ts12_refused`, and the wasm `registerCredential` answer
+  `ts12Refused`.
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
@@ -1394,6 +1395,10 @@ agreement:
 
 ### Fixed
 
+- An SCA attestation whose TS12 types do not compose stays reserved for TS12's entries. TS12 §3's
+  `category` makes it an SCA attestation, which rb-sca-iban §9 keeps for presentations with
+  transaction data. Its registration dropped the `ts12` document, so it answered a query without
+  transaction data.
 - A TS12 request that `main` served restarts on `main`'s path under the new width rule TS12, where
   the core path's refusal was final:
   - a TS12 entry of an unsigned request (PaSO Core §3; TS12 §3.1 lets the Wallet Unit warn);
