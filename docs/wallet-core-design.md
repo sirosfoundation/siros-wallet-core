@@ -7323,7 +7323,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
-| engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
+| engine-adapter-server | its own | the engine crates; siros-zkp-catalogues, for `CircuitFiles`, the artifact store of a host that proves natively |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
 | engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
