@@ -48,7 +48,7 @@ use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Finding, Outcome, Prepared, Round, Route};
 use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::uri::ResponseUriAnswer;
-use siros_openid4vp::uri::{Fetch, FetchAnswer, NoFetch, RedirectTarget, RequestObjectFetch};
+use siros_openid4vp::uri::{FetchAnswer, NoFetch, RedirectTarget, RequestObjectFetch, UriArrival};
 use siros_syntax::AllOf;
 use siros_zkp_catalogues::attestation::SecretSeed;
 use wmp_core::handler::HandlerError;
@@ -971,50 +971,48 @@ pub(crate) async fn run(
     // 1. The arrival.
     let body: String;
     let received = match &start {
-        Start::Uri(uri) => {
-            let fetch = match Fetch::of(uri, &registry, &host) {
-                Ok(fetch) => fetch,
-                Err(NoFetch::Unreadable(cause)) => {
-                    let ending = match width::of_arrival(&cause, None) {
-                        Some(rule) => Ending::Width(rule),
-                        None => {
-                            Ending::End(json!({ "refused": true, "reason": cause.to_string() }))
-                        }
-                    };
-                    return finish(ctx, params, ending, &registry, fetched).await;
+        Start::Uri(uri) => match UriArrival::of(uri, &registry, &host) {
+            Ok(UriArrival::Received(received)) => received,
+            Ok(UriArrival::Fetch(fetch)) => {
+                let request = request_object(fetch.request());
+                let response = ctx.http().send(request.clone()).await;
+                if let Ok(response) = &response {
+                    fetched.push(Exchange::of(&request, response));
+                    if response.status == 200
+                        && std::str::from_utf8(&response.body).is_ok_and(width::json_object)
+                    {
+                        return restart(Restart::Width(WidthRule::Unsigned), fetched);
+                    }
                 }
-                Err(other) => return Err(flow_error(other)),
-            };
-            let request = request_object(fetch.request());
-            let response = ctx.http().send(request.clone()).await;
-            if let Ok(response) = &response {
-                fetched.push(Exchange::of(&request, response));
-                if response.status == 200
-                    && std::str::from_utf8(&response.body).is_ok_and(width::json_object)
-                {
-                    return restart(Restart::Width(WidthRule::Unsigned), fetched);
+                body = match fetch_answer(&response) {
+                    FetchAnswer::Body(text) => text.to_owned(),
+                    FetchAnswer::Failed(failure) => {
+                        return complete(
+                            ctx,
+                            params,
+                            json!({ "refused": true, "reason": failure.to_string() }),
+                        )
+                        .await;
+                    }
+                };
+                let step = match fetch.resume(FetchAnswer::Body(&body), &registry, &host) {
+                    Ok(received) => Step::Go(received),
+                    Err(rejected) => rejection(&rejected, Some(&body), policy, false)?,
+                };
+                match step {
+                    Step::Go(received) => received,
+                    other => return finish(ctx, params, other.ended()?, &registry, fetched).await,
                 }
             }
-            body = match fetch_answer(&response) {
-                FetchAnswer::Body(text) => text.to_owned(),
-                FetchAnswer::Failed(failure) => {
-                    return complete(
-                        ctx,
-                        params,
-                        json!({ "refused": true, "reason": failure.to_string() }),
-                    )
-                    .await;
-                }
-            };
-            let step = match fetch.resume(FetchAnswer::Body(&body), &registry, &host) {
-                Ok(received) => Step::Go(received),
-                Err(rejected) => rejection(&rejected, Some(&body), policy, false)?,
-            };
-            match step {
-                Step::Go(received) => received,
-                other => return finish(ctx, params, other.ended()?, &registry, fetched).await,
+            Err(NoFetch::Unreadable(cause)) => {
+                let ending = match width::of_arrival(&cause, None) {
+                    Some(rule) => Ending::Width(rule),
+                    None => Ending::End(json!({ "refused": true, "reason": cause.to_string() })),
+                };
+                return finish(ctx, params, ending, &registry, fetched).await;
             }
-        }
+            Err(other) => return Err(flow_error(other)),
+        },
         Start::DcApi {
             protocol,
             data,
@@ -1054,8 +1052,9 @@ pub(crate) async fn run(
     // 2. The trust questions, through the trust service.
     let config = TrustConfig {
         skew: Skew::new(SKEW).map_err(flow_error)?,
-        // `main`'s engine evaluates every flow's Verifier: an unsigned DC API request's Origin
-        // is a trust question too, so the deployment's registration policy reads every flow.
+        // `main`'s engine evaluates every flow's Verifier. An unsigned request's identity is a
+        // trust question too: a DC API request's Origin, and a `redirect_uri` Client Identifier
+        // (OpenID4VP 1.0 §5.9.3). So the deployment's registration policy reads every flow.
         origins: OriginPolicy::Evaluate,
     };
     let step = match envelope.questions(&registry, &config, &host) {
@@ -1465,7 +1464,9 @@ fn verifier_id(id: &siros_openid4vp::authenticate::VerifierId<'_>) -> String {
     use siros_openid4vp::authenticate::VerifierId;
     match id {
         VerifierId::Origin(origin) => origin.to_string(),
-        VerifierId::Client { client_id, .. } => client_id.to_string(),
+        VerifierId::RedirectUri(client_id) | VerifierId::Client { client_id, .. } => {
+            client_id.to_string()
+        }
     }
 }
 

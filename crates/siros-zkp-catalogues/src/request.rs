@@ -78,7 +78,7 @@ fn transcript(request: &Authenticated<'_>) -> Result<SessionTranscript, RequestR
         .map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
     let mode = match request.envelope().received().form() {
         ReceivedForm::DcApi { .. } => DcApiJwt.name(),
-        ReceivedForm::Uri { .. } => DirectPostJwt.name(),
+        ReceivedForm::Uri { .. } | ReceivedForm::UnsignedUri { .. } => DirectPostJwt.name(),
     };
     let chosen =
         KeyChoice::of(mode, metadata).map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
@@ -103,13 +103,16 @@ fn transcript(request: &Authenticated<'_>) -> Result<SessionTranscript, RequestR
             nonce: &nonce,
             thumbprint,
         },
-        (ReceivedForm::Uri { .. }, BoundEndpoint::ResponseUri { uri, .. }) => Handover::Redirect {
+        (
+            ReceivedForm::Uri { .. } | ReceivedForm::UnsignedUri { .. },
+            BoundEndpoint::ResponseUri { uri, .. },
+        ) => Handover::Redirect {
             client_id: request.client().ok_or(policy(PolicyRule::Unsigned))?,
             nonce: &nonce,
             thumbprint,
             response_uri: HandoverUri::from(uri),
         },
-        (ReceivedForm::Uri { .. }, BoundEndpoint::DcApi) => {
+        (ReceivedForm::Uri { .. } | ReceivedForm::UnsignedUri { .. }, BoundEndpoint::DcApi) => {
             return Err(policy(PolicyRule::ResponseUriMissing));
         }
     };

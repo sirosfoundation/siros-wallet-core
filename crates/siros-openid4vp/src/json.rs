@@ -283,7 +283,7 @@ impl<'a> Object<'a> {
     }
 
     /// The object of members whose names the caller wrote distinct.
-    #[cfg(feature = "signed")]
+    #[cfg(feature = "resolve")]
     pub(crate) const fn distinct(members: Vec<Member<'a>>) -> Self {
         Object(members)
     }

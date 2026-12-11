@@ -354,14 +354,14 @@ impl<'a> Request<'a> {
     #[must_use]
     pub fn request_object(&self) -> Option<&'a str> {
         match self.envelope.signatures() {
-            Signatures::Unsigned => None,
+            Signatures::Unsigned | Signatures::Unsecured { .. } => None,
             Signatures::One { jws, .. } => Some(jws.text()),
             Signatures::Many(signers) => Some(signers.jws().text()),
         }
     }
 
-    /// The `client_id` of a Request Object; `None` for an unsigned and a multisigned DC API
-    /// request.
+    /// The `client_id` of a Request Object, or of an unsigned request by URI under the
+    /// `redirect_uri` prefix; `None` for an unsigned and a multisigned DC API request.
     #[must_use]
     pub fn client_id(&self) -> Option<&ClientId<'a>> {
         self.envelope.client_id()

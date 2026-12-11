@@ -5,15 +5,15 @@ use std::borrow::Cow;
 
 use siros_explain::Explain;
 
-use super::{AuthorizationUri, FormBody, RequestUri, RequestUriMethod};
+use super::{AuthorizationUri, FormBody, RedirectUri, RequestUri, RequestUriMethod, UriForm};
 use crate::arrival::{FetchFailure, Received, Unreadable};
 use crate::detail;
 use crate::host::CoreHost;
 #[cfg(feature = "request-decryption")]
 use crate::host::EphemeralKey;
 #[cfg(feature = "request-decryption")]
-use crate::jose::{CompactJwe, JwsError};
-use crate::jose::{CompactJws, segments};
+use crate::jose::CompactJwe;
+use crate::jose::{CompactJws, JwsError, segments, typ_names, unsecured};
 use crate::plugins::caused;
 use crate::plugins::{Build, Fault, Registry};
 use crate::recourse::{self, Rejected};
@@ -56,6 +56,44 @@ pub enum NoFetch {
     /// The host's module or a format's member broke its contract.
     #[error(transparent)]
     Fault(#[from] Fault),
+}
+
+/// What a request by URI asks of the caller next (feature `uri`).
+#[derive(Debug)]
+#[must_use]
+pub enum UriArrival<'a> {
+    /// The Request Object the caller fetches.
+    Fetch(Fetch<'a>),
+    /// The request itself: the parameters the URI holds under the `redirect_uri` prefix, which
+    /// a registry that takes [`RedirectUri`] reads (§5.9.3).
+    Received(Received<'a>),
+}
+
+impl<'a> UriArrival<'a> {
+    /// The request a URI holds: by reference as [`Fetch::of`] reads it, or by value under the
+    /// `redirect_uri` prefix when the registry takes [`RedirectUri`]. U18 refuses every other URI
+    /// that holds its parameters.
+    ///
+    /// # Errors
+    ///
+    /// U3 to U8, U18, U19; or the host's module or a format's member broke its contract.
+    pub fn of<H: CoreHost>(
+        uri: &'a str,
+        registry: &Registry<H>,
+        host: &H,
+    ) -> Result<Self, NoFetch> {
+        match AuthorizationUri::read(uri)? {
+            UriForm::Reference(uri) => Ok(Self::Fetch(Fetch::with(uri, registry, host)?)),
+            UriForm::Value {
+                text,
+                query,
+                client_id,
+            } if registry.takes_redirect_uri() && RedirectUri::names(&client_id) => {
+                Ok(Self::Received(super::by_value(text, query, client_id)?))
+            }
+            UriForm::Value { .. } => Err(Unreadable::ParametersInUri.into()),
+        }
+    }
 }
 
 /// A request by URI whose Request Object the caller fetches. Consumed by [`Fetch::resume`].
@@ -103,7 +141,15 @@ impl<'a> Fetch<'a> {
         registry: &Registry<H>,
         host: &H,
     ) -> Result<Self, NoFetch> {
-        let uri = AuthorizationUri::parse(uri)?;
+        Self::with(AuthorizationUri::parse(uri)?, registry, host)
+    }
+
+    /// The fetch of a URI's Request Object, as [`Fetch::of`] describes it.
+    fn with<H: CoreHost>(
+        uri: AuthorizationUri<'a>,
+        registry: &Registry<H>,
+        host: &H,
+    ) -> Result<Self, NoFetch> {
         let method = match (uri.method(), registry.post()) {
             (RequestUriMethod::Get, _) | (RequestUriMethod::Post, None) => FetchMethod::Get,
             (RequestUriMethod::Post, Some(post)) => {
@@ -135,12 +181,15 @@ impl<'a> Fetch<'a> {
     /// The request with its Request Object: U9 on a failed fetch, which terminates (§5.10.2). A
     /// compact JWE after a POST that posted a key is decrypted with it through the registry's
     /// encrypted Request Objects, the key consumed; any other JWE is refused (U11); the Request
-    /// Object is a compact JWS (U10). A U10 body whose payload still decodes to a JSON object
-    /// naming an absolute `https` `response_uri` with a host gets an unverified route.
+    /// Object is a compact JWS (U10). Under the `redirect_uri` prefix, when the registry takes
+    /// [`RedirectUri`], an `alg` of `none` makes it an Unsecured JWS (RFC 7519 §6: an empty
+    /// signature) whose `typ` names the Request Object's media type (U12): §5.9.3 keeps such a
+    /// request unsigned, and authentication refuses a signed one (A15). A U10 body whose payload still decodes to a JSON object naming an absolute
+    /// `https` `response_uri` with a host gets an unverified route.
     ///
     /// # Errors
     ///
-    /// U9, U10, U11, with the route [`Rejected`] describes.
+    /// U9, U10, U11, U12, with the route [`Rejected`] describes.
     pub fn resume<H: CoreHost>(
         self,
         answer: FetchAnswer<'a>,
@@ -158,15 +207,38 @@ impl<'a> Fetch<'a> {
         } else {
             Cow::Borrowed(body)
         };
-        let route = |cause| recourse::unverified_body(&text, cause);
+        let refused = |cause: JwsError| {
+            let route = recourse::unverified_body(&text, &cause);
+            Box::new(Rejected::of(Unreadable::Jws(cause), route))
+        };
         match CompactJws::parse(text.clone()) {
             Ok(object) => Ok(Received::uri(uri, object)),
-            Err(cause) => {
-                let route = route(&cause);
-                Err(Box::new(Rejected::of(Unreadable::Jws(cause), route)))
+            Err(JwsError::Algorithm { alg: Some(alg) })
+                if alg == "none"
+                    && registry.takes_redirect_uri()
+                    && RedirectUri::names(uri.client_id()) =>
+            {
+                let object = unsecured(&text).map_err(refused)?;
+                if !object.typ.as_deref().is_some_and(request_object) {
+                    let route = recourse::unverified_payload(&object.payload);
+                    let cause = Unreadable::Typ { typ: object.typ };
+                    return Err(Box::new(Rejected::of(cause, route)));
+                }
+                let client_id = uri.client_id().clone();
+                Ok(Received::unsigned_uri(
+                    uri.as_str(),
+                    client_id,
+                    object.payload,
+                ))
             }
+            Err(cause) => Err(refused(cause)),
         }
     }
+}
+
+/// Whether a `typ` names the Request Object's media type (§5; RFC 9101 §10.8).
+fn request_object(typ: &str) -> bool {
+    typ_names(typ, "oauth-authz-req+jwt")
 }
 
 /// A compact JWE Request Object's plaintext, after a POST that posted a key: decrypted with it

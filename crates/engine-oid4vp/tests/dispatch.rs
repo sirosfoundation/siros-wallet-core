@@ -314,8 +314,9 @@ fn base64_url(text: &str) -> String {
 
 /// Catches a start form that neither path serves. `main`'s flow reads the link's query members as
 /// an object; SDK apps start every presentation so. The core path reads those that name a
-/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and restarts the others
-/// on `main`'s path before it sends or asks anything.
+/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and those of a
+/// `redirect_uri` Client Identifier by value (§5.9.3). It restarts the others on `main`'s path
+/// before it sends or asks anything.
 #[tokio::test]
 async fn each_start_form_takes_the_path_that_reads_it() {
     let object = || signed("direct_post", &p256_key(), "");
@@ -339,9 +340,19 @@ async fn each_start_form_takes_the_path_that_reads_it() {
         "dcql_query": pid_query().to_string(),
     });
     let request = signed_object(&payload(SAN, "direct_post", &p256_key(), &pid_query(), ""));
+    // OpenID4VP 1.0 §5.9.3's request by value, which the core path reads.
+    let redirect_uri = json!({
+        "client_id": format!("redirect_uri:{RESPONSE_URI}"),
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "nonce": NONCE,
+        "state": STATE,
+        "dcql_query": pid_query().to_string(),
+    });
     // (row, start, the core path presents)
-    let rows: [(&str, Value, bool); 8] = [
+    let rows: [(&str, Value, bool); 9] = [
         ("the link", json!(link(SAN)), true),
+        ("redirect_uri parameters by value", redirect_uri, true),
         (
             "the link's members",
             json!({"client_id": SAN, "request_uri": REQUEST_URI}),

@@ -19,20 +19,24 @@ use siros_openid4vp::routing::RoutingRule;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidthRule {
     /// U18: an Authorization Request URI that holds its parameters and no `request_uri` (HAIP
-    /// §5.1).
+    /// §5.1). The core path reads such a URI under the `redirect_uri` prefix (OpenID4VP 1.0
+    /// §5.9.3).
     ParametersInUri,
     /// U19: `request` by value (RFC 9101 §7).
     RequestByValue,
     /// U10, unsigned: a Request Object whose `alg` is `none` (RFC 8725 §3.2), or a body that is
-    /// a JSON object; the core reads signed Request Objects alone (HAIP §5.1).
+    /// a JSON object; the core reads signed Request Objects alone (HAIP §5.1), and an Unsecured
+    /// JWS under the `redirect_uri` prefix (OpenID4VP 1.0 §5.9.3).
     Unsigned,
     /// A2: a Client Identifier Prefix the core path registers no plug-in for, or none (§5.9.2,
     /// §5.9.3). The core path registers `x509_hash`, `x509_san_dns`, `x509_san_uri` and
     /// `decentralized_identifier`. `verifier_attestation` and `openid_federation` stay here: the
     /// PDP proxy's rules refuse the `verifier-attestation` action, a federation's key ids and
     /// its resolutions do not fit the PDP port's mapping, and `Pdp::resolve` carries no request
-    /// context. `redirect_uri`, a pre-registered client, `did:mls` and the drafts' `did` stay here
-    /// too, the last two WMP's.
+    /// context. A bare `https` Client Identifier, the drafts' `client_id_scheme=redirect_uri`, a
+    /// pre-registered client, `did:mls` and the drafts' `did` stay here too, the last two WMP's.
+    /// The core path serves the `redirect_uri` prefix, and refuses a signed request under it
+    /// finally (A15).
     Prefix,
     /// A7: a Request Object signed under an `alg` outside HAIP's ES256 (HAIP §7) that `main`'s
     /// path verifies, such as ES384, ES512 or EdDSA. `main`'s path verifies the signature under

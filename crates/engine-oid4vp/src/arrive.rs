@@ -4,7 +4,8 @@
 //!   Digital Credentials API §5.1);
 //! - an object without `origin`: `main`'s parameter form, the members of the link's query.
 
-use siros_openid4vp::uri::{FormBody, NotForm};
+use siros_openid4vp::ids::ClientId;
+use siros_openid4vp::uri::{FormBody, NotForm, RedirectUri};
 use wmp_core::methods::FlowStartParams;
 
 /// The request a flow's start carries.
@@ -29,8 +30,9 @@ pub(crate) enum Read {
     /// A request the core path reads.
     Core(Start),
     /// `main`'s parameter form without a `request_uri` and a `client_id`, or with a member that
-    /// is no string: parameters or `request` by value, or a bare `request_uri`. The core path
-    /// reads no Authorization Request URI from it, and `main`'s path reads each.
+    /// is no string: parameters or `request` by value outside the `redirect_uri` prefix, or a bare
+    /// `request_uri`. The core path reads no Authorization Request URI from it, and `main`'s path
+    /// reads each.
     Main,
 }
 
@@ -108,10 +110,12 @@ pub(crate) fn read(params: &FlowStartParams) -> Result<Read, StartError> {
 }
 
 /// `main`'s parameter form: the members of an Authorization Request URI's query, decoded. With
-/// every member a string, and `request_uri` and `client_id` not empty (RFC 9101 §5.2), it is the
-/// start by URI: `openid4vp://` with the members as its query, in RFC 6749 Appendix B's form.
-/// The core path then reads it as it reads the link. Any other form is [`Read::Main`]. An empty
-/// value counts as omitted (RFC 6749 §3.1), as the core's query reader counts it.
+/// every member a string, it is the start by URI when `request_uri` and `client_id` are not empty
+/// (RFC 9101 §5.2), or when `client_id` names the `redirect_uri` prefix and the members hold no
+/// `request`: §5.9.3's request by value. The start is `openid4vp://` with the members as its
+/// query, in RFC 6749 Appendix B's form, and the core path reads it as it reads the link. Any
+/// other form is [`Read::Main`]. An empty value counts as omitted (RFC 6749 §3.1), as the core's
+/// query reader counts it.
 ///
 /// # Errors
 ///
@@ -129,7 +133,11 @@ fn parameters(object: &serde_json::Map<String, serde_json::Value>) -> Result<Rea
             .iter()
             .any(|(member, value)| *member == name && !value.is_empty())
     };
-    if !(named("request_uri") && named("client_id")) {
+    let redirect_uri = members.iter().any(|(member, value)| {
+        *member == "client_id" && ClientId::parse(*value).is_ok_and(|id| RedirectUri::names(&id))
+    });
+    let by_reference = named("request_uri") && named("client_id");
+    if !(by_reference || redirect_uri && !named("request")) {
         return Ok(Read::Main);
     }
     let query = FormBody::of(&members).map_err(StartError::Form)?;

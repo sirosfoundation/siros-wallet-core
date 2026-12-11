@@ -231,6 +231,20 @@ agreement:
 
 ### Added
 
+- OpenID4VP 1.0's `redirect_uri` Client Identifier Prefix (§5.9.3) on the core path. `main`
+  refuses it on both of its paths.
+  - siros-openid4vp's `RedirectUri` is a core component the registry takes
+    (`RegistryBuilder::redirect_uri`), and engine-oid4vp registers it.
+  - The core reads an unsigned request by URI under the prefix: its parameters by value, or an
+    Unsecured JWS Request Object by reference (RFC 7519 §6). `UriArrival::of` reads either form.
+  - The answer goes to the Client Identifier's original part. A `response_uri` or `redirect_uri`
+    the request names must equal it (`Unauthenticated::RedirectEndpoint`, A12).
+  - A signed request under the prefix is refused, finally (A15): "Requests using the redirect_uri
+    Client Identifier Prefix cannot be signed".
+  - `OriginPolicy` covers the Client Identifier as it covers an unsigned DC API request's Origin.
+    The engine evaluates it, so the deployment's registration policy reads the flow.
+  - The Verifier is `VerifierId::RedirectUri`. Width rule A2 keeps restarting a bare `https`
+    Client Identifier and the drafts' `client_id_scheme=redirect_uri` on `main`'s path.
 - The Response Mode `direct_post.cwt` (zkp_req §6.2), which `main`'s zkp_req answered with:
   - siros-zkp-req's `DirectPostCwt` (feature `direct-post-cwt`) POSTs an `application/cwt`
     `COSE_Encrypt` of §6.1's CBOR Authorization Response. A `ZkpPresentation` is the map itself.

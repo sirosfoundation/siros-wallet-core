@@ -598,6 +598,50 @@ pub fn typ_names(typ: &str, subtype: &str) -> bool {
     bare.is_some_and(|bare| bare.eq_ignore_ascii_case(subtype))
 }
 
+/// An Unsecured JWS in compact serialization (RFC 7515 Appendix A.5; RFC 7519 §6): its
+/// protected header's `typ`, and its payload decoded to UTF-8. Only [`unsecured`] makes one.
+#[cfg(feature = "uri")]
+#[derive(Debug, Clone)]
+pub(crate) struct Unsecured {
+    /// `typ` as received.
+    pub(crate) typ: Option<String>,
+    /// The payload, UTF-8.
+    pub(crate) payload: String,
+}
+
+/// The Unsecured JWS `text`: three parts, the header's `alg` exactly `none`, and an empty
+/// signature, the empty octet sequence (RFC 7519 §6.1). `crit` is refused as in a signed header
+/// (RFC 7515 §4.1.11), and `typ` is kept for U12.
+///
+/// # Errors
+///
+/// [`JwsError`]: the text breaks the serialization, the header names another `alg`, or its
+/// signature part is not empty.
+#[cfg(feature = "uri")]
+pub(crate) fn unsecured(text: &str) -> Result<Unsecured, JwsError> {
+    let [header_part, payload_part, signature] = segments(text).ok_or(JwsError::Structure)?;
+    if !signature.is_empty() {
+        return Err(JwsError::Structure);
+    }
+    let members = object(&utf8(&part(header_part)?)?)?;
+    match members.get("alg") {
+        Some(Node::String(alg)) if alg == "none" => {}
+        other => {
+            return Err(JwsError::Algorithm {
+                alg: other.map(Node::written_compact),
+            });
+        }
+    }
+    critical(&members)?;
+    let typ = match members.get("typ") {
+        None => None,
+        Some(Node::String(typ)) => Some(typ.to_string()),
+        Some(_) => return Err(JwsError::Member { member: "typ" }),
+    };
+    let payload = utf8(&part(payload_part)?)?.into_owned();
+    Ok(Unsecured { typ, payload })
+}
+
 /// The payload of a compact serialization's three parts, decoded to UTF-8 whatever the rest
 /// holds: what a refused JWS still names (reading 3).
 #[must_use]

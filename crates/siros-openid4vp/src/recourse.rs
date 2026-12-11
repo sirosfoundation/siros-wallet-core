@@ -157,20 +157,18 @@ impl<'r> Rejected<'r> {
     /// U13 and U16 when the payload names an absolute `https` `response_uri` with a host, and
     /// without a route for the others.
     pub fn unreadable(received: &'r Received<'r>, cause: Unreadable) -> Self {
-        match received.form() {
-            ReceivedForm::DcApi { .. } => Self::dc_api(cause),
-            ReceivedForm::Uri { object, .. } => {
-                let route = match cause {
-                    Unreadable::Typ { .. } | Unreadable::Nested { .. } => {
-                        Parameters::parse(object.payload())
-                            .ok()
-                            .and_then(|parameters| unverified(&parameters))
-                    }
-                    _ => None,
-                };
-                Self::of(cause, route)
-            }
-        }
+        let payload = match received.form() {
+            ReceivedForm::DcApi { .. } => return Self::dc_api(cause),
+            ReceivedForm::Uri { object, .. } => object.payload(),
+            ReceivedForm::UnsignedUri { parameters, .. } => parameters.as_str(),
+        };
+        let route = match cause {
+            Unreadable::Typ { .. } | Unreadable::Nested { .. } => Parameters::parse(payload)
+                .ok()
+                .and_then(|parameters| unverified(&parameters)),
+            _ => None,
+        };
+        Self::of(cause, route)
     }
 
     /// A rejection with its route, which the step that refuses chose.
@@ -339,8 +337,14 @@ pub(crate) fn unverified_body<'a>(body: &str, cause: &JwsError) -> Option<ErrorR
     ) {
         return None;
     }
-    let payload = crate::jose::payload_text(body)?;
-    let parameters = Parameters::parse(&payload).ok()?;
+    unverified_payload(&crate::jose::payload_text(body)?)
+}
+
+/// The unverified route a Request Object's payload names, when it is JSON parameters whose
+/// `response_uri` is an absolute `https` URI with a host.
+#[cfg(feature = "uri")]
+pub(crate) fn unverified_payload<'a>(payload: &str) -> Option<ErrorRoute<'a>> {
+    let parameters = Parameters::parse(payload).ok()?;
     let route = unverified(&parameters)?;
     Some(ErrorRoute {
         target: route.target,

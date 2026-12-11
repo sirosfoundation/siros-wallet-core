@@ -1,5 +1,6 @@
-//! The request as it reached the wallet: over the DC API with its Origin (Annex A), or by a URI
-//! with the Request Object fetched from its `request_uri` (§5, RFC 9101). Each form holds its
+//! The request as it reached the wallet: over the DC API with its Origin (Annex A), by a URI with
+//! the Request Object fetched from its `request_uri` (§5, RFC 9101), or by a URI unsigned under
+//! the `redirect_uri` prefix (§5.9.3). Each form holds its
 #![cfg_attr(
     feature = "dc-api",
     doc = "case in every build; [`Received::dc_api`] compiles under the feature `dc-api`, and the URI"
@@ -8,7 +9,8 @@
     not(feature = "dc-api"),
     doc = "case in every build; `Received::dc_api` compiles under the feature `dc-api`, and the URI"
 )]
-//! form's constructor, `Fetch::resume`, under `uri`. Records commit to its digest.
+//! forms' constructors, `UriArrival::of` and `Fetch::resume`, under `uri`. Records commit to its
+//! digest.
 
 #[cfg(feature = "dc-api")]
 use std::borrow::Cow;
@@ -17,7 +19,7 @@ use std::fmt;
 use siros_explain::Explain;
 
 use crate::envelope::{ClientIdPlacement, NestedParameter, Parameters};
-use crate::ids::Origin;
+use crate::ids::{ClientId, Origin};
 use crate::jose::{CompactJws, JsonJws, JweError, JwsError};
 use crate::json::JsonError;
 #[cfg(feature = "dc-api")]
@@ -334,6 +336,20 @@ pub enum ReceivedForm<'a> {
         /// The Request Object: the body, or a JWE body's plaintext.
         object: CompactJws<'a>,
     },
+    /// By a URI, unsigned, under the `redirect_uri` Client Identifier Prefix (§5.9.3: "Requests
+    /// using the redirect_uri Client Identifier Prefix cannot be signed"). Only a registry that
+    /// takes `RedirectUri` reads one.
+    UnsignedUri {
+        /// The URI as the link or the QR code holds it.
+        uri: &'a str,
+        /// The URI's `client_id`, which names the `redirect_uri` prefix.
+        client_id: ClientId<'a>,
+        /// The parameters as JSON text: the URI's own query, each parameter §5.1 defines as an
+        /// object or an array read as JSON (§5.1: "parameters containing objects are transferred
+        /// as JSON-serialized strings"); or the payload of the Unsecured JWS Request Object
+        /// fetched from its `request_uri` (RFC 9101 §5.2; RFC 7519 §6).
+        parameters: String,
+    },
 }
 
 /// A DC API request in its protocol's form (A.3).
@@ -414,6 +430,21 @@ impl<'a> Received<'a> {
             RequestDigest::of(&[uri.as_str().as_bytes(), &[0x10], object.text().as_bytes()]);
         Self {
             form: ReceivedForm::Uri { uri, object },
+            digest,
+        }
+    }
+
+    /// An unsigned request by URI under the `redirect_uri` prefix: the URI, its `client_id`, and
+    /// its parameters as JSON text; its digest over the URI and the parameters.
+    #[cfg(feature = "uri")]
+    pub(crate) fn unsigned_uri(uri: &'a str, client_id: ClientId<'a>, parameters: String) -> Self {
+        let digest = RequestDigest::of(&[uri.as_bytes(), &[0x11], parameters.as_bytes()]);
+        Self {
+            form: ReceivedForm::UnsignedUri {
+                uri,
+                client_id,
+                parameters,
+            },
             digest,
         }
     }

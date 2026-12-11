@@ -86,7 +86,8 @@ impl<'r> Parameters<'r> {
 pub enum Channel<'r> {
     /// The DC API, from this Origin.
     DcApi(&'r Origin<'r>),
-    /// A URI, its Request Object fetched.
+    /// A URI: its Request Object fetched, or its parameters by value under the `redirect_uri`
+    /// prefix.
     Uri,
 }
 
@@ -107,6 +108,12 @@ impl Channel<'_> {
 pub enum Signatures<'r> {
     /// An unsigned DC API request.
     Unsigned,
+    /// An unsigned request by URI under the `redirect_uri` prefix (§5.9.3), and its parameters'
+    /// `client_id`, which the URI's names.
+    Unsecured {
+        /// The `client_id`.
+        client_id: ClientId<'r>,
+    },
     /// A Request Object: one signature, and the `client_id` of its payload; `None` when the
     /// payload names none, which A3 refuses over the DC API and U14 by URI.
     One {
@@ -303,6 +310,26 @@ impl<'r> Envelope<'r> {
                     )
                 }
             },
+            ReceivedForm::UnsignedUri {
+                client_id: outer,
+                parameters,
+                ..
+            } => {
+                let parameters = nested(Parameters::parse(parameters).map_err(Unreadable::Json)?)?;
+                let client_id = match client_id(&parameters)? {
+                    Some(inner) if inner == *outer => inner,
+                    inner => {
+                        return Err(Unreadable::ClientIdMismatch {
+                            outer: outer.to_string(),
+                            inner: inner.map(|inner| inner.to_string()),
+                        });
+                    }
+                };
+                (
+                    Held::Payload(parameters),
+                    Signatures::Unsecured { client_id },
+                )
+            }
             ReceivedForm::Uri { uri, object: jws } => {
                 let parameters = object(jws)?;
                 let client_id = client_id(&parameters)?;
@@ -406,13 +433,14 @@ impl<'r> Envelope<'r> {
         &self.0.signatures
     }
 
-    /// The `client_id` of a Request Object ([`Signatures::One`]); `None` for an unsigned DC API
-    /// request, whose `client_id` the wallet ignores (A.2), and for a multisigned one, whose
-    /// signatures each name theirs.
+    /// The `client_id` of a Request Object ([`Signatures::One`]) or of an unsigned request by URI
+    /// ([`Signatures::Unsecured`]); `None` for an unsigned DC API request, whose `client_id` the
+    /// wallet ignores (A.2), and for a multisigned one, whose signatures each name theirs.
     #[must_use]
     pub fn client_id(&self) -> Option<&ClientId<'r>> {
         match &self.0.signatures {
             Signatures::One { client_id, .. } => client_id.as_ref(),
+            Signatures::Unsecured { client_id } => Some(client_id),
             Signatures::Unsigned | Signatures::Many(_) => None,
         }
     }
@@ -427,7 +455,7 @@ impl<'r> Envelope<'r> {
 fn channel<'r>(received: &'r Received<'r>) -> Channel<'r> {
     match received.form() {
         ReceivedForm::DcApi { origin, .. } => Channel::DcApi(origin),
-        ReceivedForm::Uri { .. } => Channel::Uri,
+        ReceivedForm::Uri { .. } | ReceivedForm::UnsignedUri { .. } => Channel::Uri,
     }
 }
 
@@ -469,7 +497,7 @@ fn metadata_source(signatures: &Signatures<'_>, routes: &dyn Routes) -> Metadata
             .is_some_and(|(prefix, _)| routes.metadata_source(prefix) == MetadataSource::Framework)
     };
     let any = match signatures {
-        Signatures::Unsigned => false,
+        Signatures::Unsigned | Signatures::Unsecured { .. } => false,
         Signatures::One { client_id, .. } => framework(client_id.as_ref()),
         Signatures::Many(signers) => {
             framework(signers.first().client_id())

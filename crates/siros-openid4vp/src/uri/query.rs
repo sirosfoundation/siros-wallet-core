@@ -102,3 +102,49 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
         deserializer.deserialize_map(Pairs)
     }
 }
+
+/// Every pair of an Authorization Request URI's query, as decoded and in order, or the first name
+/// given twice (U4). A parameter without a value is read as omitted (RFC 6749 §3.1).
+#[derive(Debug)]
+pub(super) enum PairsRead<'a> {
+    /// Each name once.
+    Read(Vec<(Cow<'a, str>, Cow<'a, str>)>),
+    /// The first name given twice.
+    Repeated(Cow<'a, str>),
+}
+
+/// The read of a query's pairs: serde_urlencoded's error (U3), or what [`PairsRead`] holds.
+pub(super) fn pairs(query: &str) -> Result<PairsRead<'_>, Unreadable> {
+    serde_urlencoded::from_str(query).map_err(|e| Unreadable::Uri(UriError::Form(e.to_string())))
+}
+
+impl<'de> de::Deserialize<'de> for PairsRead<'de> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> Visitor<'de> for Pairs {
+            type Value = PairsRead<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an application/x-www-form-urlencoded query")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<PairsRead<'de>, M::Error> {
+                let mut read: Vec<(Cow<'de, str>, Cow<'de, str>)> = Vec::new();
+                while let Some(Part(name)) = map.next_key()? {
+                    let Part(value) = map.next_value()?;
+                    if !value.is_empty() {
+                        read.push((name, value));
+                    }
+                }
+                let repeat = NameIndex::new(read.iter().map(|(name, _)| name.as_ref()).enumerate())
+                    .first_repeat();
+                match repeat {
+                    Some(at) => match read.into_iter().nth(at) {
+                        Some((name, _)) => Ok(PairsRead::Repeated(name)),
+                        None => Err(de::Error::custom("a repeated name outside the query")),
+                    },
+                    None => Ok(PairsRead::Read(read)),
+                }
+            }
+        }
+        deserializer.deserialize_map(Pairs)
+    }
+}
