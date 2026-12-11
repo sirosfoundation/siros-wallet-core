@@ -758,9 +758,10 @@ impl FlowHandler for SignAskFlow {
             .host()
             .request_sign(engine_ports::SignParams {
                 flow_id: params.flow_id.clone(),
+                purpose: engine_ports::SignPurpose::KeyProof,
                 to_sign: vec![1, 2, 3],
-                credential_configuration_id: None,
-                key_id: None,
+                credential_configuration_id: Some("pid".to_owned()),
+                key_id: Some("device".to_owned()),
                 algorithm: "ES256".to_owned(),
             })
             .await
@@ -841,6 +842,21 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let child = child_start
         .pointer("/params/flow_id")
         .expect("the child start names its flow");
+    // The WMP `sign` ask keeps `main`'s members and values: those of `main`'s `SignParams` at
+    // 53f74591 (`engine-ports/src/lib.rs:189-207`), the bytes as an array of numbers. No WMP
+    // document defines these members: WMP Core §6.4 gives the `sign` flow `action`, `nonce`,
+    // `audience` and `payload`. The ask's `purpose` stays off the wire.
+    assert_eq!(
+        child_start.pointer("/params/params"),
+        Some(&serde_json::json!({
+            "flow_id": "flow-1",
+            "to_sign": [1, 2, 3],
+            "credential_configuration_id": "pid",
+            "key_id": "device",
+            "algorithm": "ES256",
+        })),
+        "the sign ask's params: {child_start}"
+    );
 
     // The client's completion: the answer the wallet signed, posted back
     // through the same POST /wmp route the dispatch serves.

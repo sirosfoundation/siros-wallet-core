@@ -199,8 +199,12 @@ pub trait Rng: Send + Sync {
 pub struct SignParams {
     /// The flow the sign request belongs to.
     pub flow_id: String,
-    /// The to-be-signed input (the JWT header + payload, the VP token, the
-    /// DPoP proof — the raw bytes the host signs).
+    /// What `to_sign` is. The engine names one purpose per kind of signed artifact. A key store
+    /// signs only the purposes it expects, and checks that `to_sign` has the purpose's
+    /// structure. A host that ignores the member signs as before.
+    pub purpose: SignPurpose,
+    /// The bytes the host signs, as `purpose` defines them. The engine builds them, and the host
+    /// signs them unchanged.
     pub to_sign: Vec<u8>,
     /// The credential configuration this ask belongs to (the OID4VCI
     /// proof's go-wallet-backend#558 twin): the client pairs each ask —
@@ -214,6 +218,44 @@ pub struct SignParams {
     pub key_id: Option<String>,
     /// The signing algorithm the engine expects.
     pub algorithm: String,
+}
+
+/// What a sign ask's `to_sign` is: one variant per kind of artifact the engine asks the host to
+/// sign. Each variant names its byte structure and the specification that defines it.
+///
+/// A JWS variant's bytes are a JWS Signing Input (RFC 7515 §5.1):
+/// `BASE64URL(UTF8(header)) || '.' || BASE64URL(payload)`. Its header's `alg` is the ask's
+/// `algorithm`. A COSE variant's bytes are a `Sig_structure` (RFC 9052 §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignPurpose {
+    /// The OpenID4VCI key proof of the `jwt` proof type (OpenID4VCI 1.0 Appendix F.1): a JWS
+    /// Signing Input whose header's `typ` is `openid4vci-proof+jwt`. The engine asks it for each
+    /// credential of an issuance, under the key the credential binds to.
+    KeyProof,
+    /// The client assertion of RFC 7523 §2.2: a JWS Signing Input whose header's `typ` is `JWT`.
+    /// The engine asks it for each token request to an authorization server that names
+    /// `private_key_jwt`, under the wallet's client key.
+    ClientAssertion,
+    /// The DPoP proof of RFC 9449 §4.2: a JWS Signing Input whose header's `typ` is `dpop+jwt`.
+    /// Its header's `jwk` is the public key that signs.
+    DpopProof,
+    /// The Key Binding JWT of an SD-JWT presentation (RFC 9901 §4.3): a JWS Signing Input whose
+    /// header's `typ` is `kb+jwt`. The engine asks it for each SD-JWT VC it presents, under the
+    /// key of the credential's `cnf.jwk`.
+    SdJwtKeyBinding,
+    /// The mdoc device signature of ISO/IEC 18013-5 §9.1.3.6: the `Sig_structure`
+    /// `["Signature1", protected, h'', DeviceAuthenticationBytes]`. `protected` holds the
+    /// algorithm's COSE identifier under label 1. `DeviceAuthenticationBytes` is
+    /// `#6.24(bstr .cbor ["DeviceAuthentication", SessionTranscript, DocType,
+    /// DeviceNameSpacesBytes])` (§9.1.3.4). The engine asks it for each mdoc it presents, under
+    /// the mdoc's `deviceKey`.
+    MdocDeviceAuthentication,
+    /// The `zkp_req` statement that a zero-knowledge proof binds (nym_auth rulebook, "Binding"):
+    /// the `Sig_structure` of [`SignPurpose::MdocDeviceAuthentication`] under ES256, with the
+    /// query's doctype and an empty `DeviceNameSpaces`. The signature stays a witness of the
+    /// proof. The engine asks it for each `zkp_req` presentation, under the mdoc's `deviceKey`.
+    ZkpStatement,
 }
 
 /// The signature the host returned.

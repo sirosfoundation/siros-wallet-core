@@ -240,6 +240,33 @@ impl RemoteHost {
     }
 }
 
+/// The `params` of the `sign` child flow that `RemoteHost` starts: `main`'s members, in `main`'s
+/// order and form. WMP Core §6.4 defines the `sign` flow's params as `action`, `nonce`,
+/// `audience` and `payload`. No WMP document defines these members. The ask's `purpose` stays
+/// off the wire: a new member of a WMP message is the WMP owner's decision.
+#[derive(serde::Serialize)]
+struct WmpSignAsk<'a> {
+    flow_id: &'a str,
+    to_sign: &'a [u8],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_configuration_id: Option<&'a str>,
+    key_id: Option<&'a str>,
+    algorithm: &'a str,
+}
+
+impl<'a> WmpSignAsk<'a> {
+    /// The wire form of `params`.
+    fn of(params: &'a SignParams) -> Self {
+        Self {
+            flow_id: &params.flow_id,
+            to_sign: &params.to_sign,
+            credential_configuration_id: params.credential_configuration_id.as_deref(),
+            key_id: params.key_id.as_deref(),
+            algorithm: &params.algorithm,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Host for RemoteHost {
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
@@ -252,7 +279,7 @@ impl Host for RemoteHost {
                 &params.flow_id,
                 &session,
                 "sign",
-                &params,
+                &WmpSignAsk::of(&params),
                 crate::host_bridge::ask::SIGN,
             )
             .await

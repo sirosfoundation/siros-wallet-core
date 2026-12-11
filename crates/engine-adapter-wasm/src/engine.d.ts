@@ -196,9 +196,41 @@ export interface AuthorizationAsk {
   url: string;
 }
 
+/**
+ * What a sign ask's `to_sign` is. A JWS purpose's bytes are a JWS Signing Input (RFC 7515
+ * §5.1): `BASE64URL(header) "." BASE64URL(payload)`, whose header's `alg` is the ask's
+ * `algorithm`. A COSE purpose's bytes are a `Sig_structure` (RFC 9052 §4.4).
+ * - `key_proof`: the OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1), a JWS whose `typ` is
+ *   `openid4vci-proof+jwt`, under the key the credential binds to.
+ * - `client_assertion`: the RFC 7523 client assertion, a JWS whose `typ` is `JWT`, under the
+ *   wallet's client key.
+ * - `dpop_proof`: the RFC 9449 DPoP proof, a JWS whose `typ` is `dpop+jwt`.
+ * - `sd_jwt_key_binding`: the SD-JWT Key Binding JWT (RFC 9901 §4.3), a JWS whose `typ` is
+ *   `kb+jwt`, under the credential's `cnf.jwk`.
+ * - `mdoc_device_authentication`: the mdoc device signature (ISO/IEC 18013-5 §9.1.3.6), the
+ *   COSE `Sig_structure` `["Signature1", protected, h'', DeviceAuthenticationBytes]`, under the
+ *   mdoc's `deviceKey`.
+ * - `zkp_statement`: the `zkp_req` statement (nym_auth rulebook, "Binding"), the
+ *   `mdoc_device_authentication` structure under ES256 with an empty `DeviceNameSpaces`, under
+ *   the mdoc's `deviceKey`. The signature stays inside the zero-knowledge proof.
+ */
+export type SignPurpose =
+  | "key_proof"
+  | "client_assertion"
+  | "dpop_proof"
+  | "sd_jwt_key_binding"
+  | "mdoc_device_authentication"
+  | "zkp_statement";
+
+/**
+ * A sign ask. A key store signs only the purposes it expects, and checks that `to_sign` has the
+ * purpose's structure. A host that ignores `purpose` signs as before.
+ */
 export interface SignParams {
   flow_id: string;
-  /** The bytes to sign. */
+  /** What `to_sign` is. */
+  purpose: SignPurpose;
+  /** The bytes to sign, as `purpose` defines them. */
   to_sign: number[];
   credential_configuration_id?: string;
   key_id?: string | null;

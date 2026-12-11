@@ -310,6 +310,7 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
         "SignParams",
         &SignParams {
             flow_id: text(),
+            purpose: SignPurpose::KeyProof,
             to_sign: vec![1],
             credential_configuration_id: Some(text()),
             key_id: Some(text()),
@@ -805,6 +806,11 @@ fn each_union_holds_the_enums_variants() {
         &variants!(FetchPurpose: IssuerMetadata, AsMetadata, Offer, Nonce, Token, Credential,
             Deferred, Notification, RequestObject, ClientMetadata, DirectPost, Jwks, Logo, Pdp,
             AsJwks),
+    );
+    check_union(
+        "SignPurpose",
+        &variants!(SignPurpose: KeyProof, ClientAssertion, DpopProof, SdJwtKeyBinding,
+            MdocDeviceAuthentication, ZkpStatement),
     );
     check_union(
         "RegistrationFindingCode",

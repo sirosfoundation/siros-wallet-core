@@ -407,6 +407,7 @@ pub(super) async fn build_client_assertion(
             // Option member).
             credential_configuration_id: None,
             flow_id: exchange.flow_id.to_owned(),
+            purpose: engine_ports::SignPurpose::ClientAssertion,
             to_sign: tbs.as_bytes().to_vec(),
             key_id: Some(kid),
             algorithm: algorithm.to_owned(),

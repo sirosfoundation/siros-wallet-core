@@ -14,7 +14,8 @@ use crate::{
     AttestationParams, ConsentParams, ConsentResult, CredentialSelectionParams,
     DecryptCredentialResponseParams, DpopProofParams, EvaluationRequest, Host, HttpClient,
     IssuanceHost, MatchParams, MatchResult, Pdp, PresentationHost, ProofHost, ResolveRequest,
-    ResponseEncryptionKeyParams, SdkError, SignParams, SignResult, SigningKeyParams, VpParams,
+    ResponseEncryptionKeyParams, SdkError, SignParams, SignPurpose, SignResult, SigningKeyParams,
+    VpParams,
 };
 
 /// The SDK's `Host` callback as the engine's port: every sub-flow ask
@@ -481,10 +482,24 @@ impl engine_ports::Host for HostBridge {
     }
 }
 
+impl From<engine_ports::SignPurpose> for SignPurpose {
+    fn from(p: engine_ports::SignPurpose) -> Self {
+        match p {
+            engine_ports::SignPurpose::KeyProof => Self::KeyProof,
+            engine_ports::SignPurpose::ClientAssertion => Self::ClientAssertion,
+            engine_ports::SignPurpose::DpopProof => Self::DpopProof,
+            engine_ports::SignPurpose::SdJwtKeyBinding => Self::SdJwtKeyBinding,
+            engine_ports::SignPurpose::MdocDeviceAuthentication => Self::MdocDeviceAuthentication,
+            engine_ports::SignPurpose::ZkpStatement => Self::ZkpStatement,
+        }
+    }
+}
+
 impl From<engine_ports::SignParams> for SignParams {
     fn from(p: engine_ports::SignParams) -> Self {
         Self {
             flow_id: p.flow_id,
+            purpose: p.purpose.into(),
             to_sign: p.to_sign,
             key_id: p.key_id,
             algorithm: p.algorithm,

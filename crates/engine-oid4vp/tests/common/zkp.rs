@@ -111,6 +111,7 @@ pub struct Run {
     pub log: Arc<Log>,
     pub http: Arc<Http>,
     pub legacy: Arc<Legacy>,
+    pub host: Arc<WalletHost>,
 }
 
 impl Run {
@@ -187,8 +188,9 @@ pub async fn run_request(log: Arc<Log>, host: WalletHost, vector: &Vector, reque
         ],
     ));
     let legacy = Arc::new(Legacy::default());
+    let host = Arc::new(host);
     let ctx = context_at(
-        Arc::new(host),
+        Arc::clone(&host) as Arc<dyn engine_ports::Host>,
         Arc::clone(&http),
         Arc::new(Sink::default()),
         Arc::new(Permitting),
@@ -202,7 +204,12 @@ pub async fn run_request(log: Arc<Log>, host: WalletHost, vector: &Vector, reque
     .start_flow(&ctx, &start(json!(link(SAN))))
     .await
     .unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
-    Run { log, http, legacy }
+    Run {
+        log,
+        http,
+        legacy,
+        host,
+    }
 }
 
 /// The session the Verifier rebuilds from its own request (OpenID4VP 1.0, B.2.6.1).

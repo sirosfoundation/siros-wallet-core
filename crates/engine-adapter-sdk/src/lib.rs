@@ -195,12 +195,52 @@ impl From<engine_ports::HttpResponse> for HttpResponse {
     }
 }
 
-/// The sign request. Mirrors `engine_ports::SignParams`.
+/// What a sign ask's `to_sign` is. Mirrors `engine_ports::SignPurpose`, which gives each
+/// variant's byte structure and its source.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignPurpose {
+    /// The OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1): a JWS Signing Input whose `typ`
+    /// is `openid4vci-proof+jwt`, under the key the credential binds to.
+    KeyProof,
+    /// The RFC 7523 client assertion: a JWS Signing Input whose `typ` is `JWT`, under the
+    /// wallet's client key.
+    ClientAssertion,
+    /// The RFC 9449 DPoP proof: a JWS Signing Input whose `typ` is `dpop+jwt`.
+    DpopProof,
+    /// The SD-JWT Key Binding JWT (RFC 9901 §4.3): a JWS Signing Input whose `typ` is `kb+jwt`,
+    /// under the credential's `cnf.jwk`.
+    SdJwtKeyBinding,
+    /// The mdoc device signature (ISO/IEC 18013-5 §9.1.3.6): the COSE `Sig_structure` over
+    /// DeviceAuthenticationBytes, under the mdoc's `deviceKey`.
+    MdocDeviceAuthentication,
+    /// The `zkp_req` statement (nym_auth rulebook, "Binding"): the `MdocDeviceAuthentication`
+    /// structure under ES256 with an empty `DeviceNameSpaces`, under the mdoc's `deviceKey`.
+    ZkpStatement,
+}
+
+impl From<SignPurpose> for engine_ports::SignPurpose {
+    fn from(p: SignPurpose) -> Self {
+        match p {
+            SignPurpose::KeyProof => Self::KeyProof,
+            SignPurpose::ClientAssertion => Self::ClientAssertion,
+            SignPurpose::DpopProof => Self::DpopProof,
+            SignPurpose::SdJwtKeyBinding => Self::SdJwtKeyBinding,
+            SignPurpose::MdocDeviceAuthentication => Self::MdocDeviceAuthentication,
+            SignPurpose::ZkpStatement => Self::ZkpStatement,
+        }
+    }
+}
+
+/// The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
+/// expects, and checks that `to_sign` has the purpose's structure. A host that ignores `purpose`
+/// signs as before.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SignParams {
     /// The flow the request belongs to.
     pub flow_id: String,
-    /// The to-be-signed input.
+    /// What `to_sign` is.
+    pub purpose: SignPurpose,
+    /// The bytes to sign, as `purpose` defines them.
     pub to_sign: Vec<u8>,
     /// The key the host signs with.
     pub key_id: Option<String>,
@@ -215,6 +255,7 @@ impl From<SignParams> for engine_ports::SignParams {
     fn from(p: SignParams) -> Self {
         Self {
             flow_id: p.flow_id,
+            purpose: p.purpose.into(),
             to_sign: p.to_sign,
             key_id: p.key_id,
             algorithm: p.algorithm,

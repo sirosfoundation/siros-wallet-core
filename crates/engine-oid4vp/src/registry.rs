@@ -3,6 +3,7 @@
 //! `owf_payment_initiation`; PaSO's for a wallet that gave its PaSO state; and the `zkp_req`
 //! format for a host that proves. A further mode or prefix registers here.
 
+use engine_ports::SignPurpose;
 use siros_direct_post::DirectPost;
 use siros_openid4vp::hash::Sha2;
 use siros_openid4vp::ids::{FormatId, InvalidId};
@@ -38,6 +39,43 @@ pub enum BuildError {
 /// [`BuildError`]: the plug-in's identifier.
 pub(crate) fn zkp_req() -> Result<FormatId<'static>, BuildError> {
     Ok(ZkpReq::new()?.id().into_owned())
+}
+
+/// What the signature of each format the core path registers is, by the format's identifier.
+/// Each format's presentation asks one signature, over the input its plug-in builds:
+/// - siros-sdjwt: the Key Binding JWT's signing input (RFC 9901 §4.3);
+/// - siros-mdoc: the `Sig_structure` of DeviceAuthenticationBytes (ISO/IEC 18013-5 §9.1.3.6);
+/// - siros-zkp-catalogues: the `zkp_req` statement (nym_auth rulebook, "Binding").
+pub(crate) struct SignPurposes([(FormatId<'static>, SignPurpose); 3]);
+
+impl SignPurposes {
+    /// The purposes of the SD-JWT VC, mdoc and `zkp_req` formats.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`]: a plug-in's identifier.
+    pub(crate) fn new() -> Result<Self, BuildError> {
+        Ok(Self([
+            (
+                siros_sdjwt::SdJwtVc::new()?.id().into_owned(),
+                SignPurpose::SdJwtKeyBinding,
+            ),
+            (
+                siros_mdoc::Mdoc::new()?.id().into_owned(),
+                SignPurpose::MdocDeviceAuthentication,
+            ),
+            (zkp_req()?, SignPurpose::ZkpStatement),
+        ]))
+    }
+
+    /// The purpose of the signature that the format `format` asks; `None` for a format that the
+    /// core path registers no signature of.
+    pub(crate) fn of(&self, format: &FormatId<'_>) -> Option<SignPurpose> {
+        self.0
+            .iter()
+            .find(|(registered, _)| registered == format)
+            .map(|(_, purpose)| *purpose)
+    }
 }
 
 /// The core path's registry:

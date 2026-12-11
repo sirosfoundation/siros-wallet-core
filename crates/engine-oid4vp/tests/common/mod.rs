@@ -187,6 +187,8 @@ pub struct WalletHost {
     pub forges: bool,
     /// The keystore's signer, when a test made the holder key: the signature of an input.
     pub signs: Option<Signer>,
+    /// The sign asks, in the order they arrived.
+    pub signed: Mutex<Vec<SignParams>>,
 }
 
 /// A keystore's signature of an input.
@@ -206,6 +208,7 @@ impl WalletHost {
             fails: None,
             forges: false,
             signs: None,
+            signed: Mutex::new(Vec::new()),
         }
     }
 
@@ -272,6 +275,10 @@ impl Host for WalletHost {
     /// A device key the host holds signs ES256, `r ‖ s` (RFC 7518 §3.4); every other key gives
     /// 64 bytes of 0x5a.
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        self.signed
+            .lock()
+            .expect("the sign asks")
+            .push(params.clone());
         let key_id = params.key_id.unwrap_or_default();
         self.log
             .push(format!("ask sign {key_id} {}", params.algorithm));

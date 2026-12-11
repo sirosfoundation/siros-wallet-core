@@ -503,6 +503,7 @@ pub async fn request_credential(
                 let sign_result = host
                     .request_sign(engine_ports::SignParams {
                         flow_id: flow_id.to_owned(),
+                        purpose: engine_ports::SignPurpose::KeyProof,
                         to_sign: proof_tbs.as_bytes().to_vec(),
                         // go-wallet-backend#558's twin: this proof is one
                         // configuration's credential.

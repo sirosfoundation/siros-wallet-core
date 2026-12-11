@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use engine_adapter_wasm::mini::MiniHost;
-use engine_ports::{Host, SignParams, VpParams, VpSelection};
+use engine_ports::{Host, SignParams, SignPurpose, VpParams, VpSelection};
 
 /// The P-256 ES256 verifier over a public JWK.
 fn es256_verifier(public: &jose_rs::jwk::Jwk) -> kryptering::SoftwareVerifier {
@@ -86,6 +86,7 @@ async fn the_client_key_signs_the_assertion_ask() {
     let sign = host
         .request_sign(SignParams {
             flow_id: "flow-1".to_owned(),
+            purpose: SignPurpose::ClientAssertion,
             to_sign: tbs.as_bytes().to_vec(),
             credential_configuration_id: None,
             key_id: Some("client-key-1".to_owned()),

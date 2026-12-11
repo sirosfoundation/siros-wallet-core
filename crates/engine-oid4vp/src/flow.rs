@@ -964,6 +964,7 @@ pub(crate) async fn run(
     };
     let proves = ctx.host().proves();
     let zkp_req = registry::zkp_req().map_err(flow_error)?;
+    let purposes = registry::SignPurposes::new().map_err(flow_error)?;
     let registry = registry::build(wallet.paso.is_some(), proves).map_err(flow_error)?;
     let host = EngineHost::of(&shared, now(ctx)?, None, EngineSecrets::default());
     let mut fetched: Vec<Exchange> = Vec::new();
@@ -1352,7 +1353,7 @@ pub(crate) async fn run(
             let format_asks: Vec<FormatAsk> = signing.format_asks().cloned().collect();
             let mut signatures = Vec::with_capacity(asks.len());
             for ask in asks {
-                let signed = sign(ctx, &ask).await;
+                let signed = sign(ctx, &ask, &purposes).await;
                 signatures.push((ask, Some(signed)));
             }
             let mut outputs = Vec::with_capacity(format_asks.len());
@@ -1492,12 +1493,24 @@ fn resource_request_of(url: &HttpsUrl) -> HttpRequest {
 
 /// The host's signature for an ask: the credential's key over the input, as JOSE writes it
 /// (RFC 7518 §3.4: R and S), verified under the ask's holder key; a decline is the End-User's
-/// cancellation.
-async fn sign(ctx: &FlowContext, ask: &SignAsk) -> Result<Signature, SignFailed> {
+/// cancellation. The ask names the input's purpose by the format that asks it, and a format
+/// whose signature `purposes` does not name is a fault.
+async fn sign(
+    ctx: &FlowContext,
+    ask: &SignAsk,
+    purposes: &registry::SignPurposes,
+) -> Result<Signature, SignFailed> {
+    let purpose = purposes.of(ask.format()).ok_or_else(|| {
+        SignFailed::Fault(fault(siros_openid4vp::detail!(
+            "the engine asks no signature of the format {format}",
+            format = ask.format().clone()
+        )))
+    })?;
     match ctx
         .host()
         .request_sign(SignParams {
             flow_id: ctx.flow_id.clone(),
+            purpose,
             to_sign: ask.input().to_vec(),
             credential_configuration_id: None,
             key_id: Some(ask.credential().to_string()),
