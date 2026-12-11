@@ -177,6 +177,73 @@ async fn the_pre_authorized_issuance_runs_in_the_browser() {
     );
 }
 
+/// Catches a page's `now` that dates the WMP sessions alone. The key proof's `iat` is the time of
+/// its issuance (OpenID4VCI 1.0 Appendix F.1), so the page's fixed `now` gives it.
+#[wasm_bindgen_test]
+async fn the_pages_clock_dates_the_key_proof() {
+    use base64::Engine;
+
+    let config = config();
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    js_sys::Reflect::set(
+        &host,
+        &JsValue::from_str("sign"),
+        &js_sys::Function::new_with_args(
+            "ask",
+            "globalThis.__clock_signed = ask.to_sign; \
+             return Promise.resolve({ signature: [1, 2, 3, 4] });",
+        ),
+    )
+    .expect("set the sign callback");
+    let engine = WasmEngine::new(config.into()).expect("the engine builds");
+    let session = call(
+        &engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        &engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-clock-1", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["UniversityDegree"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-clock-1"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+    .expect("the flow completes");
+
+    let signed = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__clock_signed"))
+        .expect("the sign ask's input");
+    let signed: Vec<u8> = serde_wasm_bindgen::from_value(signed).expect("bytes");
+    let signed = String::from_utf8(signed).expect("a JWS Signing Input");
+    let payload = signed.split('.').nth(1).expect("the payload segment");
+    let claims: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("base64url"),
+    )
+    .expect("JSON claims");
+    assert_eq!(claims["iat"], 1_700_000_000, "{claims}");
+}
+
 #[wasm_bindgen_test]
 async fn a_flow_without_the_capability_refuses_with_the_wmp_error() {
     let engine = engine();

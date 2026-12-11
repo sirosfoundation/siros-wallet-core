@@ -43,7 +43,7 @@ pub use ports::decode_b64url;
 use wasm_bindgen::prelude::*;
 
 use dispatch::Dispatcher;
-use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
+use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry, PageNow};
 
 /// The TypeScript declarations of the config, its callbacks' asks and answers, and
 /// `registerCredential`'s credential, in engine-ports' serde shapes. tests/typings.rs checks
@@ -106,9 +106,10 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   page here alone.
 /// - `wording` (optional, with the mini host): `{locales, sources}`, the wording of the
 ///   presentation core's screens. The mini host gives its wallet to the core path only with it.
-/// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. Each request reads the
-///   clock first. A call that throws or answers no finite number fails the request with
-///   `-32603`.
+/// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. Each request reads it
+///   once, at its start. The WMP sessions and the flows read that time. A call that throws or
+///   answers no finite number fails the request with `-32603`. Without `now`, each request reads
+///   `Date.now` for the sessions, and the flows read `Date.now` themselves.
 /// - `policy` (optional): the deployment policies, each a setting of the Go engine
 ///   ([`policy`]). An absent member keeps its default; an unknown member or value fails the
 ///   construction.
@@ -203,7 +204,30 @@ impl WasmEngine {
             None => JsKeyValue::memory(),
         };
 
-        let now = optional(&config, "now")?;
+        // Each request reads the page's clock at its start, and a failed read answers -32603. With
+        // the page's `now`, the flows read the request's time too.
+        let (page_clock, clock): (dispatch::PageClock, std::sync::Arc<dyn engine_ports::Clock>) =
+            match optional(&config, "now")? {
+                Some(now) => {
+                    let page_clock = dispatch::PageClock::new(move || {
+                        let value = now
+                            .call0(&JsValue::NULL)
+                            .map_err(|err| format!("the page's now() threw: {err:?}"))?;
+                        value.as_f64().and_then(unix_seconds).ok_or_else(|| {
+                            format!("the page's now() answers no unix second: {value:?}")
+                        })
+                    });
+                    let flows = std::sync::Arc::new(PageNow::new(page_clock.clone()));
+                    (page_clock, flows)
+                }
+                None => (
+                    dispatch::PageClock::new(|| {
+                        unix_seconds(js_sys::Date::now() / 1000.0)
+                            .ok_or_else(|| "Date.now() answers no unix second".to_owned())
+                    }),
+                    std::sync::Arc::new(JsClock),
+                ),
+            };
 
         let policy = member(&config, "policy")?;
         let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
@@ -218,7 +242,7 @@ impl WasmEngine {
 
         let ports = std::sync::Arc::new(engine_core::Ports {
             http: std::sync::Arc::new(JsFetchHttp::new(fetch)),
-            clock: std::sync::Arc::new(JsClock),
+            clock,
             rng: std::sync::Arc::new(JsRng),
             host,
             pdp: std::sync::Arc::new(JsPdp::new(
@@ -238,24 +262,6 @@ impl WasmEngine {
             ),
         });
 
-        // The dispatcher reads the clock at the start of each request, and a failed read answers
-        // -32603.
-        let clock: dispatch::PageClock = match now {
-            Some(now) => std::sync::Arc::new(move || {
-                let value = now
-                    .call0(&JsValue::NULL)
-                    .map_err(|err| format!("the page's now() threw: {err:?}"))?;
-                value
-                    .as_f64()
-                    .and_then(unix_seconds)
-                    .ok_or_else(|| format!("the page's now() answers no unix second: {value:?}"))
-            }),
-            None => std::sync::Arc::new(|| {
-                unix_seconds(js_sys::Date::now() / 1000.0)
-                    .ok_or_else(|| "Date.now() answers no unix second".to_owned())
-            }),
-        };
-
         let entropy: wmp_core::sessionservice::EntropyFn =
             std::sync::Arc::new(|bytes: &mut [u8]| js_rng_fill(bytes));
 
@@ -269,7 +275,7 @@ impl WasmEngine {
             std::sync::Arc::new(OutgoingTransport::new(sink))
                 as std::sync::Arc<dyn wmp_core::transport::Transport>
         });
-        let dispatcher = Dispatcher::new(ports, clock, entropy, outgoing)
+        let dispatcher = Dispatcher::new(ports, page_clock, entropy, outgoing)
             .map_err(|err| JsValue::from_str(&err))?;
 
         Ok(WasmEngine {

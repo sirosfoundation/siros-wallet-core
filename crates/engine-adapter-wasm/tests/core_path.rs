@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use engine_adapter_wasm::dispatch::Dispatcher;
+use engine_adapter_wasm::dispatch::{Dispatcher, PageClock};
 use engine_conformance::world::{FixedClock, MemoryKv, NoTelemetry, ScriptedPdp, SeededRng};
 use engine_ports::{
     Act, ActParams, ActResult, AuthenticationFactor, AuthenticationParams, AuthenticationResult,
@@ -198,7 +198,7 @@ async fn a_core_path_presentation_without_notifications_completes() {
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
         }),
-        Arc::new(|| Ok(NOW)),
+        PageClock::new(|| Ok(NOW)),
         Arc::new(|bytes: &mut [u8]| {
             bytes.fill(7);
             true

@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
-use engine_adapter_wasm::dispatch::Dispatcher;
+use engine_adapter_wasm::dispatch::{Dispatcher, PageClock};
 use engine_conformance::world::{
     FixedClock, MemoryKv, NoTelemetry, ScriptedHost, ScriptedHttp, ScriptedPdp, SeededRng, World,
 };
@@ -44,7 +44,7 @@ fn dispatcher_at(script: serde_json::Value, now: Arc<AtomicI64>) -> Dispatcher {
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
         }),
-        Arc::new(move || Ok(now.load(Ordering::SeqCst))),
+        PageClock::new(move || Ok(now.load(Ordering::SeqCst))),
         Arc::new(|bytes: &mut [u8]| {
             for (i, b) in bytes.iter_mut().enumerate() {
                 *b = i as u8;

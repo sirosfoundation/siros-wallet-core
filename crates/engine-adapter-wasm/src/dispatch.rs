@@ -25,8 +25,38 @@ use engine_core::runtime::FlowRuntime;
 /// authenticated principal to own a session; the browser wallet is it.
 const PRINCIPAL: &str = "wasm-wallet";
 
-/// The page's clock: unix seconds, or why the read failed.
-pub type PageClock = Arc<dyn Fn() -> Result<i64, String> + Send + Sync>;
+/// The page's clock. Each request reads it once, at its start, and that read is the request's
+/// time. The session service, the peer and a session record's time to live read that time. When
+/// the page gives `now`, the engine's flows read it too ([`crate::ports::PageNow`]).
+#[derive(Clone)]
+pub struct PageClock {
+    /// The page's read: unix seconds, or why the read failed.
+    read: Arc<dyn Fn() -> Result<i64, String> + Send + Sync>,
+    /// The latest request's read.
+    now: Arc<AtomicI64>,
+}
+
+impl PageClock {
+    /// The clock over the page's `read`: unix seconds, or why the read failed.
+    pub fn new(read: impl Fn() -> Result<i64, String> + Send + Sync + 'static) -> Self {
+        Self {
+            read: Arc::new(read),
+            now: Arc::new(AtomicI64::new(0)),
+        }
+    }
+
+    /// The time the latest request read.
+    pub fn now(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    /// Reads the page's clock for a request. [`PageClock::now`] then answers the read.
+    fn read(&self) -> Result<i64, String> {
+        let now = (self.read)()?;
+        self.now.store(now, Ordering::SeqCst);
+        Ok(now)
+    }
+}
 
 /// The engine behind the JS surface: the session service, the runtime
 /// with both flow families registered, the session store they share, and
@@ -39,9 +69,6 @@ pub struct Dispatcher {
     kv: Arc<dyn engine_ports::KeyValue>,
     /// The page's clock, read once at the start of each request.
     page_clock: PageClock,
-    /// The request's read of the page's clock: what the session service, the peer's gate and a
-    /// session record's time to live read.
-    now: Arc<AtomicI64>,
 }
 
 /// The `kv` key of the record of session `id`.
@@ -72,10 +99,9 @@ impl Dispatcher {
         outgoing: Option<std::sync::Arc<dyn wmp_core::transport::Transport>>,
     ) -> Result<Self, String> {
         let store: Arc<dyn SessionStore> = Arc::new(wmp_core::session::MemorySessionStore::new());
-        let now = Arc::new(AtomicI64::new(0));
         let clock: wmp_core::sessionservice::Clock = {
-            let now = Arc::clone(&now);
-            Arc::new(move || now.load(Ordering::SeqCst))
+            let page_clock = page_clock.clone();
+            Arc::new(move || page_clock.now())
         };
 
         let service = SessionService::new(SessionServiceConfig {
@@ -130,7 +156,6 @@ impl Dispatcher {
             store,
             kv,
             page_clock,
-            now,
         })
     }
 
@@ -144,13 +169,12 @@ impl Dispatcher {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, DispatchError> {
-        let now = (self.page_clock)().map_err(|reason| {
+        self.page_clock.read().map_err(|reason| {
             HandlerError::Rpc(RpcError::new(
                 wmp_core::error::ERR_INTERNAL_ERROR,
                 Some(serde_json::json!({ "reason": reason })),
             ))
         })?;
-        self.now.store(now, Ordering::SeqCst);
         // A resume after a page reload names a session the memory store lost: its record comes
         // back from the page's kv before anything reads the store.
         let resume = match method {
@@ -262,7 +286,7 @@ impl Dispatcher {
         let Some(session) = self.store.get(id).map_err(|_| internal())? else {
             return stored(self.kv.delete(&key).await);
         };
-        let now = self.now.load(Ordering::SeqCst);
+        let now = self.page_clock.now();
         let ttl_secs = match session.expires_at {
             None => None,
             Some(expires) => match u64::try_from(expires.saturating_sub(now)) {
@@ -333,7 +357,7 @@ impl Dispatcher {
             return Ok(());
         };
         let code = match &ctx.session {
-            Some(session) if session.is_expired(self.now.load(Ordering::SeqCst)) => {
+            Some(session) if session.is_expired(self.page_clock.now()) => {
                 wmp_core::error::ERR_SESSION_EXPIRED
             }
             None if !params.wmp.session_id.is_empty() => wmp_core::error::ERR_SESSION_NOT_FOUND,

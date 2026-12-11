@@ -14,6 +14,8 @@
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::dispatch::PageClock;
+
 use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
     DpopProofResult, EvaluationRequest, EvaluationResponse, Host, HostError, HttpClient, HttpError,
@@ -715,6 +717,31 @@ impl engine_ports::Clock for JsClock {
         };
         let promise = js_sys::Promise::new(&mut resolve_later);
         let _ = await_js(spawn_js(wasm_bindgen_futures::JsFuture::from(promise))).await;
+    }
+}
+
+/// The engine's clock when the page gives `now`: the time the latest request read from it
+/// ([`PageClock::now`]). The flows then read the page's clock, as the WMP sessions do. A sleep runs
+/// on the JS event loop, as [`JsClock`]'s does.
+pub struct PageNow {
+    clock: PageClock,
+}
+
+impl PageNow {
+    /// The engine's clock over the page's.
+    pub fn new(clock: PageClock) -> Self {
+        Self { clock }
+    }
+}
+
+#[async_trait::async_trait]
+impl engine_ports::Clock for PageNow {
+    fn now_unix(&self) -> i64 {
+        self.clock.now()
+    }
+
+    async fn sleep(&self, duration_ms: u64) {
+        engine_ports::Clock::sleep(&JsClock, duration_ms).await;
     }
 }
 
