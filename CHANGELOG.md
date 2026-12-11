@@ -135,6 +135,21 @@ These points wait for Leif Johansson, and this release changes no code for them:
   (`wmp-core/src/peer.rs:1605-1613`; `main`'s `:1594`). The review's scenario: "the first read
   fails transiently; `session_close` removes the session; the second read answers `Ok(None)`;
   flows are forgotten and no close hook runs".
+- The closed-set refusal's shape. The 17 `flow-select-credentials-refused-*` vectors end the
+  parent flow with `wmp.flow.error` `-32602` and report `access_denied`. `main` answers the
+  action `-32602` with `data.reason`, and the flow keeps running
+  (`engine-adapter-server/src/handler.rs:1029`, `:1319`).
+- The `query_id` membership check, which the vectors give the orchestrator. `main` checks the
+  form and the repetition alone (`engine-adapter-server/src/handler.rs:1362-1369`). On the server,
+  the OpenID4VP family answers every action `-32601` (`engine-oid4vp-legacy/src/lib.rs:898`).
+- #362's anchors, `jti` cache, chain bound and principal gate take no configuration. `EngineServer`
+  builds `DpopVerifier::new()` (`engine-adapter-server/src/lib.rs:297`, `:400`). Only tests call
+  `PrincipalGate::admit` (`wmp-core/src/principal_gate.rs:73`).
+- #362 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s 28e688b9 reverted
+  the same rewrite, which a local suite run had made.
+- engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
+  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
+  `engine-adapter-sdk/src/engine.rs:429`).
 
 ### Security
 
