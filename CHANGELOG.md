@@ -92,7 +92,7 @@ agreement:
   client's to persist".
 - Should a failed write of a session's record to the page's `kv` roll back the session method's
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
-  (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:275`).
+  (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:276`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
   start of each request (`engine-adapter-wasm/src/lib.rs:212`; `dispatch.rs:172`). With the
   page's `now`, the flows read that time too, for the whole request (`ports.rs`, `PageNow`).
@@ -172,7 +172,7 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   (`required-features`). It names that feature's stores, so a plain
   `cargo check --workspace --all-targets` failed.
 - engine-adapter-wasm's dispatcher applies the session half of the peer's flow-start gate
-  (core §10.3, #48; `engine-adapter-wasm/src/dispatch.rs`, `admit_start`):
+  (core §10.3, #48; `engine-core/src/runtime.rs`, `FlowRuntime::admit_start`):
   - a start on an expired session answers `-31001`;
   - a start that names a missing session answers `-31000`.
 
@@ -292,7 +292,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - #362's 5517f659 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s earlier
   28e688b9 had reverted another rewrite of the file, which a local suite run had made.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
-  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:231`;
+  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:232`;
   `engine-adapter-sdk/src/engine.rs:429`).
 - `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
   list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
@@ -303,9 +303,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
-  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:339`).
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:372`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
-  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:394`).
+  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:355`).
 
 ### Security
 

@@ -327,11 +327,44 @@ impl FlowRuntime {
         Ok(())
     }
 
-    /// The capability a start of `flow_type` needs (core §6.5 item 2, §10.3): empty when its
-    /// family needs none. `None` when no family registers the type.
-    pub fn required_capability(&self, flow_type: &str) -> Option<String> {
-        self.lookup(flow_type)
-            .map(|handler| handler.required_capability(flow_type))
+    /// The session half of the peer's flow-start gate (wmp-core's `Peer::dispatch_flow_start`;
+    /// core §10.3, #48), for an adapter that hands each start to [`FlowRuntime::start_flow`]
+    /// itself. A start of a type whose family needs a capability:
+    /// - on a session expired at `now` answers `-31001`;
+    /// - that names a session the store lacks answers `-31000`.
+    ///
+    /// [`FlowRuntime::start_flow`] then applies the capability half. It answers `-31005` for a
+    /// type no family registers, for a start that names no session, and for a session without
+    /// the capability.
+    ///
+    /// # Errors
+    ///
+    /// `-31001` or `-31000`, each with the start's `session_id` and the `capability` in `data`.
+    pub fn admit_start(
+        &self,
+        ctx: &RequestContext,
+        params: &FlowStartParams,
+        now: i64,
+    ) -> Result<(), HandlerError> {
+        let Some(need) = self
+            .lookup(&params.flow_type)
+            .map(|handler| handler.required_capability(&params.flow_type))
+            .filter(|need| !need.is_empty())
+        else {
+            return Ok(());
+        };
+        let code = match &ctx.session {
+            Some(session) if session.is_expired(now) => wmp_core::error::ERR_SESSION_EXPIRED,
+            None if !params.wmp.session_id.is_empty() => wmp_core::error::ERR_SESSION_NOT_FOUND,
+            _ => return Ok(()),
+        };
+        Err(HandlerError::Rpc(RpcError::new(
+            code,
+            Some(serde_json::json!({
+                "session_id": params.wmp.session_id,
+                "capability": need,
+            })),
+        )))
     }
 
     /// Handles a `wmp.flow.start`: finds the family, checks the capability
