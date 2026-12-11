@@ -834,7 +834,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   expression `key(table, text)`. `time_zone` reads MF2's `timeZone` values
   `input`, `UTC` and `±hh:mm`. `Schemas::rules` loads a caller's `let` lines,
   a line naming a field the schema reads replacing it in one block, after
-  which the schema's lets and checks apply again, and `Rules::checked` its
+  which the schema's lets and checks apply again, and `RuleSet::checked` its
   `check` lines; a check that fails is `Refused`, with the given fields it
   reads through the rules. `Rules::constant` refuses a check that reads no
   given field and refuses every value.
@@ -1606,7 +1606,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `MatchError`, `PickError`, `NoTransactions`, `now`, and the re-exports of `main`'s presentation
   types. A host matches on the core path through the engine.
 - `siros-trust`'s `QueryAuthorities`, `Admission`, `Issuer`, `Ground`, `Refusal`,
-  `FactRefusal`, `Authority`, `AkiError`, `AuthorityError`, `EntryError::Id` and
+  `FactRefusal`, `Authority`, `AkiError`, `AuthorityError` and
   the generic parameter of `Unadmitted`: the core's `Facts::admits` and `Query`
   replace them.
 - `siros-codec`, `siros-dcql` and `siros-oid4vp`: `siros-openid4vp` reads

@@ -8393,9 +8393,9 @@ taking the `&Query`, and `point.as_bytes()` over `P256Point` in `attestation.rs`
 siros-zkp-req keeps what the core's API changes force on the existing crate: its `Prover` module,
 `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`, and the core's
 `cbor`. siros-zkp-catalogues keeps its forced edges: the core's `cbor`, `dc-api` and `uri`; a
-public `Handover` it builds itself; `jwk_thumbprint`, which is siros-mdoc's
-`Thumbprint::of_text` for every key type RFC 7638, RFC 8037 or RFC 9964 names; and `verifier_id::prefix`'s own
-`split_once(':')`, which no API of the core forces onto `ClientId::prefixed`.
+public `Handover` it builds itself; and `jwk_thumbprint`, which is siros-mdoc's
+`Thumbprint::of_text` for every key type RFC 7638, RFC 8037 or RFC 9964 names. Its Client
+Identifier Prefix reads through the core's `ClientId::prefixed`.
 
 **M8** (`Request::client_id`) stays this plan's: it reads the envelope's `client_id`, a
 `ClientId` within RFC 6749 Appendix A.1's `*VSCHAR` (U3): a signed request's, by URI or over the
