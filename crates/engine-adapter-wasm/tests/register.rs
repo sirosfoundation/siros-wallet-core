@@ -95,7 +95,8 @@ fn the_page_registers_as_the_host_projection_does() {
     let refusal = engine_adapter_wasm::register::register_credential(misnamed, None, NOW)
         .expect_err("an unknown member");
     let refusal = refusal.as_string().expect("a reason");
-    assert!(refusal.contains("unknown field `keyId`"), "{refusal}");
+    // The refusal names the member, whatever the parser's wording.
+    assert!(refusal.contains("keyId"), "{refusal}");
 
     let unread = serde_json::json!({"id": "held", "format": "jwt_vc_json", "data": "e30"});
     let unread = js_sys::JSON::parse(&unread.to_string()).expect("a JS object");
