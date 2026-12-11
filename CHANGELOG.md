@@ -1302,7 +1302,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   encrypt-to-offer reply read the plaintext (OpenID4VCI 1.0 §8.2). engine-vectors D6 gives each
   vector that offers a response key such an issuer. Its two vectors of an issuer without a request
   key pin the §8.2 rule: a required response key refuses the request, and an optional one stays
-  out of the plain request. CI runs engine-vectors at afcdc80d.
+  out of the plain request. An `http_out` step's `json_absent` lists JSON Pointers (RFC 6901)
+  that must resolve to nothing in the request body; the optional-key vector names
+  `/credential_response_encryption`. CI runs engine-vectors at a3fff413.
 - engine-oid4vp keeps each answer to the core with the ask it answers, and finds it by the ask:
   the trust decisions, phase 2's fetches, and each round's signatures and format outputs. It
   matched them by position. A round that answered and left a listed ask unasked ends the flow.
