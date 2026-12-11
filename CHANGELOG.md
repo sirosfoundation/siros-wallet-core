@@ -143,14 +143,17 @@ agreement:
 - May the `-31006` data carry a `code` member? A refused Credential Request puts `PSC_CONFLICT` or
   `AUXILIARY_DATA_CONFLICT` there (`engine-core/src/oid4vci/mod.rs:1850`).
 - Should the flow runtime answer `-32603` when its `kv` store fails
-  (`engine-core/src/runtime.rs:315`)? Should the session service's `Clock` stay infallible, as on
+  (`engine-core/src/runtime.rs:323`)? Should the session service's `Clock` stay infallible, as on
   `main` (`wmp-core/src/sessionservice.rs:712`)? The SDK's clock then reads 0 before the epoch
   (`engine-adapter-sdk/src/ports.rs:596`).
 - May a flow move to another session of the same owner that presents its `state`? The engine
   moves a waiting authorization-code flow on its authorization answer
   (`engine-core/src/runtime.rs`, `claim_authorization`). On engine-adapter-server, `main`'s
   `FlowSessions` keeps the flow's first session for its asks
-  (`engine-adapter-server/src/host_bridge.rs:96`).
+  (`engine-adapter-server/src/host_bridge.rs:96`). The moved flow's id becomes used in the
+  answering session (wmp-core §6.2; `Peer::reserve_flow_move`). A later start there with that id
+  answers `flow_id_in_use`. An answer moves no flow into a session that already used its id, live
+  or ended. That answer gets the unknown-`state` answer.
 
 #### Changes kept on top of `main`'s WMP code
 
@@ -199,8 +202,19 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   ids. On `main`, the dispatcher and the headless start hand the start to the runtime directly
   (`main`'s `engine-adapter-wasm/src/dispatch.rs:148-155`, `engine-adapter-headless/src/api.rs:397`).
   There, a second start with a live flow's `flow_id` replaces the flow's runtime entry, its KV
-  registry record and its authorization-code stash. A poisoned registry lock now answers a start
-  `-32603`. `main` answered it `-31006` `flow_id_in_use` (`main`'s `wmp-core/src/registry.rs:275`).
+  registry record and its authorization-code stash.
+- wmp-core's flow registry raises its poisoned lock as `-32603` on each flow-start reservation
+  (`wmp-core/src/registry.rs`, `Registry::write_lock`). A start's reservation, its end and a
+  move's reservation each answer `-32603` then. `main` answered such a start `-31006`
+  `flow_id_in_use` (`main`'s `wmp-core/src/registry.rs:275`). `main`'s end of a reservation
+  skipped the poisoned lock (`main`'s `registry.rs:428`, `:450`).
+- The flow runtime refuses a start that would replace a live flow (wmp-core §6.2;
+  `engine-core/src/runtime.rs`, `FlowRuntime::start_flow`). A live flow is in the runtime's memory,
+  or in its KV registry under a registered family. The refusal is `-31006` with
+  `{"reason": "flow_id_in_use", "retryable": false}`, and the runtime writes nothing. The check
+  covers a flow from before a page reload, which the new peer's registry does not know. The
+  peer's registry stays the one rule for ended flows. On `main`, a start after a reload with a
+  waiting flow's `flow_id` replaces the flow's registry record and its stash.
 - A flow id is scoped to its session (wmp-core §6.2; 6a3a153e). The engine runtime keys its
   flows, its KV registry, the authorization-code stash and the notification contexts by the
   session and the flow id. An action from another session answers `-31006` with the reason
@@ -213,6 +227,10 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   - An answer from a session of another owner gets the answer of an unknown `state`.
   - The move carries the flow's registry record and its stash. The old session then holds no
     flow, and the `state` moves nothing again.
+  - The move reserves the flow's id in the answering session first (`Peer::reserve_flow_move`).
+    The answering session then holds the id for good. A session that already used the id, live
+    or ended, gets the answer of an unknown `state`. A move that leaves the flow in place returns
+    the id.
   - The mini-wallet page returns from the authorization redirect in a new session. Its answer
     completes the flow there. The wasm, SDK and headless engines give every session one owner.
 
@@ -317,7 +335,7 @@ Each one waits for Leif Johansson:
 
 These points wait for Leif Johansson, and this release changes no code for them:
 - V14: a store read that fails in `wmp.session.close` runs no close hook and reports nothing
-  (`wmp-core/src/peer.rs:1667-1675`; `main`'s `:1594`). The review's scenario: "the first read
+  (`wmp-core/src/peer.rs:1678-1686`; `main`'s `:1594`). The review's scenario: "the first read
   fails transiently; `session_close` removes the session; the second read answers `Ok(None)`;
   flows are forgotten and no close hook runs".
 - The closed-set refusal's shape. The 17 `flow-select-credentials-refused-*` vectors end the
@@ -344,12 +362,17 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
-  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:479`).
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:494`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
   without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:354`).
 - `SessionService::new` reports a missing entropy source as `ConfigError::MissingStore`
   (`wmp-core/src/sessionservice.rs:207`; `main`'s `:207`). `ConfigError` is not
   `#[non_exhaustive]`, so a `MissingEntropy` variant breaks each exhaustive match outside wmp-core.
+- The peer's flow registry keeps the used `flow_id`s in memory (`wmp-core/src/registry.rs`,
+  `used_flows`, as on `main`). A session can outlive its peer. A page reload resumes the session
+  from the page's `kv`, and Valkey sessions outlive a server restart. The new peer starts without
+  the ids of the session's ended flows. A start may then reuse an ended flow's `flow_id`, which
+  wmp-core §6.2 refuses.
 
 ### Security
 

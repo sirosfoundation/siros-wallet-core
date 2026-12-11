@@ -287,6 +287,14 @@ struct WaitingFlow {
     stash: Vec<u8>,
 }
 
+/// A move that failed, with where it left the flow.
+enum MoveFailure {
+    /// The flow stays under its source alone.
+    Stayed(HandlerError),
+    /// The flow lives under its target alone.
+    Moved(HandlerError),
+}
+
 /// A flow that one request moves to another session. Each other request
 /// leaves it alone until the guard drops.
 struct MoveGuard<'r> {
@@ -476,6 +484,13 @@ impl FlowRuntime {
 
     /// Handles a `wmp.flow.start`: finds the family, checks the capability
     /// gate, and runs the start.
+    ///
+    /// A start never replaces a live flow. A live flow is one in the runtime's memory, or one
+    /// whose KV registry record names a registered family. The runtime refuses a start whose
+    /// session and `flow_id` name a live flow, before it writes anything. The refusal is
+    /// `-31006` with `data` `{"reason": "flow_id_in_use", "retryable": false}`. It covers a flow
+    /// from before a page reload or a restart, which the peer's registry no longer knows. The
+    /// peer's registry (`Peer::reserve_flow_start`) stays the one rule for ended flows.
     pub async fn start_flow(
         &self,
         ctx: &RequestContext,
@@ -512,6 +527,9 @@ impl FlowRuntime {
         }
 
         let key = FlowKey::of(ctx, &params.flow_id);
+        if self.in_flight(&key).await?.is_some() {
+            return Err(RpcError::flow_id_in_use().into());
+        }
         let flow_ctx = self.context(ctx, &key, params.flow_type.clone());
 
         // The KV registry records the flow before it runs, so a later action on a fresh runtime
@@ -807,11 +825,16 @@ impl FlowRuntime {
     /// these:
     /// - another request moves a flow from or to either key;
     /// - `from` waits for another answer, or for none;
-    /// - a flow is in flight under `to`.
+    /// - a flow is in flight under `to`;
+    /// - the session of `to` already used the flow's id, live or ended (wmp-core §6.2).
+    ///
+    /// The moved flow holds its id in the session of `to`. The peer's registry reserves the id
+    /// there before the move writes anything (`Peer::reserve_flow_move`). A move that leaves the
+    /// flow under `from` returns the id.
     ///
     /// # Errors
     ///
-    /// `-32603` when the store fails, or when the move fails.
+    /// `-32603` when the store fails, when the move fails, or when the peer's registry fails.
     async fn move_waiting_flow(
         &self,
         from: &FlowKey,
@@ -830,8 +853,24 @@ impl FlowRuntime {
         if self.in_flight(to).await?.is_some() {
             return Ok(false);
         }
-        self.move_flow(waiting, to).await?;
-        Ok(true)
+        let peer = self.peer();
+        if !peer.reserve_flow_move(&to.session, &to.flow)? {
+            return Ok(false);
+        }
+        match self.move_flow(waiting, to).await {
+            Ok(()) => {
+                peer.finish_flow_start(&to.flow, true)?;
+                Ok(true)
+            }
+            Err(MoveFailure::Moved(err)) => {
+                peer.finish_flow_start(&to.flow, true)?;
+                Err(err)
+            }
+            Err(MoveFailure::Stayed(err)) => {
+                peer.finish_flow_start(&to.flow, false)?;
+                Err(err)
+            }
+        }
     }
 
     /// Moves the waiting flow to the key `to`. The move covers each record that the flow's
@@ -843,18 +882,19 @@ impl FlowRuntime {
     /// 3. It deletes the source's stash. The source then waits for no answer.
     /// 4. It removes the source's memory entry and deletes its registry record.
     ///
-    /// A failure at step 2 or 3 undoes the steps before it, so the flow stays under the source
-    /// alone. A failure at step 4 leaves the flow under `to` alone. The source's registry record
-    /// then names a flow without a stash until its TTL ends.
+    /// A failure at step 1 writes nothing. A failure at step 2 or 3 undoes the steps before it.
+    /// The flow then stays under the source alone. A failure at step 4 leaves the flow under `to`
+    /// alone. The source's registry record then names a flow without a stash until its TTL ends.
     ///
     /// # Errors
     ///
-    /// `-32603` that names the failed step. A failed undo also names each copy it left.
-    async fn move_flow(&self, waiting: WaitingFlow, to: &FlowKey) -> Result<(), HandlerError> {
+    /// [`MoveFailure`] says where the failure left the flow. Its `-32603` names the failed step.
+    /// A failed undo also names each copy it left.
+    async fn move_flow(&self, waiting: WaitingFlow, to: &FlowKey) -> Result<(), MoveFailure> {
         let kv = &self.ports.kv;
         let from = &waiting.key;
         let (handler, flow_type) = waiting.in_flight;
-        let registry = registry_record(&flow_type)?;
+        let registry = registry_record(&flow_type).map_err(MoveFailure::Stayed)?;
         let stash_copy = crate::oid4vci::authorization_stash_key(to);
         let registry_copy = flow_registry_key(to);
 
@@ -866,11 +906,15 @@ impl FlowRuntime {
             },
         )
         .await
-        .map_err(|err| store_failed(format!("the move's copy of the stash: {err}")))?;
+        .map_err(|err| {
+            MoveFailure::Stayed(store_failed(format!("the move's copy of the stash: {err}")))
+        })?;
 
         if let Err(err) = kv.put(&registry_copy, registry).await {
             let failure = format!("the move's copy of the registry record: {err}");
-            return Err(self.undo_copies(&[stash_copy], failure).await);
+            return Err(MoveFailure::Stayed(
+                self.undo_copies(&[stash_copy], failure).await,
+            ));
         }
         self.flows.write().insert(to.clone(), (handler, flow_type));
 
@@ -880,16 +924,17 @@ impl FlowRuntime {
         {
             self.flows.write().remove(to);
             let failure = format!("the move's removal of the source's stash: {err}");
-            return Err(self
-                .undo_copies(&[registry_copy, stash_copy], failure)
-                .await);
+            return Err(MoveFailure::Stayed(
+                self.undo_copies(&[registry_copy, stash_copy], failure)
+                    .await,
+            ));
         }
 
         self.flows.write().remove(from);
         kv.delete(&flow_registry_key(from)).await.map_err(|err| {
-            store_failed(format!(
+            MoveFailure::Moved(store_failed(format!(
                 "the move's removal of the source's registry record: {err}; the flow moved"
-            ))
+            )))
         })
     }
 

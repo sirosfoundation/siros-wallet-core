@@ -8,7 +8,7 @@
 //!
 //! A start's `flow_id` is its session's for good (wmp-core §6.2). The dispatcher refuses a start
 //! with a `flow_id` already used in the session, live or ended. The flow that holds the id stays
-//! untouched.
+//! untouched. A moved flow holds its `flow_id` in the session it moved into.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -343,6 +343,22 @@ fn flow_id_in_use() -> (i32, Option<String>) {
         wmp_core::error::ERR_FLOW_ERROR,
         Some(r#"{"reason":"flow_id_in_use","retryable":false}"#.to_owned()),
     )
+}
+
+/// Ends the flow `flow` on `session` as the page does. The page's `wmp.flow.complete` removes the
+/// flow from the runtime's memory and from the kv's flow registry.
+async fn end_flow(page: &Dispatcher, kv: &PageKv, session: &str, flow: &str) {
+    page.request(
+        "wmp.flow.complete",
+        &json!({"wmp": {"session_id": session, "version": "0.1"}, "flow_id": flow}),
+    )
+    .await
+    .expect("the page's completion lands");
+    let record = format!("runtime:flow:{}:{session}:{flow}", session.len());
+    assert!(
+        !kv.0.lock().expect("the kv").contains_key(&record),
+        "the runtime forgets the ended flow"
+    );
 }
 
 /// The `state` in the authorization-code stash of the flow `flow` on `session`.
@@ -681,7 +697,8 @@ async fn a_start_with_a_live_flows_id_is_refused() {
     assert_eq!(answer["status"], json!("completed"));
 }
 
-/// flow_id row 2: a start with the `flow_id` of an ended flow of the same session is refused.
+/// flow_id row 2: a start with the `flow_id` of an ended flow of the same session is refused. The
+/// runtime no longer holds the flow, so the peer's registry alone refuses the start.
 #[tokio::test]
 async fn a_start_with_an_ended_flows_id_is_refused() {
     let kv = Arc::new(PageKv::default());
@@ -697,6 +714,7 @@ async fn a_start_with_an_ended_flows_id_is_refused() {
         .await
         .expect("the flow completes");
     assert_eq!(answer["status"], json!("completed"));
+    end_flow(&page, &kv, &session, FLOW).await;
 
     let refused = page
         .request("wmp.flow.start", &code_grant_start(&session, FLOW))
@@ -743,4 +761,121 @@ async fn the_same_flow_id_runs_in_another_session() {
 
     let (second, _) = open_session(&page).await;
     hand_over(&page, &host, &second, FLOW).await;
+}
+
+/// Move row 1: an answer that moves its flow into another session gives the flow's `flow_id` to
+/// that session (wmp-core §6.2). The answer completes the moved flow. After the flow ends, a start
+/// in that session with the id is refused.
+#[tokio::test]
+async fn a_moved_flows_id_is_used_in_the_answering_session() {
+    let kv = Arc::new(PageKv::default());
+    let host = Arc::new(PageHost::default());
+    let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+    let (first, _) = open_session(&page).await;
+    let state = hand_over(&page, &host, &first, FLOW).await;
+    let (second, _) = open_session(&page).await;
+    let answer = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&second, FLOW, &state),
+        )
+        .await
+        .expect("the answer moves the flow and completes it");
+    assert_eq!(answer["status"], json!("completed"));
+    end_flow(&page, &kv, &second, FLOW).await;
+
+    let refused = page
+        .request("wmp.flow.start", &code_grant_start(&second, FLOW))
+        .await
+        .expect_err("the moved flow's id is used in the answering session");
+    assert_eq!(refusal(&refused), flow_id_in_use());
+}
+
+/// Move row 2: an answer moves no flow into a session that already used the flow's `flow_id`, even
+/// after that session's own flow ended. The answer gets the unknown-`state` answer, and the flow
+/// then completes from its own session.
+#[tokio::test]
+async fn a_move_into_a_session_that_used_the_id_is_refused() {
+    let kv = Arc::new(PageKv::default());
+    let host = Arc::new(PageHost::default());
+    let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+    let (first, _) = open_session(&page).await;
+    let state = hand_over(&page, &host, &first, FLOW).await;
+    let (second, _) = open_session(&page).await;
+    let own = hand_over(&page, &host, &second, FLOW).await;
+    let ended = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&second, FLOW, &own),
+        )
+        .await
+        .expect("the second session's own flow completes");
+    assert_eq!(ended["status"], json!("completed"));
+    end_flow(&page, &kv, &second, FLOW).await;
+
+    let unknown = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&second, FLOW, "a-state-no-grant-carries"),
+        )
+        .await
+        .expect_err("an unknown state reaches no flow");
+    let refused = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&second, FLOW, &state),
+        )
+        .await
+        .expect_err("the second session used the flow's id");
+    assert_eq!(refusal(&refused), refusal(&unknown));
+
+    let answer = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&first, FLOW, &state),
+        )
+        .await
+        .expect("the flow completes from its own session");
+    assert_eq!(answer["status"], json!("completed"));
+}
+
+/// Reload row: a fresh engine over the same `kv` refuses a start with a waiting flow's `flow_id`.
+/// The new peer's registry does not know the id, and the runtime holds the flow in the KV
+/// registry. The waiting flow then completes.
+#[tokio::test]
+async fn a_reloaded_engine_refuses_a_start_with_a_waiting_flows_id() {
+    let kv = Arc::new(PageKv::default());
+    let (session, token, state) = {
+        let host = Arc::new(PageHost::default());
+        let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+        let (session, token) = open_session(&page).await;
+        let state = hand_over(&page, &host, &session, FLOW).await;
+        (session, token, state)
+    };
+
+    let page = engine(
+        &kv,
+        &Arc::new(PageHost::default()),
+        &Arc::new(Notifications::default()),
+    );
+    page.request(
+        "wmp.session.resume",
+        &json!({"wmp": {"version": "0.1"}, "session_id": session, "resumption_token": token}),
+    )
+    .await
+    .expect("the session resumes from the page's kv");
+    let refused = page
+        .request("wmp.flow.start", &code_grant_start(&session, FLOW))
+        .await
+        .expect_err("the waiting flow holds the id");
+    assert_eq!(refusal(&refused), flow_id_in_use());
+
+    let answer = page
+        .request(
+            "wmp.flow.action",
+            &authorization_complete(&session, FLOW, &state),
+        )
+        .await
+        .expect("the waiting flow completes");
+    assert_eq!(answer["status"], json!("completed"));
 }

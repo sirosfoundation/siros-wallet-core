@@ -115,7 +115,9 @@ server advertises it, or under the policy `requireAuthorizationResponseIssuer`. 
 
 The action may come from another session of an engine over the same `kv`. When `state` names a
 flow that waits for this answer, the engine moves that flow into the action's session. Each
-`state` moves its flow once.
+`state` moves its flow once. The moved flow's `flow_id` is then used in the action's session. The
+engine moves no flow into a session that already used its `flow_id`. That action gets the answer
+of an unknown `state`.
 
 ## `wmp.flow.cancel`
 
