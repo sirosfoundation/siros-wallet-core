@@ -380,6 +380,14 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - No WMP document defines the host bridge's `sign` ask. WMP Core §6.4 gives the `sign` flow's
   params as `action`, `nonce`, `audience` and `payload`, with `action` REQUIRED. `main`'s ask
   carries none of them (`main`'s `engine-adapter-server/src/ports.rs:244-261`).
+- Should a wallet accept a string `transaction_data_hashes_alg`? The sources disagree:
+  - The WMP vector `hash_alg_string` says "some verifiers send a bare string; tolerated on input"
+    (wmp cd8b596, `vectors/openid4x/transaction-data-hashes.json:78`).
+  - OpenID4VP 1.0 §B.3.3.1 defines the member as an array of strings.
+  - The core refuses the string (`siros-openid4vp/src/hash.rs:432`).
+  - The legacy path reads the string as a list of one (`engine-adapter-headless/src/legacy.rs:215`).
+    A TS12 request restarts there (`engine-oid4vp/src/ts12.rs:10-12`). A test drives that route
+    end to end (`engine-adapter-headless/tests/transaction_binding.rs`).
 
 ### Security
 

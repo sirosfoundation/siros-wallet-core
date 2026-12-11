@@ -11,7 +11,7 @@
 //! `invalid_transaction_data`): never a presentation that binds nothing,
 //! never a KB the verifier's check would refuse.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -20,11 +20,22 @@ use engine_adapter_headless::host::{parse_amr_factors, Amr, HeadlessHost};
 use engine_adapter_headless::store::{SealedStore, StoredRecord};
 use engine_adapter_headless::wscd::Wscd;
 use engine_adapter_headless::JweSeal;
+use engine_core::runtime::{FlowContext, FlowHandler as _};
 use engine_ports::{
-    Host as _, SigningKeyParams, VpParams, VpResult, VpSelection, VpVerifiedRequest,
+    ConsentParams, ConsentResult, EvaluationRequest, EvaluationResponse, Host, HostError,
+    HttpClient, HttpError, HttpRequest, HttpResponse, MatchParams, MatchResult, Pdp, PdpError,
+    RegisteredCredential, RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SignParams,
+    SignResult, SigningKeyParams, VpParams, VpResult, VpSelection, VpVerifiedRequest, WalletParams,
+    WalletResult, Wording,
 };
+use siros_testkit::fixtures::Held;
+use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
+use siros_testkit::render::Language;
+use siros_testkit::x509::{certificate, header, point, x5c, Leaf};
 use siros_ts12::AmrMethod;
 use siros_wscd_manager::Algorithm;
+use wmp_core::methods::FlowStartParams;
+use wmp_core::transport::{Transport, TransportError};
 
 /// The SCA Attestation query the verifier's TS12 deployment arms (EC
 /// TS12 v1.0.1 §1.2: this version covers SD-JWT VC), with a second
@@ -479,4 +490,462 @@ async fn the_signing_key_answers_only_its_own_algorithm() {
             "an {refused} ask for an ES384 key is refused"
         );
     }
+}
+
+/// The type of the SCA attestation that the `pay` query names.
+const SCA_VCT: &str = "https://psd2.standard.org/payment_account";
+/// The test Verifier: its DNS name, its Client Identifier (B.3.6), its endpoints, `state` and
+/// `nonce`.
+const DNS: &str = "client.example.org";
+const SAN: &str = "x509_san_dns:client.example.org";
+const REQUEST_URI: &str = "https://client.example.org/request/1";
+const RESPONSE_URI: &str = "https://client.example.org/post";
+const STATE: &str = "eyJhb-6-sVA";
+const NONCE: &str = "n-0S6_WzA2Mj";
+/// The engine's clock, in seconds since the Unix epoch.
+const NOW: i64 = 1_785_000_000;
+
+/// The case `name` of the WMP repository's `openid4x/transaction-data-hashes.json`, read under
+/// `WMP_VECTORS_DIR`, else under the sibling checkout.
+fn wmp_case(name: &str) -> Value {
+    let dir = match std::env::var_os("WMP_VECTORS_DIR") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../wmp/vectors"),
+    };
+    let path = dir.join("openid4x/transaction-data-hashes.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "{}: {err}: checkout the wmp repository as a sibling, or set WMP_VECTORS_DIR",
+            path.display()
+        )
+    });
+    let file: Value =
+        serde_json::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let named: Vec<&Value> = file["vectors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}: no vectors array", path.display()))
+        .iter()
+        .filter(|case| case["name"] == name)
+        .collect();
+    let [case] = named.as_slice() else {
+        panic!("{}: {} cases named {name}", path.display(), named.len());
+    };
+    (*case).clone()
+}
+
+/// The test Verifier's HTTP: each answer by URL, each request kept.
+struct Verifier {
+    answers: Vec<(String, HttpResponse)>,
+    requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl Verifier {
+    /// The Verifier that serves `object` at the Request URI and accepts each POST.
+    fn serving(object: String) -> Self {
+        let ok = |media: &str, body: Vec<u8>| HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_owned(), media.to_owned())],
+            body,
+        };
+        Self {
+            answers: vec![
+                (
+                    REQUEST_URI.to_owned(),
+                    ok("application/oauth-authz-req+jwt", object.into_bytes()),
+                ),
+                (
+                    RESPONSE_URI.to_owned(),
+                    ok("application/json", b"{}".to_vec()),
+                ),
+            ],
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Each request's method and URL, in order.
+    fn requested(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url))
+            .collect()
+    }
+
+    /// The forms posted to the Response URI.
+    fn posted(&self) -> Vec<Vec<(String, String)>> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .filter(|request| request.method == "POST" && request.url == RESPONSE_URI)
+            .map(|request| serde_urlencoded::from_bytes(&request.body).expect("a form"))
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpClient for Verifier {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let answer = self
+            .answers
+            .iter()
+            .find(|(url, _)| *url == request.url)
+            .map(|(_, response)| response.clone());
+        self.requests.lock().expect("requests").push(request);
+        Ok(answer.unwrap_or(HttpResponse {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }))
+    }
+}
+
+/// The peer's transport: every message it writes, kept.
+#[derive(Default)]
+struct Sink(Mutex<Vec<Value>>);
+
+impl Transport for Sink {
+    fn read_message(&self) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Closed)
+    }
+
+    fn write_message(&self, data: &[u8]) -> Result<(), TransportError> {
+        let message =
+            serde_json::from_slice(data).map_err(|e| TransportError::Other(e.to_string()))?;
+        self.0.lock().expect("messages").push(message);
+        Ok(())
+    }
+
+    fn close(&self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+impl Sink {
+    /// The payloads of the flow's progress notes of `step`.
+    fn progress(&self, step: &str) -> Vec<Value> {
+        self.0
+            .lock()
+            .expect("messages")
+            .iter()
+            .filter(|message| message["params"]["step"] == step)
+            .map(|message| message["params"]["payload"].clone())
+            .collect()
+    }
+}
+
+struct Clock;
+
+#[async_trait::async_trait]
+impl engine_ports::Clock for Clock {
+    fn now_unix(&self) -> i64 {
+        NOW
+    }
+    async fn sleep(&self, _duration_ms: u64) {}
+}
+
+struct Counter;
+
+impl Rng for Counter {
+    fn fill(&self, buf: &mut [u8]) -> bool {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = u8::try_from(i % 256).expect("a byte");
+        }
+        true
+    }
+}
+
+/// The deployment's PDP: it trusts every subject and resolves nothing.
+struct Permitting;
+
+#[async_trait::async_trait]
+impl Pdp for Permitting {
+    async fn evaluate(&self, _request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        Ok(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: None,
+        })
+    }
+    async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
+        Err(PdpError::NotImplemented)
+    }
+}
+
+struct NoKv;
+
+#[async_trait::async_trait]
+impl engine_ports::KeyValue for NoKv {
+    async fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(None)
+    }
+    async fn put(
+        &self,
+        _key: &str,
+        _entry: engine_ports::KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
+}
+
+struct NoTelemetry;
+
+impl engine_ports::Telemetry for NoTelemetry {
+    fn event(&self, _event: engine_ports::TelemetryEvent) {}
+}
+
+/// The flow's context over the ports, its peer writing to `sink`.
+fn context(host: Arc<dyn Host>, http: Arc<Verifier>, sink: Arc<Sink>) -> FlowContext {
+    let store = Arc::new(wmp_core::session::MemorySessionStore::new());
+    let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
+        Arc::new(
+            wmp_core::sessionservice::SessionService::new(
+                wmp_core::sessionservice::SessionServiceConfig {
+                    store: Some(store.clone()),
+                    entropy: Some(Arc::new(|bytes: &mut [u8]| {
+                        bytes.fill(7);
+                        true
+                    })),
+                    ..wmp_core::sessionservice::SessionServiceConfig::default()
+                },
+            )
+            .expect("the session service"),
+        ),
+        Arc::new(|| 0),
+    ));
+    let peer = wmp_core::peer::PeerBuilder::new(handler)
+        .session_store(store)
+        .transport(sink)
+        .build();
+    FlowContext {
+        flow_id: "flow-vp-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        session: None,
+        ports: Arc::new(engine_core::Ports {
+            http,
+            clock: Arc::new(Clock),
+            rng: Arc::new(Counter),
+            host,
+            pdp: Arc::new(Permitting),
+            kv: Arc::new(NoKv),
+            telemetry: Arc::new(NoTelemetry),
+            consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+            require_authorization_response_issuer: false,
+            metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
+            notifications: Arc::new(
+                engine_core::oid4vci::notification::NotificationContexts::default(),
+            ),
+        }),
+        peer,
+        request_context: wmp_core::context::RequestContext::default(),
+    }
+}
+
+/// The Verifier's answer key: one siros-testkit's decryption double drew, with `kid` and `alg`
+/// (§8.3).
+fn verifier_key() -> Value {
+    use siros_openid4vp::host::RequestDecryption as _;
+    let drawn = siros_testkit::TestRequestDecryption
+        .ephemeral_key()
+        .expect("a key");
+    let mut key: Value = serde_json::from_str(
+        &siros_openid4vp::json::Node::Object(drawn.public().object().clone())
+            .json_compact()
+            .to_string(),
+    )
+    .expect("JSON");
+    key["kid"] = json!("1");
+    key["alg"] = json!("ECDH-ES");
+    key["use"] = json!("enc");
+    key
+}
+
+/// The test Verifier's Request Object in plain `direct_post`, carrying `dcql` and the entry
+/// `raw`, signed with its leaf in `x5c`.
+fn request_object(dcql: &Value, raw: &str) -> String {
+    let leaf = certificate(&Leaf {
+        subject: DNS,
+        point: point(VERIFIER_SECRET.octets()).expect("a point"),
+        dns: &[DNS],
+        uris: &[],
+    })
+    .expect("the root signs");
+    let payload = format!(
+        r#"{{"client_id":"{SAN}","response_type":"vp_token","response_mode":"direct_post","nonce":"{NONCE}","response_uri":"{RESPONSE_URI}","state":"{STATE}","client_metadata":{{"jwks":{{"keys":[{}]}}}},"dcql_query":{dcql},"transaction_data":["{raw}"]}}"#,
+        verifier_key()
+    );
+    compact_jws(
+        &VERIFIER_SECRET,
+        &header(&x5c(&leaf).expect("the chain")),
+        &payload,
+    )
+    .expect("signs")
+}
+
+/// The core path's wallet: one SCA attestation of [`SCA_VCT`], the test app's English wording.
+fn core_wallet() -> WalletResult {
+    let held = Held::new(
+        "pay",
+        "dc+sd-jwt",
+        format!(
+            r#"{{"type": "{SCA_VCT}", "metadata": {{}}, "values": {{"iban": "NL91ABNA0417164300"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
+        ),
+    )
+    .with_issued()
+    .expect("the issued SD-JWT");
+    WalletResult {
+        credentials: vec![RegisteredCredential {
+            id: held.id.clone(),
+            format: held.format.clone(),
+            view: held.view.clone(),
+            documents: held
+                .documents
+                .iter()
+                .map(|(key, content)| RegisteredDocument {
+                    key: key.clone(),
+                    content: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(content),
+                })
+                .collect(),
+            bound: true,
+            authorities: Vec::new(),
+            usable: true,
+        }],
+        wording: Wording {
+            locales: vec!["en".to_owned()],
+            sources: Language::English
+                .sources()
+                .iter()
+                .map(|source| (*source).to_owned())
+                .collect(),
+        },
+        paso: None,
+        issuer_trust_store: None,
+    }
+}
+
+/// A wallet app over the headless holder. The core path reads `wallet`, the End-User consents,
+/// and the holder's presenter answers `main`'s path.
+struct App {
+    wallet: WalletResult,
+    holder: HeadlessHost,
+}
+
+#[async_trait::async_trait]
+impl Host for App {
+    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
+        Ok(self.wallet.clone())
+    }
+
+    async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        self.holder.request_sign(params).await
+    }
+
+    async fn request_match(&self, params: MatchParams) -> Result<MatchResult, HostError> {
+        self.holder.request_match(params).await
+    }
+
+    async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
+        Ok(ConsentResult { consented: true })
+    }
+
+    async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
+        self.holder.request_tx_code(flow_id).await
+    }
+
+    async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
+        self.holder.open_authorization(flow_id, url).await
+    }
+
+    async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
+        self.holder.request_vp(params).await
+    }
+
+    fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
+}
+
+/// Catches a lost tolerance of `main`'s path. The WMP case `hash_alg_string` names its algorithm
+/// as the string `"sha-384"`, as CS-12 §8.1 writes it. The engine's dispatcher runs the core
+/// path, which refuses it (B.3.3.1 requires an array). TS12 narrows the refusal, and the flow
+/// restarts on `main`'s path. There this presenter reads the string as a list of one. Its Key
+/// Binding JWT holds the WMP file's sha-384 hash of the entry as received, and names `sha-384`.
+#[tokio::test]
+async fn a_string_hashes_alg_restarts_and_mains_presenter_binds_the_wmp_hash() {
+    let case = wmp_case("hash_alg_string");
+    let raw = case["raw"].as_str().expect("the case's raw entry");
+    let sha_384 = case["hashes"]["sha-384"]
+        .as_str()
+        .expect("the case's sha-384 hash");
+    let query = json!({"credentials": [{"id": "pay", "format": "dc+sd-jwt",
+        "meta": {"vct_values": [SCA_VCT]}}]});
+    let verifier = Arc::new(Verifier::serving(request_object(&query, raw)));
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let amr = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
+        .expect("the standing policy parses");
+    let (holder, _) = host(dir.path(), amr).await;
+    let app = Arc::new(App {
+        wallet: core_wallet(),
+        holder,
+    });
+    let sink = Arc::new(Sink::default());
+    let ctx = context(app, Arc::clone(&verifier), Arc::clone(&sink));
+    let link = format!(
+        "openid4vp://?client_id={}&request_uri={}",
+        SAN.replace(':', "%3A"),
+        REQUEST_URI.replace(':', "%3A").replace('/', "%2F")
+    );
+    let start = FlowStartParams {
+        wmp: wmp_core::types::Metadata::default(),
+        flow_id: "flow-vp-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        params: Some(
+            serde_json::value::RawValue::from_string(json!(link).to_string())
+                .expect("the start's params"),
+        ),
+        timeout: None,
+    };
+    engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(engine_oid4vp::PdpTrust)))
+        .start_flow(&ctx, &start)
+        .await
+        .expect("the flow ends");
+
+    assert_eq!(
+        sink.progress("legacy_path"),
+        [json!({"reason": "TS12"})],
+        "{:?}",
+        verifier.requested()
+    );
+    let posted = verifier.posted();
+    let [form] = posted.as_slice() else {
+        panic!("§8.2: one POST, got {posted:?}");
+    };
+    let vp_token = &form
+        .iter()
+        .find(|(name, _)| name == "vp_token")
+        .unwrap_or_else(|| panic!("§8.2: no vp_token in {form:?}"))
+        .1;
+    let vp_token: Value = serde_json::from_str(vp_token).expect("§8.1: JSON");
+    let presentation = vp_token["pay"][0]
+        .as_str()
+        .expect("the query's presentation");
+    let kb = presentation.rsplit('~').next().expect("the KB-JWT last");
+    let claims = kb.split('.').nth(1).expect("the payload part");
+    let claims: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(claims)
+            .expect("base64url"),
+    )
+    .expect("JSON");
+    assert_eq!(claims["transaction_data_hashes"], json!([sha_384]));
+    assert_eq!(claims["transaction_data_hashes_alg"], "sha-384");
 }

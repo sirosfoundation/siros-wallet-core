@@ -49,3 +49,9 @@ sha2 = "0.11"
 # The verifier's own base64 alphabet (siros-verifier-core src/sdjwt.rs:
 # base64url without padding), for the same reason as sha2.
 base64 = "0.23"
+# The engine's OpenID4VP dispatcher, which restarts a TS12 request on `main`'s path, and the
+# test Verifier's signed request, its answer key and the core path's wallet.
+engine-oid4vp = { path = "../engine-oid4vp" }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+siros-testkit = { workspace = true }
+serde_urlencoded = { workspace = true }
