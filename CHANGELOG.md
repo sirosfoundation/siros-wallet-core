@@ -494,9 +494,12 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - The registration of an app's stored credential, as `request_wallet` answers it: engine-host-match's
   `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
-  answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
-  plug-in for. A credential that does not register is unusable: the answer gives the reason,
-  and the app's other credentials register (design decision 22). A credential registers under
+  answers the credential under every format it registers in: engine-adapter-sdk's
+  `Registered { credentials, refused }`, engine-adapter-wasm's `{registered, refused}`. Each
+  answers none for a format the core path holds no plug-in for. A credential that does not
+  register is unusable: the answer gives the reason, and the app's other credentials register
+  (design decision 22). `registerCredential` refuses a member that `StoredCredential` does not
+  declare, with serde's "unknown field" reason (a3226260). A credential registers under
   each format it presents in, all of one id (nym_auth rulebook, "Non-disclosure"):
   - a credential of the nym_auth `docType` under `zkp_req` alone;
   - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
