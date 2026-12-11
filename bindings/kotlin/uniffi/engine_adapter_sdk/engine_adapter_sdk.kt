@@ -1543,7 +1543,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 25041.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 7256.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 20173.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_attestation() != 52881.toShort()) {
@@ -4985,7 +4985,7 @@ public object FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer<SigningKe
  */
 data class SigningKeyResult (
     /**
-     * The public JWK as JSON text, public members only.
+     * The public JWK as JSON text, public members only. The empty string is no key.
      */
     var `jwk`: kotlin.String
 ) {
@@ -7135,9 +7135,10 @@ public interface Host {
      * Asks the host for the public JWK of a named signing key, so the
      * engine can identify the key in the proof headers it builds. Keys
      * always live in the app; the engine only ever sees the public
-     * JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`
-     * offers no key, and the proofs carry no key identification. Any other
-     * exception or a `jwk` that is no JSON fails the issuance.
+     * JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`,
+     * or answers an empty `jwk`, offers no key, and the proofs carry no key
+     * identification. Any other exception or a `jwk` that is no JSON fails the
+     * issuance.
      */
     suspend fun `requestSigningKey`(`params`: SigningKeyParams): SigningKeyResult
     

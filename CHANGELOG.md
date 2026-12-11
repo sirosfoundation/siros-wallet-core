@@ -47,7 +47,8 @@ All notable changes to this workspace. The format follows
     throws `SdkException.Cannot` or `SdkException.Declined`, as `main`'s SDK documents. A page
     rejects with `{declined: true}`. engine-adapter-server reads a WMP client's rejection so.
 
-  Any other exception of an SDK app fails the issuance.
+  An SDK app's empty `jwk` sends the proof without a key too, as on `main`. Any other exception
+  of an SDK app fails the issuance.
 - A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
   202 opens under the offered key. A plain 202 after an offered key is refused as
   `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
@@ -526,10 +527,14 @@ These points wait for Leif Johansson, and this release changes no code for them:
   - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
     response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
     `context`.
+  - An empty `jwk` is no key, as on `main`. The released Kotlin SDK 0.31.0 and Swift SDK 0.23.0
+    answer it when the wallet holds no key. Each other member's empty text fails the ask: no
+    released SDK sends it.
   - `SigningKeyResult`, `AvailableCredential`, `CredentialSelectionParams` and
     `EvaluationResponse` convert to their engine-ports records through `TryFrom`, where `main` had
     `From`. A JSON member that does not parse fails the conversion with its `serde_json::Error`.
-    `main`'s `From` read it as `null` or as absent.
+    `main`'s `From` read it as `null` or as absent. `SigningKeyResult`'s empty `jwk` converts to
+    `null`.
   - An exception outside `SdkException` in an app's callback answers `SdkError::Internal`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go

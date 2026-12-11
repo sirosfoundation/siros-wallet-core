@@ -5227,7 +5227,7 @@ public func FfiConverterTypeSigningKeyParams_lower(_ value: SigningKeyParams) ->
  */
 public struct SigningKeyResult {
     /**
-     * The public JWK as JSON text, public members only.
+     * The public JWK as JSON text, public members only. The empty string is no key.
      */
     public var jwk: String
 
@@ -5235,7 +5235,7 @@ public struct SigningKeyResult {
     // declare one manually.
     public init(
         /**
-         * The public JWK as JSON text, public members only.
+         * The public JWK as JSON text, public members only. The empty string is no key.
          */jwk: String) {
         self.jwk = jwk
     }
@@ -8255,9 +8255,10 @@ public protocol Host : AnyObject {
      * Asks the host for the public JWK of a named signing key, so the
      * engine can identify the key in the proof headers it builds. Keys
      * always live in the app; the engine only ever sees the public
-     * JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`
-     * offers no key, and the proofs carry no key identification. Any other
-     * exception or a `jwk` that is no JSON fails the issuance.
+     * JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`,
+     * or answers an empty `jwk`, offers no key, and the proofs carry no key
+     * identification. Any other exception or a `jwk` that is no JSON fails the
+     * issuance.
      */
     func requestSigningKey(params: SigningKeyParams) async throws  -> SigningKeyResult
     
@@ -10844,7 +10845,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 25041) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 7256) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 20173) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_attestation() != 52881) {

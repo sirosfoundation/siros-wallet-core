@@ -812,9 +812,10 @@ pub trait Host: Send + Sync {
     /// Asks the host for the public JWK of a named signing key, so the
     /// engine can identify the key in the proof headers it builds. Keys
     /// always live in the app; the engine only ever sees the public
-    /// JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`
-    /// offers no key, and the proofs carry no key identification. Any other
-    /// exception or a `jwk` that is no JSON fails the issuance.
+    /// JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`,
+    /// or answers an empty `jwk`, offers no key, and the proofs carry no key
+    /// identification. Any other exception or a `jwk` that is no JSON fails the
+    /// issuance.
     async fn request_signing_key(
         &self,
         params: SigningKeyParams,
@@ -1041,15 +1042,20 @@ impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
 /// The public JWK answer. Mirrors `engine_ports::SigningKeyResult`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SigningKeyResult {
-    /// The public JWK as JSON text, public members only.
+    /// The public JWK as JSON text, public members only. The empty string is no key.
     pub jwk: String,
 }
 
-/// The answer as the engine reads it: a `jwk` that is no JSON fails the conversion.
+/// The answer as the engine reads it. An empty `jwk` is no key, as on `main`: the released Kotlin
+/// and Swift SDKs answer it when the wallet holds no key. It reads as `null`, engine-ports' absent
+/// `jwk`. Any other `jwk` that is no JSON fails the conversion.
 impl TryFrom<SigningKeyResult> for engine_ports::SigningKeyResult {
     type Error = serde_json::Error;
 
     fn try_from(r: SigningKeyResult) -> Result<Self, Self::Error> {
+        if r.jwk.is_empty() {
+            return Ok(Self::default());
+        }
         Ok(Self {
             jwk: serde_json::from_str(&r.jwk)?,
         })

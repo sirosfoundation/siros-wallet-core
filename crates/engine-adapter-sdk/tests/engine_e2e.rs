@@ -99,11 +99,11 @@ impl HttpClient for ScriptedHttp {
     }
 }
 
-/// The app's wallet: every ask answered as the fixture flow needs. The signing-key ask throws
-/// `key_error`.
+/// The app's wallet: every ask answered as the fixture flow needs. The signing-key ask answers
+/// `key`.
 struct ScriptedHost {
     progress: Mutex<Vec<(String, String)>>,
-    key_error: SdkError,
+    key: Result<SigningKeyResult, SdkError>,
 }
 
 impl ScriptedHost {
@@ -111,7 +111,7 @@ impl ScriptedHost {
     fn new() -> Self {
         Self {
             progress: Mutex::new(Vec::new()),
-            key_error: SdkError::Cannot("no named key".to_owned()),
+            key: Err(SdkError::Cannot("no named key".to_owned())),
         }
     }
 }
@@ -163,7 +163,7 @@ impl Host for ScriptedHost {
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, SdkError> {
-        Err(self.key_error.clone())
+        self.key.clone()
     }
 
     async fn request_attestation(
@@ -244,11 +244,50 @@ fn request(
 
 /// The full loop: the session, the issuance flow, the asks through the
 /// bridges, the completion through the notification channel — the
-/// local engine serving a wallet the way the SDKs drive it.
+/// local engine serving a wallet the way the SDKs drive it. Each row's app
+/// offers no signing key, as `main`'s SDK contract lets it, and the proof
+/// names no key:
+/// - `main`'s fixture throws `SdkException.Cannot`;
+/// - the released Kotlin SDK 0.31.0 and Swift SDK 0.23.0 answer an empty `jwk`.
 #[test]
 fn the_in_process_engine_serves_an_issuance_flow() {
+    let rows = [
+        (
+            "SdkException.Cannot",
+            Err(SdkError::Cannot("no named key".to_owned())),
+        ),
+        (
+            "the released SDKs' empty jwk",
+            Ok(SigningKeyResult { jwk: String::new() }),
+        ),
+    ];
+    for (row, key) in rows {
+        let requests = issue(ScriptedHost {
+            key,
+            ..ScriptedHost::new()
+        });
+        let requests = requests.lock().expect("lock");
+        let [body] = requests.as_slice() else {
+            panic!("{row}: one Credential Request, got {}", requests.len())
+        };
+        let body: serde_json::Value = serde_json::from_slice(body).expect("JSON");
+        let proof = body["proofs"]["jwt"][0].as_str().expect("a jwt key proof");
+        let header = proof.split('.').next().expect("a JWS header");
+        let header: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("base64url"))
+                .expect("JSON");
+        assert!(
+            header.get("kid").is_none() && header.get("jwk").is_none_or(serde_json::Value::is_null),
+            "{row}: the proof names no key: {header}"
+        );
+    }
+}
+
+/// The issuance of the scripted issuer's one configuration to `host`'s app: the Credential
+/// Requests the issuer received.
+fn issue(host: ScriptedHost) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let http = ScriptedHttp::degree();
-    let host = ScriptedHost::new();
+    let requests = Arc::clone(&http.requests);
     let engine = create_engine(
         EngineConfig::default(),
         Box::new(http),
@@ -334,6 +373,7 @@ fn the_in_process_engine_serves_an_issuance_flow() {
         completion["notification_endpoint"],
         "https://issuer.example/notification"
     );
+    requests
 }
 
 /// Catches an app's internal failure that the SDK reads as a refusal of the signing-key ask. The
@@ -348,7 +388,7 @@ fn an_internal_failure_of_the_signing_key_ask_fails_the_issuance() {
             ..ScriptedHttp::degree()
         }),
         Box::new(ScriptedHost {
-            key_error: SdkError::Internal,
+            key: Err(SdkError::Internal),
             ..ScriptedHost::new()
         }),
         Some(Box::new(TrustingPdp)),
