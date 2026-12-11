@@ -467,7 +467,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
     by the credential's layout, and draws the card;
   - phase 2 derives nym_auth's `verifier_id` from the authenticated Verifier, revalidates at the
     platform's clock, and asks for the device key's signature (D2). The signature resumes the
-    step that proves through the prover `NymProver` shares, and gives a `ZkpPresentation`;
+    step that asks the host's prover through a `FormatAsk`, and the answer gives a
+    `ZkpPresentation`;
   - `NymSecrets` gives the seeds; `plugin::Registered` holds a nym_auth credential under `zkp_req`.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
@@ -534,14 +535,20 @@ These points wait for Leif Johansson, and this release changes no code for them:
   refused rule (A5, A6). Without its default feature `signed`, the crate declares the
   prefix alone, for a matcher's `RegistryBuilder::declared_prefix`.
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
-  with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
-  document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
-  carries, the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
-  OnePresentation, Reserves}`, refused as `SchemeRule`), and its payment types
-  (`SchemePayment`). `SchemeProfile` is the scheme's profile: PaSO's entry rules, the
-  scheme's rules, each type the document lists rendered with PaSO's coverage under the Payment
-  rulebook for a payment type and View's rulebook otherwise, and, under `resolve`, phase 2's https
-  images. A matcher registers `SchemeProfile::new(Scheme { .. })` from literal settings.
+  with PaSO's engine. A `Scheme` holds the scheme's settings:
+  - the types it serves, a prefix or one identifier (`Types`);
+  - its metadata's source, a registration's key or the deployment (`Source`);
+  - its `LabelLimits`;
+  - the Key Binding JWT claims or mdoc elements its presentation carries;
+  - the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
+    OnePresentation, Reserves}`, refused as `SchemeRule`);
+  - the payload requirements its metadata cannot state (`Requirement`).
+
+  A type whose metadata holds a `payment` parameter is a payment type. `SchemeProfile` is the
+  scheme's profile: PaSO's entry rules, the scheme's rules, each type the document lists rendered
+  with PaSO's coverage under the Payment rulebook for a payment type and View's rulebook
+  otherwise, and, under `resolve`, phase 2's https images. A matcher registers
+  `SchemeProfile::new(Scheme { .. })` from literal settings.
 - `siros-paso::scheme`'s metadata may give a claim a `value_template`, which interpolates the
   claim's own payload value as data: a placeholder naming a claim without a value type inserts a
   string as written and a JSON number as its exact decimal literal, and an
@@ -931,7 +938,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   with no Unicode tables. `NotHttpsUrl` refuses a label whose Punycode overflows (`LabelOverflow`)
   and an ASCII form that is no registered name (`NotRegName`). `RemoteImage` holds an
   `HttpsUrl`. Two texts with one ASCII form are one URL: one `Resource`, one answer, one key of
-  `with_resource` and `with_resources`; `FailedImage::url` and a parsed URL's
+  `PasoProfile::with_resource`, `SchemeProfile::with_resource` and `Ts12Profile::with_resource`; `FailedImage::url` and a parsed URL's
   `NotCompatible::Image` hold that form, and its `Display`, which an argument
   carries, writes it.
 - A host UTS #46 refuses parses. A PaSO `url` value, a TS12 `payee.website` and a QES document link
@@ -1061,9 +1068,10 @@ These points wait for Leif Johansson, and this release changes no code for them:
   through `:currency` or as written. `ids::LocaleTag` is `siros-i18n`'s.
 - The texts of a consent entry, a header, a row and Credential Manager's
   entries are siros-i18n's `Text`, resolved through the wallet's `Context`:
-  `Card`'s title and subtitle, `Overlay`'s hint, `TransactionHeader`'s
-  counterparty and amount, `Header`'s actions, a row's label, value and
-  section, `StaticEntry`, and `siros-credman`'s Standard and Payment entries.
+  `CardVisual`'s title, subtitle and description, `UiLabels`' title, actions
+  and security hint, `PaymentHeader`'s counterparty and amount, a row's label,
+  value and section, `StaticEntry`, and `siros-credman`'s Standard and Payment
+  entries.
   Every extension point that writes a text takes the `Context`
   (`FormatQuery::draw`, `Profile::bind`, the claims kit, `PrefixClaim::bind`),
   and so do `Match::run`, `Views::of` and `Prepared::prepare`; the wallet picks
@@ -1189,7 +1197,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `Signing::answer` takes one round of answers; `Signing::complete` runs every round, and
   `Signing::sign` answers signatures alone.
 - siros-zkp-catalogues' `zkp_req` plug-in asks the host's prover through a `FormatAsk`, the job
-  on the wire. `NymProver` leaves; the plug-in's host modules are `Platform` and `NymSecrets`.
+  on the wire. The plug-in's host modules are `Platform` and `NymSecrets` (`NymHost`).
 - siros-zkp-backend-longfellow builds the input vectors of nym_auth 0.7's decoy-digest system
   with its own witness program, the public module `witness` (`systems/longfellow-nym_auth-0.7.md`
   §7). Its SHA-256, AES-128, plucker, ECDSA and MAC parts serve every 0.7 layout. The proving
@@ -1333,9 +1341,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - `wmp_core::sessionservice::Clock` stays `main`'s infallible `Fn() -> i64`. The engine server
   reads the system time through a fallible read where it can refuse (`main`'s 790b7c1e) and refuses
   a time before the unix epoch:
-  - the session create and the invitation mint answer `-32603`;
+  - a session create that carries an invitation nonce, and the invitation mint, answer `-32603`;
   - the mailbox drops the delivery, and the log names it;
-  - the readiness probe answers 503.
+  - the readiness probe, the event-stream ticket's mint and the event stream answer `503`.
   The `Clock` it gives the session service names such a time in its log. The wasm engine reads the
   page's `now` at the start of each request. A `now` that throws or answers no finite number fails
   the request with `-32603`.
