@@ -115,6 +115,9 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   (`engine-adapter-server/src/events_ticket.rs`). Its mint answers `503` and hands out no ticket it
   did not store. Its redeem answers `503`, as the stream answers every store failure. `main`
   handed out the unstored ticket, and its redeem answered `401`.
+- engine-adapter-server's `tests/valkey_stores.rs` builds under the `valkey` feature alone
+  (`required-features`). It names that feature's stores, so a plain
+  `cargo check --workspace --all-targets` failed.
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
