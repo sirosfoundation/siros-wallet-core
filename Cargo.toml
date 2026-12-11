@@ -48,6 +48,9 @@ members = [
     # main's adapters: the headless holder, and a host's stored credentials as the core's wallet.
     "crates/engine-adapter-headless",
     "crates/engine-host-match",
+    # ECDSA verification on brainpoolP320r1 and brainpoolP512r1, for engine-host-match's holder
+    # check: no RustCrypto crate implements either curve.
+    "crates/siros-brainpool",
     # The workspace's build gates (`cargo xtask`).
     "xtask",
 ]
@@ -68,6 +71,7 @@ siros-trust = { path = "crates/siros-trust" }
 siros-wallet-state = { path = "crates/siros-wallet-state" }
 siros-zkp-req = { path = "crates/siros-zkp-req" }
 siros-zkp-catalogues = { path = "crates/siros-zkp-catalogues", default-features = false }
+siros-brainpool = { path = "crates/siros-brainpool" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
@@ -211,4 +215,8 @@ opt-level = 3
 [profile.dev.package.aes-gcm]
 opt-level = 3
 [profile.dev.package.ghash]
+opt-level = 3
+# siros-brainpool's Wycheproof vectors run in 3.2 s as built by default and in 0.8 s with this,
+# measured back to back on the same machine load.
+[profile.dev.package.siros-brainpool]
 opt-level = 3

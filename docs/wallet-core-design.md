@@ -7283,6 +7283,7 @@ engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague
 engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
 └── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
+siros-brainpool       ECDSA verification on brainpoolP320r1 and brainpoolP512r1, for engine-host-match
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7315,6 +7316,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-testkit | wallet-rs | `paso` | the core (`resolve`); siros-explain; siros-syntax; siros-i18n with `derive`; siros-i18n-formats; siros-qes; `paso`: siros-paso |
 | siros-integration | wallet-rs, `publish = false` | | every crate, as dev-dependencies; siros-i18n with `derive`, `check` |
 | xtask | new, `publish = false` (section 10.7) | | none |
+| siros-brainpool | new, `publish = false` (section 10.4's holder check) | | none |
 
 **The colleague's crates.** Their design stays the colleague's.
 

@@ -4798,6 +4798,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-brainpool"
+version = "0.1.0"
+dependencies = [
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder 0.14.0",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "siros-cldr"
 version = "0.1.0"
 dependencies = [
