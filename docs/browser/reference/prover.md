@@ -176,9 +176,15 @@ proof alone. A page that builds the presentation itself uses these steps:
 declare function vpTokenJson(entries: { query_id: string; presentations: Uint8Array[] }[]): string;
 ```
 
-Writes the `vp_token` of a JSON response mode. It reads each presentation in the draft-0.1 shape
-of the `zkp_req` format. `assemble` writes the nym_auth rulebook's shape, so a page that calls
-`assemble` writes its `vp_token` itself.
+Writes the `vp_token` of a JSON response mode. Each presentation is the bytes that `assemble`
+returns. The token carries each one unchanged, in base64url without padding.
+
+It throws with `kind` `host` and one of these codes:
+- `vp_token_entries` for `entries` that do not have the declared shape;
+- `query_id_empty` or `query_id_character` for a `query_id` that is no DCQL identifier;
+- `query_id_repeated` for a `query_id` that appears twice;
+- `presentation_not_cbor` for bytes that are not one CBOR item;
+- `presentation_member` for a presentation with a missing, unknown or mistyped member.
 
 ## `credentialUsable(credential)`
 
