@@ -1095,11 +1095,20 @@ pub struct DecryptCredentialResponseParams {
 }
 
 /// The decrypt answer: the plaintext credential response, as JSON
-/// text.
-#[derive(uniffi::Record, Clone, Debug)]
+/// text. Its `Debug` writes [`engine_ports::Redacted`] for the response,
+/// which may deliver a seed (privatedata-spec 5A.2).
+#[derive(uniffi::Record, Clone)]
 pub struct DecryptCredentialResponseResult {
     /// The decrypted credential response as JSON text.
     pub response: String,
+}
+
+impl std::fmt::Debug for DecryptCredentialResponseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecryptCredentialResponseResult")
+            .field("response", &engine_ports::Redacted)
+            .finish()
+    }
 }
 
 /// The client-attestation request. Mirrors

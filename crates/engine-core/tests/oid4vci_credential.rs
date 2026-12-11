@@ -2130,3 +2130,22 @@ fn a_credential_responses_debug_text_holds_no_delivered_seed() {
     assert!(!text.contains(SEED), "{text}");
     assert!(text.contains("<redacted>"), "{text}");
 }
+
+/// The engine-held response key's `Debug` text writes no private member. Its only key material is
+/// the public point: each run of 43 base64url characters, a P-256 coordinate's or scalar's length
+/// (RFC 7518 §6.2.1.2, §6.2.2.1), is the public `x` or `y`.
+#[test]
+fn the_engine_held_response_keys_debug_text_holds_no_private_member() {
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let point = [&key.public_jwk["x"], &key.public_jwk["y"]]
+        .map(|coordinate| coordinate.as_str().expect("a P-256 coordinate").to_owned());
+    let text = format!("{key:?}");
+    let runs: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|run| run.len() >= 43)
+        .collect();
+    assert!(!runs.is_empty(), "the public point shows: {text}");
+    for run in runs {
+        assert!(point.iter().any(|coordinate| coordinate == run), "{text}");
+    }
+}

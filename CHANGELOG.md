@@ -158,6 +158,12 @@ These points wait for Leif Johansson, and this release changes no code for them:
 
 ### Security
 
+- A secret stays out of every `Debug` text (privatedata-spec 5A.2: a Secret Value is never logged).
+  These records write `<redacted>` for it:
+  - engine-core's `CredentialResponse` and `CredentialEntry`, for a delivered seed;
+  - engine-core's `EphemeralResponseKey`, for the private JWK of the engine-held response key;
+  - engine-ports' `DecryptCredentialResponseResult`, `SeedResult` and `ProofParams`;
+  - the SDK's `DecryptCredentialResponseResult` and `ProofJob`.
 - A delivered nym_auth seed that the receipt check cannot judge is an error (privatedata-spec
   5A.2: "The wallet MUST verify the commitment … before storing the seed"):
   - siros-zkp-catalogues' `seed_opens` and `pattern::receipt::seed_commits` answer a `Result`.

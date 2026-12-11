@@ -369,12 +369,22 @@ pub async fn negotiate_with_host(
 /// keys: cryptographic randomness inside the chosen crypto dependency.
 /// The `Rng` port governs the core's *own* random choices — the OAuth
 /// state, the PKCE verifier — not the crypto library's internals.
-#[derive(Debug)]
+///
+/// Its `Debug` writes [`engine_ports::Redacted`] for the private JWK.
 pub struct EphemeralResponseKey {
     /// The public JWK, as the credential request carries it.
     pub public_jwk: serde_json::Value,
     /// The private JWK, held for the decrypt.
     private_jwk: jose_rs::jwk::Jwk,
+}
+
+impl std::fmt::Debug for EphemeralResponseKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralResponseKey")
+            .field("public_jwk", &self.public_jwk)
+            .field("private_jwk", &engine_ports::Redacted)
+            .finish()
+    }
 }
 
 impl EphemeralResponseKey {
