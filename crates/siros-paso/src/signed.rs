@@ -82,8 +82,9 @@ impl<'h> Held<'h> {
 /// The device-signed namespace of Core §6.3, which no `sub` names (§7 step 6).
 const SCA_NAMESPACE: &str = "urn:paso:sca:1";
 
-/// The wallet's modules a metadata JWT verifies through: HAIP's signature verification, the
-/// trust store of credential issuers, and the clock.
+/// The wallet's modules a metadata JWT verifies through: the metadata JWTs' signature check
+/// ([`crate::modules::MetadataSignatures`]), the trust store of credential issuers, and the
+/// clock.
 #[derive(Clone, Copy)]
 pub struct Modules<'m> {
     /// The signature verification (step 2).

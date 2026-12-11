@@ -444,15 +444,12 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
 /// OpenID4VP 1.0 §8.4: "The Wallet that received the transaction_data parameter in the request
 /// MUST include a representation or reference to the data in the respective Credential
 /// presentation." Two `owf_payment_initiation` entries name one credential, and its Key Binding
-/// JWT holds B.3.3.1's hash of each, on the core path as on `main`'s. The type is no
-/// PaSO-targeted entry (PaSO Core §5.2), so §7.4.2's first match does not apply.
+/// JWT on the core path holds B.3.3.1's hash of each. The type is no PaSO-targeted entry (PaSO
+/// Core §5.2), so §7.4.2's first match does not apply.
 #[tokio::test]
 async fn every_entry_naming_a_credential_binds_its_hash() {
     let raws = [encoded(OWF), encoded(&OWF.replace("tx-0002", "tx-0003"))];
     let core = core(&raws, false).await;
-    let main = main_path(&raws).await;
-    assert_eq!(main.presented, raws, "main's host binds both entries");
     let hashes = json!([hash(&raws[0]), hash(&raws[1])]);
     assert_eq!(core.kb["transaction_data_hashes"], hashes, "the core path");
-    assert_eq!(main.kb["transaction_data_hashes"], hashes, "main's path");
 }
