@@ -16,7 +16,7 @@ fn scripted_fetch() -> js_sys::Function {
         const issuer = {
             credential_issuer: "https://issuer.example",
             authorization_servers: ["https://as.example"],
-            credential_configurations_supported: { UniversityDegree: { scope: "openid" } }
+            credential_configurations_supported: { UniversityDegree: { scope: "openid", format: "dc+sd-jwt" } }
         };
         const as = { issuer: "https://as.example", token_endpoint: "https://as.example/token" };
         const bytes = (text) => Array.from(new TextEncoder().encode(text));
@@ -757,7 +757,8 @@ fn two_configuration_config(record: &str, selection: Option<&str>) -> JsValue {
             credential_issuer: "https://issuer.example",
             authorization_servers: ["https://as.example"],
             credential_configurations_supported: {{
-                Degree: {{ scope: "degree" }}, Diploma: {{ scope: "diploma" }}
+                Degree: {{ scope: "degree", format: "dc+sd-jwt" }},
+                Diploma: {{ scope: "diploma", format: "dc+sd-jwt" }}
             }}
         }};
         const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};

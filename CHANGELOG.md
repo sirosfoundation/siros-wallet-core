@@ -1900,6 +1900,14 @@ These points wait for Leif Johansson, and this release changes no code for them:
   after that. A `FileSessionStore` write that fails leaves the memory as the file holds it: the old
   records, or the new ones when only the directory sync failed. Its edit that changes nothing
   writes nothing.
+- Each `credentials` entry of an issuance's completion carries the `format` of its credential
+  configuration (OpenID4VCI 1.0 §12.2.4). The 1.0 Credential Response carries no `format` (§8.3).
+  `main` copied the response's `format`, so it reported an empty `format` against a 1.0 issuer.
+  - A response `format` that differs from the configuration's fails the issuance, and the reason
+    names both formats.
+  - A configuration without a `format` fails before its Credential Request.
+  - engine-core's `CredentialResponse` drops `format_specific`. It held a copy of the response's
+    `format`, and no code read it.
 
 ## [0.8.0] — 2026-12-02
 

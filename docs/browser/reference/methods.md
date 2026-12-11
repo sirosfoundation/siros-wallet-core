@@ -175,7 +175,7 @@ An `oid4vci` result:
 
 | Member | Value |
 | --- | --- |
-| `credentials` | Each issued credential: its `credential_configuration_id`, `format`, `credential`, `deferred`, `credential_response_encrypted`, and its `notification_id` when the issuer gave one. |
+| `credentials` | Each issued credential: its `credential_configuration_id`, the `format` of that configuration in the issuer metadata, `credential`, `deferred`, `credential_response_encrypted`, and its `notification_id` when the issuer gave one. |
 | `credential_issuer` | The issuer's identifier. |
 | `failures` | Each configuration that failed: its `credential_configuration_id` and `error`. |
 | `refresh_token`, `dpop_jwk` | What a renewal starts from, when the issuer gave a refresh token. |

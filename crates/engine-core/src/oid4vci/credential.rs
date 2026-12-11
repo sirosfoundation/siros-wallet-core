@@ -21,7 +21,8 @@ pub struct CredentialEntry {
     /// The credential itself (the JWT / SD-JWT string).
     #[serde(default)]
     pub credential: Option<String>,
-    /// The entry's format (e.g. `dc+sd-jwt`), when it carries one.
+    /// The entry's `format`, which a draft-era issuer sends. OpenID4VCI 1.0 §8.3 defines no such
+    /// member. The issuance fails when it differs from the configuration's `format` (§12.2.4).
     #[serde(default)]
     pub format: Option<String>,
     /// The entry's notification id (OID4VCI §11.1), when it carries one.
@@ -57,14 +58,9 @@ pub struct CredentialResponse {
     /// or the format-specific member).
     #[serde(default)]
     pub credential: Option<String>,
-    /// The response's `format` member (OpenID4VCI 1.0 Final §7.2.2:
-    /// `mso_mdoc`, `dc+sd-jwt`, …), when the issuer sends one — the
-    /// single-credential shape carries it; the batch shape carries it
-    /// per entry (`credentials[].format`, §7.5), and the batch fill
-    /// copies the first entry's into the response. The completion's
-    /// per-entry `format` (go-wallet-backend messages.go's
-    /// `CredentialResult.Format`, the SDK's `CredentialResult.format`)
-    /// reads it — a member the #419 SDK decode refuses to run without.
+    /// The response's `format`, which a draft-era issuer sends beside the credential.
+    /// OpenID4VCI 1.0's Credential Response (§8.3) carries none: the configuration's `format`
+    /// (§12.2.4) names the credential's. The issuance fails when this member differs from it.
     #[serde(default)]
     pub format: Option<String>,
     /// The batch member `credentials[]` (OID4VCI §7.5's batch shape) -
@@ -78,9 +74,6 @@ pub struct CredentialResponse {
     /// 2026-11-16 - RESTORED, and the regression test pins it.
     #[serde(default)]
     pub credentials: Vec<CredentialEntry>,
-    /// The format-specific member (`jwt`, `sd_jwt`, etc), when present.
-    #[serde(default)]
-    pub format_specific: Option<serde_json::Value>,
     /// The transaction id, when the issuer deferred the credential.
     #[serde(default)]
     pub transaction_id: Option<String>,
@@ -126,7 +119,6 @@ impl std::fmt::Debug for CredentialResponse {
             .field("credential", &self.credential)
             .field("format", &self.format)
             .field("credentials", &self.credentials)
-            .field("format_specific", &self.format_specific)
             .field("transaction_id", &self.transaction_id)
             .field("interval", &self.interval)
             .field("nonce", &self.nonce)
@@ -179,6 +171,18 @@ pub enum CredentialError {
     /// The response body is not a credential response.
     #[error("oid4vci: credential response is not JSON")]
     NotJson,
+    /// The response carries a `format` that differs from the configuration's. The configuration's
+    /// `format` (OpenID4VCI 1.0 §12.2.4) names the credential's, and the Credential Response
+    /// (§8.3) carries none.
+    #[error(
+        "oid4vci: the credential response's format {response:?} differs from the configuration's format {configuration:?}"
+    )]
+    FormatMismatch {
+        /// The configuration's `format`.
+        configuration: String,
+        /// The `format` the response carries.
+        response: String,
+    },
     /// The response is a JWE but the wallet offered no key (§7.3).
     #[error("oid4vci: the response is encrypted but no key was offered")]
     EncryptedWithoutKey,
@@ -802,15 +806,6 @@ pub(super) fn settled(
         let mut filled = credential_response.clone();
         if let Some(entry) = filled.credentials.first() {
             filled.credential = entry.credential.clone();
-            // The batch entry's `format` (§7.5) is the response's
-            // `format` (§7.2.2) — the completion's per-entry member
-            // reads it (issue #57).
-            if filled.format.is_none() {
-                filled.format = entry.format.clone();
-            }
-            if filled.format_specific.is_none() {
-                filled.format_specific = entry.format.clone().map(serde_json::Value::String);
-            }
             if filled.notification_id.is_none() {
                 filled.notification_id = entry.notification_id.clone();
             }
@@ -876,6 +871,33 @@ pub(super) fn settled(
     super::seeds::check(&credential_response)?;
 
     Ok(credential_response)
+}
+
+/// Checks each `format` that `response` carries against `configuration`, the format of the
+/// configuration the request named. OpenID4VCI 1.0's Credential Response (§8.3) and Deferred
+/// Credential Response (§9.2) carry none. A draft-era issuer sends one beside the credential, or
+/// in each object of `credentials`.
+///
+/// # Errors
+///
+/// [`CredentialError::FormatMismatch`] for the first `format` that differs from `configuration`.
+pub(super) fn check_format(
+    response: &CredentialResponse,
+    configuration: &str,
+) -> Result<(), CredentialError> {
+    let mut carried = response.format.iter().chain(
+        response
+            .credentials
+            .iter()
+            .filter_map(|entry| entry.format.as_ref()),
+    );
+    match carried.find(|format| *format != configuration) {
+        Some(format) => Err(CredentialError::FormatMismatch {
+            configuration: configuration.to_owned(),
+            response: format.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Whether a response object's `auxiliary_data` holds the listed `to_wallet`

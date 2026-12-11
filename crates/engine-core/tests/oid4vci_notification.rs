@@ -888,7 +888,7 @@ async fn the_issuance_completion_registers_and_the_flow_forwards() {
     // issuance as malformed after `credential_received`).
     assert_eq!(
         issuance["credentials"][0]["format"], "dc+sd-jwt",
-        "the entry carries the response's format member"
+        "the entry carries the configuration's format"
     );
     assert_eq!(
         issuance["credentials"][0]["credential_configuration_id"], "UniversityDegree",

@@ -102,7 +102,8 @@ async fn the_pre_authorized_issuance_runs_over_the_surface() {
               ],
               "credential_configurations_supported": {
                 "UniversityDegree": {
-                  "scope": "openid"
+                  "scope": "openid",
+                  "format": "dc+sd-jwt"
                 }
               }
             }

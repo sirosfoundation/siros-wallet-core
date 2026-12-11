@@ -1421,6 +1421,9 @@ struct DeliverParams<'a> {
     delivery: Option<&'a auxiliary::SecretDelivery>,
     /// What the request sends of the holder's commitments and values.
     holder: &'a HolderSends,
+    /// The format of the configuration the request names (OpenID4VCI 1.0 §12.2.4). Each `format`
+    /// the response carries must equal it.
+    format: &'a str,
 }
 
 /// What one configuration's request sends of the holder's commitments and values: the SIROS
@@ -1544,6 +1547,9 @@ async fn holder_sends(
 /// notification members its registration produced.
 struct IssuedCredential {
     configuration_id: String,
+    /// The configuration's `format` (OpenID4VCI 1.0 §12.2.4), which each `format` of the
+    /// response equals. The completion entry's `format`.
+    format: String,
     response: credential::CredentialResponse,
     notification_members: serde_json::Value,
 }
@@ -1629,6 +1635,25 @@ async fn issue_the_set(
                 &mut first_reason,
                 configuration_id,
                 "the selected configuration is missing from the issuer metadata".to_owned(),
+            );
+            continue;
+        };
+        // The credential's format is the configuration's: OpenID4VCI 1.0 §12.2.4 makes `format`
+        // REQUIRED, and the Credential Response (§8.3) carries none. A configuration without one
+        // fails before its request.
+        let Some(format) = configuration
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .filter(|format| !format.is_empty())
+            .map(str::to_owned)
+        else {
+            fail(
+                &mut failures,
+                &mut first_reason,
+                configuration_id,
+                format!(
+                    "oid4vci: the credential configuration {configuration_id:?} names no format"
+                ),
             );
             continue;
         };
@@ -1757,6 +1782,7 @@ async fn issue_the_set(
                 key_preference,
                 proof_types,
                 holder: &holder,
+                format: &format,
             },
         )
         .await;
@@ -1791,6 +1817,7 @@ async fn issue_the_set(
 
         issued.push(IssuedCredential {
             configuration_id: configuration_id.clone(),
+            format,
             response,
             notification_members,
         });
@@ -1894,13 +1921,9 @@ fn issuance_completion(
         .map(|entry| {
             let mut object = serde_json::json!({
                 "credential_configuration_id": entry.configuration_id,
-                // The entry's format (go-wallet-backend messages.go's
-                // `CredentialResult.Format` — always present, no omitempty;
-                // issue #57): the SDK's batch decode (v0.23.5, the #419
-                // parity) requires it with no default, so a member-less
-                // entry refused every issuance as malformed after
-                // `credential_received`.
-                "format": entry.response.format.clone().unwrap_or_default(),
+                // The configuration's format (OpenID4VCI 1.0 §12.2.4). The SDK's batch decode
+                // requires the member.
+                "format": entry.format,
                 "credential": entry.response.credential.clone().unwrap_or_default(),
                 "deferred": entry.response.transaction_id.is_some(),
                 // Issue #59, the Go engine's `CredentialResult`
@@ -2127,6 +2150,7 @@ async fn request_and_deliver(
     )
     .await
     .map_err(credential_flow_error)?;
+    credential::check_format(&credential, deliver.format).map_err(credential_flow_error)?;
 
     // The deferred polling, when the issuer deferred.
     let credential = if let Some(transaction_id) = &credential.transaction_id {
@@ -2168,6 +2192,8 @@ async fn request_and_deliver(
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
+        credential::check_format(&deferred_credential, deliver.format)
+            .map_err(credential_flow_error)?;
 
         let _ = ctx
             .progress(

@@ -29,7 +29,7 @@ declare function store(credential: IssuedCredential): Promise<void>;
 
 interface IssuedCredential {
   credential_configuration_id: string;
-  format: string;
+  format: string; // the format of the configuration in the issuer metadata
   credential: string;
   notification_id?: string;
 }

@@ -95,7 +95,7 @@ fn preauth_script() -> serde_json::Value {
                         "credential_issuer": "https://issuer.example",
                         "authorization_servers": ["https://as.example"],
                         "credential_configurations_supported": {
-                            "UniversityDegree": { "scope": "openid" }
+                            "UniversityDegree": { "scope": "openid", "format": "dc+sd-jwt" }
                         }
                     }
                 }
