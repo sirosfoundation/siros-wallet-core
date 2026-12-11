@@ -172,13 +172,57 @@ Each one waits for Leif Johansson:
   sweep (8f8086d1, bff3a9de).
 - `ValkeySessionStore::create_if_absent` with `SET NX`, `update_if_present` with `SET XX`, and
   each Valkey key's expiry one second after its record's (eae56626).
-- `Valkey::run`, which ran each Valkey command inside a Tokio runtime of either flavour (79cab928,
-  ea391a06).
+- `Valkey::run`, which ran each Valkey command inside a Tokio runtime of either flavour (60e0484e,
+  79cab928, ea391a06). `main`'s outbox calls `Handle::block_on`, which panics inside a runtime
+  (`engine-adapter-server/src/valkey_outbox.rs:268`).
 - `wmp_core::jcs::canonical_bytes`, the RFC 8785 form through serde_jcs (42e95eea).
   `main`'s `ProofPayload::canonical_bytes` writes `ath` last, where RFC 8785 §3.2.3 sorts it first
   (`wmp-core/src/proof.rs:67`).
 - engine-adapter-server's `Host::for_session` (6a3a153e). `main`'s `host_bridge::FlowSessions` keys
   a flow's session by the flow id alone (`engine-adapter-server/src/host_bridge.rs:96`).
+- A session clock that cannot read the time answers an error (874a1692). `main`'s `system_clock`
+  logs the failure and answers unix time 0 (`engine-adapter-server/src/handler.rs:1112`). An
+  expired session then passes the expiry checks of the peer, the MCP tools and the session
+  service.
+- `FileInvitationStore::open` refuses a file that does not read or parse (dc15060b). `main` logs
+  it and starts empty (`wmp-core/src/invitation.rs:766`).
+- The server stops its start on an invitation key that does not generate (dc15060b). `main` logs
+  it and runs without the invitation endpoint (`engine-adapter-server/src/lib.rs:234`, `:357`).
+- The invitation store's path passes as a path (dc15060b). `main` turns a non-UTF-8 persistence
+  directory into the empty path (`engine-adapter-server/src/lib.rs:476`).
+- An invited session admits its invitee's later requests through one named owner key,
+  `invitation:<nonce>` (9b8cf36e). `main` keys the session to the user `inv:<nonce>`, or to the
+  empty key in tenant mode (`engine-adapter-server/src/handler.rs:337-341`). Its handler refuses
+  the invitee's later requests, which carry no credential (`handler.rs:243-282`).
+- The peer checks the owner of every request that names a session (ffa6c716). `main` checks the
+  owner in the engine handler's methods (`engine-adapter-server/src/handler.rs:243-282`).
+- The group registry keeps each group's members in join order (b53fd380). `main` keeps them in id
+  order, while its fan-out's comment promises join order
+  (`engine-adapter-server/src/groups.rs:25`).
+- A message id that the entropy source cannot mint fails the delivery (416203d2). `main` logs the
+  failure and mints from zero bytes (`engine-adapter-server/src/handler.rs:1160`). Its mailbox
+  then drops each later delivery as a repeat (`mailbox.rs:94`).
+- A failed `wmp.message.deliver` request answers an error (416203d2). `main`'s handler returns
+  nothing, and the peer answers `{}` (`wmp-core/src/peer.rs:920`; `main`'s `:925`).
+- A close whose delete fails answers `-32603` (db328d08). `main` discards the delete's error
+  without a log (`wmp-core/src/sessionservice.rs:431`).
+- An MLS group create that names no session is refused (37181108). `main` records the group under
+  the empty session id (`wmp-mls/src/engine.rs:230`, `:253`).
+- A `wmp.mls.group.update` request whose commit does not process answers the error (eee0e384).
+  `main` reads the update as a notification, drops the failure and answers `{}`
+  (`wmp-mls/src/engine.rs:360`).
+- One script appends each event to the Valkey outbox (265c3ef6). `main` sends `INCR`, `RPUSH`,
+  `LTRIM` and `PUBLISH` as four commands, so concurrent writers can log ids out of order
+  (`engine-adapter-server/src/valkey_outbox.rs:266`).
+- Each Valkey client reconnects, sends each command once and times out, and the outbox's
+  listener resubscribes (74e2e70c). `main` builds each client without a reconnect policy or a
+  timeout (`engine-adapter-server/src/valkey_outbox.rs:66`, `:121`; `valkey_stores.rs:51`).
+- Each Valkey connection runs one worker thread (964ad102). `main` builds a runtime of one worker
+  per core for each outbox and store, and never drops it
+  (`engine-adapter-server/src/valkey_outbox.rs:59`; `valkey_stores.rs:44`).
+- The Valkey outbox drops an idle broadcaster and logs each listener failure (60e0484e). `main`
+  keeps every broadcaster, and its listener stops without a log
+  (`engine-adapter-server/src/valkey_outbox.rs:118-129`, `:148`, `:168`).
 
 #### Defects and open points in `main`'s WMP code
 
@@ -202,6 +246,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
   of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
   `engine-adapter-sdk/src/engine.rs:429`).
+- `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
+  list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
+  that acknowledges entries, then polls with `since`, loses as many unacknowledged entries.
 
 ### Security
 
