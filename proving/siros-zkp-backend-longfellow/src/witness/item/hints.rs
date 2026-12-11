@@ -20,6 +20,29 @@ pub const STARTS: usize = 176;
 /// The bytes of 𝔅_b the count reads: t = 0 … 191.
 pub const COUNTED: usize = 192;
 
+/// Why the hints of check 4 cannot be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HintError {
+    /// The buffer is no 𝔅_b of [`COUNTED`] bytes: it holds `len`.
+    #[error("the buffer holds {len} bytes, and the count reads {COUNTED}")]
+    Buffer {
+        /// The buffer's length.
+        len: usize,
+    },
+    /// An offset does not fit the exponent of x.
+    #[error("an offset does not fit the exponent of x")]
+    Offset,
+    /// The 17 bytes at start `start` leave 𝔅_b.
+    #[error("the window at {start} leaves the buffer")]
+    Window {
+        /// The start d.
+        start: usize,
+    },
+}
+
+/// The starts d of a window of `'elementIdentifier'`'s 17 bytes in 𝔅_b's [`COUNTED`] bytes.
+const _: () = assert!(COUNTED - ELEMENT_IDENTIFIER.len() + 1 == STARTS);
+
 /// u_0 … u_175, then w_0 … w_175, for the buffer `buffer` of I_b, its length `len` = L_b and the
 /// offset `q_b` of `'elementIdentifier'` (Section 7.1, group H14):
 ///
@@ -31,25 +54,22 @@ pub const COUNTED: usize = 192;
 /// - w_d = v(d)/Δ_2(d) and u_d = 0 when Δ_2(d) ≠ 0, otherwise u_d = v(d)/Δ_1(d) and w_d = 0
 ///   when Δ_1(d) ≠ 0, otherwise both are 0.
 ///
-/// A byte past the buffer reads as 0.
-#[must_use]
-pub fn count_hints(field: &Gf2_128Field, buffer: &[u8], len: usize, q_b: usize) -> Vec<HashInput> {
-    let rho = |t: usize| -> u128 {
-        let byte = u128::from(buffer.get(t).copied().unwrap_or(0));
-        if t >= len {
-            byte | 1 << 8
-        } else {
-            byte
-        }
-    };
-    let lambda = |k: usize| u128::from(ELEMENT_IDENTIFIER.get(k).copied().unwrap_or(0));
-    // ρ + λ has at most 9 bits, and x^(9k) shifts it by 9k bits: 9·13 + 8 < 128, so no product
-    // reduces.
-    let difference = |d: usize, first: usize, count: usize| -> u128 {
-        (0..count).fold(0, |sum, k| {
-            sum ^ (rho(d + first + k) ^ lambda(first + k)) << (9 * k)
-        })
-    };
+/// # Errors
+///
+/// [`HintError`]: the buffer is no 𝔅_b of [`COUNTED`] bytes, or an offset does not fit the
+/// exponent of x.
+pub fn count_hints(
+    field: &Gf2_128Field,
+    buffer: &[u8],
+    len: usize,
+    q_b: usize,
+) -> Result<Vec<HashInput>, HintError> {
+    let buffer =
+        <&[u8; COUNTED]>::try_from(buffer).map_err(|_| HintError::Buffer { len: buffer.len() })?;
+    let mut rho = [0_u128; COUNTED];
+    for (t, (slot, byte)) in rho.iter_mut().zip(buffer).enumerate() {
+        *slot = u128::from(*byte) | if t >= len { 1 << 8 } else { 0 };
+    }
     let x = field.u128_to_element(2);
     let x_inverse = field.invert(&x);
     // x^n by squaring and multiplying, over the bits of |n|.
@@ -65,15 +85,33 @@ pub fn count_hints(field: &Gf2_128Field, buffer: &[u8], len: usize, q_b: usize) 
             }
         })
     };
-    let signed = |value: usize| i128::try_from(value).unwrap_or(i128::MAX);
+    let signed = |value: usize| i128::try_from(value).map_err(|_| HintError::Offset);
+    let q_b = signed(q_b)?;
     let mut u = Vec::with_capacity(STARTS);
     let mut w = Vec::with_capacity(STARTS);
     for d in 0..STARTS {
-        let delta_1 = field.u128_to_element(difference(d, 0, 14));
-        let delta_2 = field.u128_to_element(difference(d, 14, 3));
+        let window = d
+            .checked_add(ELEMENT_IDENTIFIER.len())
+            .and_then(|end| rho.get(d..end))
+            .ok_or(HintError::Window { start: d })?;
+        // ρ + λ has at most 9 bits, and x^(9k) shifts it by 9k bits: 9·13 + 8 < 128, so no
+        // product reduces.
+        let difference = |first: usize, count: usize| -> u128 {
+            window
+                .iter()
+                .zip(ELEMENT_IDENTIFIER)
+                .skip(first)
+                .take(count)
+                .enumerate()
+                .fold(0, |sum, (k, (rho, lambda))| {
+                    sum ^ (rho ^ u128::from(*lambda)) << (9 * k)
+                })
+        };
+        let delta_1 = field.u128_to_element(difference(0, 14));
+        let delta_2 = field.u128_to_element(difference(14, 3));
         let v = field.addf(
-            &power(signed(q_b) - signed(16 * (d / 16))),
-            &power(signed(d % 16)),
+            &power(q_b - signed(16 * (d / 16))?),
+            &power(signed(d % 16)?),
         );
         let divide = |by: &HashInput| field.mulf(&v, &field.invert(by));
         let (u_d, w_d) = if !field.is_zero(&delta_2) {
@@ -87,5 +125,5 @@ pub fn count_hints(field: &Gf2_128Field, buffer: &[u8], len: usize, q_b: usize) 
         w.push(w_d);
     }
     u.extend(w);
-    u
+    Ok(u)
 }

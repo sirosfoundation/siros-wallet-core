@@ -1399,6 +1399,17 @@ agreement:
 
 ### Fixed
 
+- The 0.7 item-layout witness raises an error where an unexpected state arises, with no default
+  after it (F38):
+  - a date read without a digit at an offset the circuit reads (`BuildError::Digits`);
+  - a buffer that is no 𝔅_b of 192 bytes, or an offset outside the exponent's range
+    (`HintError`, through `BuildError::Hints`); the hints read 𝔅_b's windows of 17 bytes;
+  - an archive read past its end (`ArchiveError::Truncated`);
+  - a circuit of more public inputs than inputs (`ProveError::Length`), and a proof shorter
+    than its Merkle nodes (`ProofShape::fixed_len` gives `None`).
+
+  `WidthError` names the width alone: the value is a private input, such as a position. The
+  witness of each of the 24 item-layout instances is byte-identical before and after.
 - An SCA attestation whose TS12 types do not compose stays reserved for TS12's entries. TS12 §3's
   `category` makes it an SCA attestation, which rb-sca-iban §9 keeps for presentations with
   transaction data. Its registration dropped the `ts12` document, so it answered a query without

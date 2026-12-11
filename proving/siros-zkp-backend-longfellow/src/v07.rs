@@ -337,9 +337,9 @@ fn challenge(transcript: &mut Transcript) -> Option<Challenge> {
 }
 
 /// The private inputs of one circuit: their count is the circuit's inputs less its public
-/// inputs, which the runtime asserts.
-fn private_count<F: core_algebra::SerializableField>(circuit: &Circuit<F>) -> usize {
-    circuit.raw.ninput.saturating_sub(circuit.raw.npublic_input)
+/// inputs, which the runtime asserts. `None` for a circuit of more public inputs than inputs.
+fn private_count<F: core_algebra::SerializableField>(circuit: &Circuit<F>) -> Option<usize> {
+    circuit.raw.ninput.checked_sub(circuit.raw.npublic_input)
 }
 
 /// The provers of a system's two circuits.
@@ -375,10 +375,10 @@ impl Composer {
         let keys = MacKeys::from_le_bytes(keys);
         let hash_private = witness.hash_private(fields.gf2(), &keys);
         let sig_private = witness.sig_private(fields.p256(), &keys);
-        if hash_private.len() != private_count(&self.hash.circuit) {
+        if Some(hash_private.len()) != private_count(&self.hash.circuit) {
             return Err(ProveError::Length(CircuitName::Hash));
         }
-        if sig_private.len() != private_count(&self.sig.circuit) {
+        if Some(sig_private.len()) != private_count(&self.sig.circuit) {
             return Err(ProveError::Length(CircuitName::Signature));
         }
 
@@ -496,14 +496,12 @@ impl ProofShape {
     /// The bytes of one Merkle node.
     pub const NODE: usize = 32;
 
-    /// The proof's length less its Merkle nodes.
+    /// The proof's length less its Merkle nodes; `None` for a proof shorter than its nodes.
     #[must_use]
-    pub fn fixed_len(&self, zk_proof: &ZkProof) -> usize {
+    pub fn fixed_len(&self, zk_proof: &ZkProof) -> Option<usize> {
         let [hash, sig] = self.merkle_nodes;
-        zk_proof
-            .as_bytes()
-            .len()
-            .saturating_sub(Self::NODE * (hash + sig))
+        let nodes = Self::NODE.checked_mul(hash.checked_add(sig)?)?;
+        zk_proof.as_bytes().len().checked_sub(nodes)
     }
 }
 

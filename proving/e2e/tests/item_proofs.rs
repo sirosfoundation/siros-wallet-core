@@ -336,13 +336,15 @@ fn same_shape(verifier: &V07ItemVerifier, proofs: &[ZkProof]) {
         .iter()
         .map(|zk_proof| {
             let shape = verifier.shape(zk_proof).unwrap();
+            let fixed = shape
+                .fixed_len(zk_proof)
+                .expect("a proof longer than its nodes");
             println!(
-                "zk_proof {} bytes, {} without its Merkle nodes {:?}",
+                "zk_proof {} bytes, {fixed} without its Merkle nodes {:?}",
                 zk_proof.as_bytes().len(),
-                shape.fixed_len(zk_proof),
                 shape.merkle_nodes
             );
-            (shape.fixed_len(zk_proof), shape)
+            (fixed, shape)
         })
         .collect();
     assert!(
@@ -417,7 +419,7 @@ fn vector_d_has_no_accepting_proof() {
     );
     let declared_hints = (
         group::HINTS.start,
-        count_hints(fields.gf2(), bsc_item.buffer(), declared, q_b),
+        count_hints(fields.gf2(), bsc_item.buffer(), declared, q_b).unwrap(),
     );
     let variants = [
         ("the count over the hashed bytes", vec![]),
@@ -461,7 +463,8 @@ fn vector_d_has_no_accepting_proof() {
                     control_item.buffer(),
                     control_item.len(),
                     control.positions.bsc_identifier - 18,
-                ),
+                )
+                .unwrap(),
             ),
         ],
     };

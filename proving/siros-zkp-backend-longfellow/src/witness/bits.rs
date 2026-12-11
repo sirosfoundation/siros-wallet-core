@@ -7,13 +7,13 @@
 
 use runtime_algebra::{AlgebraicField, ElementOf};
 
-/// A value does not fit the bits the circuit gives it.
+/// A value does not fit the bits the circuit gives it. The value is a private input, such as a
+/// position (Section 4.1: "Nothing public depends on the positions"), so the error names the
+/// width alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{value} needs more than {width} bits")]
+#[error("a value needs more than {width} bits")]
 pub struct WidthError {
-    /// The value.
-    pub value: u64,
-    /// The bits the circuit gives it.
+    /// The bits the circuit gives the value.
     pub width: u32,
 }
 
@@ -63,7 +63,7 @@ impl BitString {
             None => width == u64::BITS,
         };
         if !fits {
-            return Err(WidthError { value, width });
+            return Err(WidthError { width });
         }
         self.0.extend((0..width).map(|j| value >> j & 1 == 1));
         Ok(())
