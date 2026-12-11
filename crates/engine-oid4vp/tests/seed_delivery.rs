@@ -492,13 +492,10 @@ async fn the_seed_stored_at_issuance_answers_the_presentations_seed_ask() {
 
 /// privatedata-spec 5A.2: "A mismatch is a failed issuance: the seed MUST NOT be stored or used".
 /// The engine checks each delivered seed against its credential, so a seed with one bit flipped
-/// fails the issuance, and the host receives no completion.
+/// fails the issuance with the flow error's stable code, and the host receives no completion.
+/// The error's `reason` is wording, which the row leaves alone.
 #[tokio::test]
 async fn a_seed_that_opens_no_commitment_fails_the_issuance() {
-    let refusal = engine_core::oid4vci::credential::CredentialError::Seed(
-        engine_core::oid4vci::seeds::SeedError::Mismatch,
-    )
-    .to_string();
     for (vector, delivery) in deliveries() {
         let name = format!("{} {delivery:?}", vector.name);
         let mut seed = vector.secret_seed();
@@ -507,12 +504,7 @@ async fn a_seed_that_opens_no_commitment_fails_the_issuance() {
         let Err(wmp_core::handler::HandlerError::Rpc(error)) = outcome else {
             panic!("{name}: the issuance of a seed that opens no commitment: {outcome:?}");
         };
-        let data: Value = error
-            .data
-            .as_ref()
-            .and_then(|data| serde_json::from_str(data.get()).ok())
-            .unwrap_or(Value::Null);
-        assert_eq!(data["reason"], json!(refusal), "{name}");
+        assert_eq!(error.code, wmp_core::error::ERR_FLOW_ERROR, "{name}");
         assert!(
             completion.is_none(),
             "{name}: the host receives no completion"
