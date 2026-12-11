@@ -87,6 +87,11 @@ agreement:
   `wmp.session.resume` restores the session and its flows (G12). `main`'s dispatcher ended the
   session with the page: "a page reload is a new wallet session; the resumption path is the
   client's to persist".
+- Should a failed write of a session's record to the page's `kv` roll back the session method's
+  change? The method changes the memory store first. It then answers `-32603` and keeps the change
+  (`engine-adapter-wasm/src/dispatch.rs:171-172`, `:176-178`, `:253`).
+- Is one read of the page's clock per request the right grain? The wasm engine reads it at the
+  start of each request (`engine-adapter-wasm/src/lib.rs:243`; `dispatch.rs:150`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
 - An empty `sessions.json` stops the server's start, as a file that does not parse does. `main`
@@ -112,6 +117,25 @@ agreement:
   (`wmp-core/src/invitation.rs:766-782`). The server then starts, and the next write replaces the
   file. A corrupt `invitations.json` thus loses every tombstone. This change leaves it as `main`
   has it.
+- Which child flows, in which shapes, carry the issuance asks `request_key_attestation`,
+  `request_holder_commitment` and `request_auxiliary_data` on engine-adapter-server? `RemoteHost`
+  answers each with engine-ports' default `Unsupported` (`engine-adapter-server/src/ports.rs:243`;
+  `engine-ports/src/lib.rs:1039`, `:1049`, `:1059`).
+- Which `wmp.flow.start` parameter carries the wallet's proof types? The engine reads
+  `proof_types` (`engine-core/src/oid4vci/proof_type.rs:13`; `engine-adapter-wasm/src/lib.rs:76`).
+- May the progress step `credential_excluded` go on the wire? The core path sends one for each
+  credential it leaves out, with the credential's id and the reason
+  (`engine-oid4vp/src/flow.rs:947`).
+- Which form ends a decline: `wmp.flow.error` `-31006` with `data.reason` `rejected`, or
+  `wmp.flow.complete` with `declined: true`? The host bridge reads the first from a child flow
+  (`engine-adapter-server/src/host_bridge.rs:363`, `:388`). A declined presentation ends with the
+  second (`engine-oid4vp/src/flow.rs:1195`, `:1199`).
+- May the `-31006` data carry a `code` member? A refused Credential Request puts `PSC_CONFLICT` or
+  `AUXILIARY_DATA_CONFLICT` there (`engine-core/src/oid4vci/mod.rs:1830`).
+- Should the flow runtime answer `-32603` when its `kv` store fails
+  (`engine-core/src/runtime.rs:257`)? Should the session service's `Clock` stay infallible, as on
+  `main` (`wmp-core/src/sessionservice.rs:712`)? The SDK's clock then reads 0 before the epoch
+  (`engine-adapter-sdk/src/ports.rs:596`).
 
 #### Changes kept on top of `main`'s WMP code
 
@@ -255,6 +279,14 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
   list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
   that acknowledges entries, then polls with `since`, loses as many unacknowledged entries.
+- Does a child flow's `wmp.flow.cancel` with `user_cancelled` mean a decline
+  (`wmp-core/src/methods.rs:641`)? The host bridge reads every child cancel as a failure
+  (`engine-adapter-server/src/host_bridge.rs:375`, `:448`).
+- What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
+  `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:332`).
+- Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
+  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:332`).
 
 ### Security
 
