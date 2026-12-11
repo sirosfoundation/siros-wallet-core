@@ -53,8 +53,8 @@ A function throws an object `{error_code, kind, code, detail?, system?}`:
 - `code` is a stable identifier of the cause;
 - `detail` holds the page's reason for a failed source, such as an HTTP status, or the reason a
   job does not decode;
-- `system` names the job's system when `prove` refuses a job. With `prover_unavailable`, it
-  names the system to load.
+- `system` names the job's system when `ZkpProvers.prove` refuses a job. With
+  `prover_unavailable`, it names the system to load.
 
 ## `obtainProver(input)`
 
@@ -173,8 +173,9 @@ proof alone. [A page that builds the presentation itself](../explanation.md#choo
 1. `ZkpPresenter.prepare(input)` prepares the answer to one `zkp_req` credential query.
 2. The device key signs `presenter.dataToSign()` under ES256.
 3. `presenter.job(signature)` makes the proof job from the 64-byte signature.
-4. `provers.prove(job)` makes the proof.
-5. `presenter.assemble(output)` writes the presentation's CBOR.
+4. The page loads the prover of `presenter.system()`, unless `provers.systems()` lists it.
+5. `provers.prove(job)` makes the proof.
+6. `presenter.assemble(output)` writes the presentation's CBOR.
 
 | `prepare` input member | Value |
 | --- | --- |

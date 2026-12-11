@@ -75,8 +75,7 @@ On the standard flow, the engine verifies each signature under the credential's 
 signature that does not verify fails the flow before any presentation leaves.
 
 `ask.purpose` names what `ask.to_sign` is. Your key store should sign only the purposes it
-expects, and check that `to_sign` has the purpose's structure. A host that ignores `purpose`
-signs as before.
+expects, and check that `to_sign` has the purpose's structure. A host may ignore `purpose`.
 
 The JWS purposes sign a JWS Signing Input (RFC 7515 §5.1): `BASE64URL(header)`, a `.`, then
 `BASE64URL(payload)`. The header's `alg` is `ask.algorithm`. The COSE purposes sign a COSE
@@ -85,7 +84,7 @@ The JWS purposes sign a JWS Signing Input (RFC 7515 §5.1): `BASE64URL(header)`,
 | `purpose` | `to_sign` | Key | Asked |
 | --- | --- | --- | --- |
 | `key_proof` | A JWS whose header's `typ` is `openid4vci-proof+jwt` (OpenID4VCI 1.0 Appendix F.1) | The key that the credential binds to. `key_id` names it when the engine knows it | For each credential of an issuance |
-| `client_assertion` | A JWS whose header's `typ` is `JWT` (RFC 7523 §2.2) | The client key: `key_id` `client-auth`, or the start's `client_key_kid` | For each token request to an authorization server that accepts `private_key_jwt` |
+| `client_assertion` | A JWS whose header's `typ` is `JWT` (RFC 7523 §2.2) | The client key: `key_id` `client-auth`, or the start's `client_key_kid` | For each pushed authorization request and each token request to an authorization server that accepts `private_key_jwt` |
 | `dpop_proof` | A JWS whose header's `typ` is `dpop+jwt` (RFC 9449 §4.2) | The key of the header's `jwk` | Never by the browser engine. `dpopProof` or the engine's own key signs its DPoP proofs |
 | `sd_jwt_key_binding` | A JWS whose header's `typ` is `kb+jwt` (RFC 9901 §4.3) | The credential's `cnf.jwk`. `key_id` is the credential's `id` | On the standard flow, for each SD-JWT VC it presents |
 | `mdoc_device_authentication` | `["Signature1", protected, h'', DeviceAuthenticationBytes]` (ISO/IEC 18013-5 §9.1.3.6). `protected` holds the COSE algorithm under label 1 | The mdoc's `deviceKey`. `key_id` is the credential's `id` | On the standard flow, for each mdoc it presents with a device signature |
@@ -289,8 +288,9 @@ To load a system on demand:
    with `ZkpProvers.add`.
 3. Answer the job with `ZkpProvers.answer(job)`.
 
-Step 2 of [Present with zero-knowledge proofs](../how-to/present-with-zero-knowledge-proofs.md)
-maps each credential layout to its system.
+[Present with zero-knowledge proofs](../how-to/present-with-zero-knowledge-proofs.md#2-run-the-prover-in-a-web-worker)
+runs these steps in a Web Worker. [The prover package](prover.md#systems) maps each credential
+layout to its systems.
 
 ## `host`: the legacy presentation flow
 

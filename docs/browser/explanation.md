@@ -81,16 +81,17 @@ A page that keeps its own OpenID4VP implementation can use the prover package,
 
 ### Signatures on each route
 
-- **The engine** asks your `sign` callback for each signature. The ask's `purpose` names the
-  signature that the engine needs.
+- **The engine** asks your `sign` callback for its key proofs, client assertions and
+  presentation signatures. Each ask's `purpose` names which of these it is. [The host's
+  callbacks](reference/callbacks.md#signask) lists each purpose.
 - **With the prover alone,** your page signs the bytes that `dataToSign` returns with the device
   key, under ES256. `ZkpPresenter.job` then takes the signature.
 
 ## Sessions and flows
 
 A WMP *session* frames the work. A session holds *flows*: an issuance, a presentation, or a
-notification to an issuer. Each flow has an identifier that the page chooses, and it reports its
-progress and its result as notifications.
+notification to an issuer. Each flow has an identifier that the page chooses, unique in the
+session. A flow reports its progress and its result as notifications.
 
 The session's record and the state of a waiting flow live in the page's `kv`. An
 authorization-code grant leaves the page for the authorization server's login. The page that
