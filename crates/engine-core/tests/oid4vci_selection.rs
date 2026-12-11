@@ -21,8 +21,9 @@ use wmp_core::methods::{FlowActionParams, FlowStartParams};
 
 // ─── The harness ─────────────────────────────────────────────────────────
 
-/// The issuer metadata: two configurations with display entries, the
-/// shape the `available_credentials` progress carries.
+/// The issuer metadata: configurations with display entries, the
+/// shape the `available_credentials` progress carries. `FormatlessDegree`
+/// lacks the `format` that OpenID4VCI 1.0 §12.2.4 makes REQUIRED.
 const TWO_CONFIGURATION_METADATA: &str = r#"{
     "credential_issuer": "https://issuer.example",
     "credential_endpoint": "https://issuer.example/credential",
@@ -45,6 +46,9 @@ const TWO_CONFIGURATION_METADATA: &str = r#"{
         "Passport": {
             "format": "dc+sd-jwt",
             "vct": "https://vc.siros.example/passport"
+        },
+        "FormatlessDegree": {
+            "vct": "https://vc.siros.example/degree"
         }
     }
 }"#;
@@ -1061,5 +1065,49 @@ async fn a_response_format_that_differs_from_the_configurations_fails() {
     assert!(
         completion_result(&transport).is_none(),
         "no completion for the inconsistent response"
+    );
+}
+
+/// An offer of a configuration without `format` fails before the token request: the
+/// pre-authorized code stays unspent. The reason names the configuration (OpenID4VCI 1.0
+/// §12.2.4).
+#[tokio::test]
+async fn a_configuration_without_format_fails_before_the_token_request() {
+    let host = Arc::new(SelectingHost {
+        answer: None,
+        asks: Mutex::new(Vec::new()),
+    });
+    let (ctx, http, transport) = test_context(host);
+
+    let refusal = Oid4vciFlow
+        .start_flow(&ctx, &start_params(&["FormatlessDegree"]))
+        .await
+        .expect_err("the configuration without format refuses the flow");
+    let wmp_core::handler::HandlerError::Rpc(rpc) = refusal else {
+        panic!("the refusal is an Rpc error");
+    };
+    assert_eq!(rpc.code, wmp_core::error::ERR_FLOW_ERROR);
+    let reason = rpc
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_str::<serde_json::Value>(data.get()).ok())
+        .and_then(|data| {
+            data.get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .expect("the reason");
+    assert!(
+        reason.contains("\"FormatlessDegree\" has no format"),
+        "the reason names the configuration: {reason}"
+    );
+    assert_eq!(
+        *http.token_requests.lock().expect("lock"),
+        0,
+        "no token request for an issuance that cannot complete"
+    );
+    assert!(
+        completion_result(&transport).is_none(),
+        "no completion for the refused flow"
     );
 }

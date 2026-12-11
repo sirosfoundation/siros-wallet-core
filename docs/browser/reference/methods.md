@@ -181,6 +181,7 @@ An `oid4vci` result:
 | `refresh_token`, `dpop_jwk` | What a renewal starts from, when the issuer gave a refresh token. |
 
 The flow fails with `-31006` when no configuration issues.
+It fails with `-31006` before the token request when an offered configuration has no `format`.
 
 An `oid4vp` result holds one of three outcomes:
 

@@ -282,6 +282,104 @@ pub enum IssuerMetadataError {
     /// Both the literal and the fallback URL answered non-404 errors.
     #[error("oid4vci: metadata answered {0}")]
     Status(u16),
+    /// An offered credential configuration has no `format`, which OpenID4VCI 1.0 §12.2.4 makes
+    /// REQUIRED. The member names the configuration's id.
+    #[error("oid4vci: the credential configuration {0:?} has no format")]
+    NoFormat(String),
+}
+
+// ─── The offered configurations (OpenID4VCI 1.0 §4.1.1, §12.2.4) ─────────
+
+/// One credential configuration that the offer names, as the issuer metadata defines it. It
+/// borrows the metadata's configuration. [`Self::parse`] makes one, and its `format` is a
+/// non-empty string.
+#[derive(Debug, Clone, Copy)]
+pub struct OfferedConfiguration<'a> {
+    id: &'a str,
+    format: &'a str,
+    configuration: &'a serde_json::Value,
+}
+
+impl<'a> OfferedConfiguration<'a> {
+    /// Reads the configuration `id` that the issuer metadata publishes as `configuration`.
+    ///
+    /// # Errors
+    ///
+    /// [`IssuerMetadataError::NoFormat`] for a configuration without a non-empty string `format`
+    /// (OpenID4VCI 1.0 §12.2.4).
+    pub fn parse(
+        id: &'a str,
+        configuration: &'a serde_json::Value,
+    ) -> Result<Self, IssuerMetadataError> {
+        let format = configuration
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .filter(|format| !format.is_empty())
+            .ok_or_else(|| IssuerMetadataError::NoFormat(id.to_owned()))?;
+        Ok(Self {
+            id,
+            format,
+            configuration,
+        })
+    }
+
+    /// The configuration's id in `credential_configurations_supported`.
+    #[must_use]
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    /// The configuration's Credential Format Identifier (OpenID4VCI 1.0 §12.2.4, Appendix A).
+    #[must_use]
+    pub fn format(&self) -> &'a str {
+        self.format
+    }
+
+    /// The configuration as the issuer metadata publishes it.
+    #[must_use]
+    pub fn configuration(&self) -> &'a serde_json::Value {
+        self.configuration
+    }
+}
+
+/// The configurations an offer names that the issuer metadata defines, in the offer's order.
+/// [`Self::resolve`] makes them.
+#[derive(Debug, Clone)]
+pub struct OfferedConfigurations<'a>(Vec<OfferedConfiguration<'a>>);
+
+impl<'a> OfferedConfigurations<'a> {
+    /// Resolves the offer's `offered` ids against `metadata`. An id that the metadata does not
+    /// define stays out: the issuer never published that configuration, so nothing offers it.
+    ///
+    /// # Errors
+    ///
+    /// [`IssuerMetadataError::NoFormat`] for the first defined configuration without a `format`.
+    pub fn resolve(
+        metadata: &'a IssuerMetadata,
+        offered: &'a [String],
+    ) -> Result<Self, IssuerMetadataError> {
+        offered
+            .iter()
+            .filter_map(|id| {
+                metadata
+                    .credential_configurations
+                    .get(id.as_str())
+                    .map(|configuration| OfferedConfiguration::parse(id, configuration))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    /// The configurations, in the offer's order.
+    pub fn iter(&self) -> std::slice::Iter<'_, OfferedConfiguration<'a>> {
+        self.0.iter()
+    }
+
+    /// The configuration `id`, when the offer names it and the metadata defines it.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&OfferedConfiguration<'a>> {
+        self.0.iter().find(|configuration| configuration.id == id)
+    }
 }
 
 // ─── Credential Format Profiles (OpenID4VCI 1.0 Appendix A) ───────────────

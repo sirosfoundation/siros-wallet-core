@@ -5,6 +5,15 @@ use serde_json::Value;
 
 use engine_core::claims_path::{ClaimsPathError, ComponentError};
 use engine_core::oid4vci::auxiliary::*;
+use engine_core::oid4vci::types::OfferedConfiguration;
+
+/// The delivery that `configuration` advertises, read as the flow reads an offered
+/// configuration.
+fn delivery_of(configuration: &Value) -> Result<SecretDelivery, SecretDeliveryError> {
+    let offered = OfferedConfiguration::parse("configuration", configuration)
+        .expect("each configuration names a format");
+    secret_delivery_of(&offered)
+}
 
 fn config_with(advertisement: Value) -> Value {
     serde_json::json!({
@@ -44,7 +53,7 @@ fn with_paths(format: &str, paths: &[Value]) -> Result<SecretDelivery, SecretDel
         .iter()
         .map(|path| hash_commitment("sha-256", path.clone()))
         .collect();
-    secret_delivery_of(&config_of(
+    delivery_of(&config_of(
         format,
         serde_json::json!({ "to_wallet": entries }),
     ))
@@ -54,7 +63,7 @@ fn with_paths(format: &str, paths: &[Value]) -> Result<SecretDelivery, SecretDel
 fn a_to_wallet_hash_commitment_requires_encryption() {
     // §7.1: a to_wallet hash_commitment entry carries a Secret Value,
     // so the response must be encrypted.
-    let delivery = secret_delivery_of(&config_with(serde_json::json!({
+    let delivery = delivery_of(&config_with(serde_json::json!({
         "to_wallet": [hash_commitment("sha-256", serde_json::json!(["family_name"]))],
     })))
     .expect("the advertisement parses");
@@ -71,7 +80,7 @@ fn an_unsupported_to_wallet_alg_makes_the_configuration_unusable() {
     let config = config_with(serde_json::json!({
         "to_wallet": [hash_commitment("sha-512", serde_json::json!(["family_name"]))],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Alg)),
@@ -89,7 +98,7 @@ fn an_unsupported_to_wallet_encoding_makes_the_configuration_unusable() {
             "encoding": "base32",
         }],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Encoding))
@@ -105,7 +114,7 @@ fn a_required_to_issuer_entry_the_wallet_can_send_is_carried() {
         "required": true,
     });
     let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     // v0.1 §7.1: "commitment: REQUIRED from the Wallet": the host's sha-256 commitment.
     assert_eq!(
         delivery.issuer_values,
@@ -135,7 +144,7 @@ fn a_required_to_issuer_entry_without_a_carrier_proof_type_refuses() {
             "required": true,
         }]},
     });
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::NoCarrierProof)
@@ -150,7 +159,7 @@ fn an_entry_of_an_unrecognised_type_is_asked_of_the_host() {
     for required in [false, true] {
         let entry = serde_json::json!({"type": "future_scheme", "required": required});
         let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
-        let delivery = secret_delivery_of(&config).expect("parses");
+        let delivery = delivery_of(&config).expect("parses");
         assert_eq!(usable(&delivery, &config), Ok(()), "required {required}");
         assert_eq!(
             delivery.issuer_values,
@@ -179,7 +188,7 @@ fn auxiliary_data_in_issuer_metadata_fails_closed() {
     });
     assert!(
         matches!(
-            secret_delivery_of(&config),
+            delivery_of(&config),
             Err(SecretDeliveryError::AuxiliaryDataInIssuerMetadata(_))
         ),
         "the §7 rule fails closed"
@@ -198,7 +207,7 @@ fn a_hash_commitment_entry_with_an_opening_is_malformed() {
             "opening": "the-secret",
         }],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
@@ -209,7 +218,7 @@ fn two_entries_of_the_same_type_and_path_are_malformed() {
             hash_commitment("sha-256", serde_json::json!(["family_name"])),
         ],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
@@ -225,12 +234,12 @@ fn a_required_to_wallet_entry_must_be_of_a_recognised_type() {
             "required": true,
         }],
     }));
-    let delivery = secret_delivery_of(&recognised).expect("parses");
+    let delivery = delivery_of(&recognised).expect("parses");
     assert!(usable(&delivery, &recognised).is_ok());
     let other = config_with(serde_json::json!({
         "to_wallet": [{"type": "future_scheme", "required": true}],
     }));
-    let delivery = secret_delivery_of(&other).expect("parses");
+    let delivery = delivery_of(&other).expect("parses");
     assert_eq!(
         usable(&delivery, &other).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::RequiredToWalletOfOtherType)
@@ -242,11 +251,11 @@ fn a_missing_alg_or_path_is_malformed() {
     let no_alg = config_with(serde_json::json!({
         "to_wallet": [{"type": "hash_commitment", "path": ["x"]}],
     }));
-    assert!(secret_delivery_of(&no_alg).is_err());
+    assert!(delivery_of(&no_alg).is_err());
     let no_path = config_with(serde_json::json!({
         "to_wallet": [{"type": "hash_commitment", "alg": "sha-256"}],
     }));
-    assert!(secret_delivery_of(&no_path).is_err());
+    assert!(delivery_of(&no_path).is_err());
 }
 
 #[test]
@@ -255,7 +264,7 @@ fn an_absent_advertisement_is_the_zero_delivery() {
         "format": "dc+sd-jwt",
         "vct": "https://example/PID",
     });
-    let delivery = secret_delivery_of(&config).expect("absent is zero");
+    let delivery = delivery_of(&config).expect("absent is zero");
     assert!(!delivery.require_encryption);
     assert!(delivery.issuer_values.is_empty());
     assert!(delivery.to_wallet.is_empty());
@@ -266,7 +275,7 @@ fn an_absent_advertisement_is_the_zero_delivery() {
 #[test]
 fn neither_to_wallet_nor_to_issuer_is_malformed() {
     let config = config_with(serde_json::json!({}));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
@@ -295,7 +304,7 @@ fn an_encoding_is_absent_base64url_base64_or_hex() {
             entry["encoding"] = serde_json::Value::String(encoding.to_owned());
         }
         let config = config_with(serde_json::json!({"to_wallet": [entry]}));
-        let delivery = secret_delivery_of(&config).expect("parses");
+        let delivery = delivery_of(&config).expect("parses");
         assert!(
             usable(&delivery, &config).is_ok(),
             "the encoding {encoding:?}"
@@ -310,7 +319,7 @@ fn an_encoding_is_absent_base64url_base64_or_hex() {
             "encoding": "quoted-printable",
         }],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Encoding))
@@ -481,7 +490,7 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
         "example_format",
         serde_json::json!({ "to_wallet": [entry.clone()] }),
     );
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Format))
@@ -491,7 +500,7 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
         "example_format",
         serde_json::json!({ "to_issuer": [entry.clone()] }),
     );
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         delivery.issuer_values,
         [IssuerValue {
@@ -531,7 +540,7 @@ fn rulebook_announcement() -> Value {
 #[test]
 fn the_rulebooks_nym_auth_announcement_is_usable() {
     let config = nym_auth(rulebook_announcement());
-    let delivery = secret_delivery_of(&config).expect("the announcement parses");
+    let delivery = delivery_of(&config).expect("the announcement parses");
     assert!(usable(&delivery, &config).is_ok());
     // §7.1: the opening of bsc is a Secret Value: the response is encrypted,
     // and each credential comes with the entry.
@@ -557,7 +566,7 @@ fn an_aes_128_commitment_of_an_unknown_type_is_unrecognised() {
     // these constant blocks." Required, it forbids the request (§5).
     let mut config = nym_auth(rulebook_announcement());
     config["doctype"] = serde_json::json!("org.example.membership.1");
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Alg))
@@ -613,7 +622,7 @@ fn aes_128_is_recognised_at_nyms_seed_locations_alone() {
         }
         let mut config = nym_auth(serde_json::json!({ "to_wallet": [entry] }));
         config["doctype"] = serde_json::json!(doc_type);
-        let delivery = secret_delivery_of(&config).expect("parses");
+        let delivery = delivery_of(&config).expect("parses");
         let expected = match recognised {
             true => Ok(()),
             false => Err(UnsupportedReason::ToWallet(Unrecognised::Alg)),
@@ -664,10 +673,7 @@ fn a_malformed_current_entry_fails_closed() {
         ),
     ];
     for (row, advertisement) in rows {
-        assert!(
-            secret_delivery_of(&nym_auth(advertisement)).is_err(),
-            "{row}"
-        );
+        assert!(delivery_of(&nym_auth(advertisement)).is_err(), "{row}");
     }
 }
 

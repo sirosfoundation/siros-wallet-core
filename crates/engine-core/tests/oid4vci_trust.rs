@@ -21,7 +21,10 @@ impl engine_ports::HttpClient for NoFetch {
 
 /// The keys of [`test_metadata`].
 async fn test_keys() -> IssuerKeys {
-    IssuerKeys::gather(&NoFetch, &test_metadata(), &[], false)
+    let metadata = test_metadata();
+    let offered = engine_core::oid4vci::types::OfferedConfigurations::resolve(&metadata, &[])
+        .expect("an empty offer resolves");
+    IssuerKeys::gather(&NoFetch, &metadata, &offered, false)
         .await
         .expect("the configuration's jwks is a JWK Set")
 }

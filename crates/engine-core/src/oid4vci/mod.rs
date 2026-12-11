@@ -211,6 +211,15 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
+        // The offer's configurations, as the metadata defines them. A configuration without the
+        // REQUIRED `format` (OpenID4VCI 1.0 §12.2.4) refuses the flow here, before a grant is
+        // spent.
+        let offered = types::OfferedConfigurations::resolve(
+            &issuer_metadata,
+            &offer.credential_configuration_ids,
+        )
+        .map_err(|err| flow_error(err.to_string()))?;
+
         // ── S1: discover the AS metadata ────────────────────────────────
         // #511: the offer's grant-level authorization_server hint
         // selects the AS (and a mismatch fails closed); without a hint,
@@ -242,14 +251,10 @@ impl FlowHandler for Oid4vciFlow {
         // The issuer's keys, read and fetched before the PDP is asked:
         // each key set `IssuerKeys::gather` judges for the offer. A
         // source that fails refuses the flow.
-        let issuer_keys = issuer_keys::IssuerKeys::gather(
-            ctx.http().as_ref(),
-            &issuer_metadata,
-            &offer.credential_configuration_ids,
-            false,
-        )
-        .await
-        .map_err(|err| flow_error(err.to_string()))?;
+        let issuer_keys =
+            issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, &offered, false)
+                .await
+                .map_err(|err| flow_error(err.to_string()))?;
 
         // Fail closed: an unreachable PDP or an untrusted issuer refuses
         // the flow. No fallback to client-asserted trust.
@@ -297,7 +302,7 @@ impl FlowHandler for Oid4vciFlow {
             &offer.credential_issuer,
             &issuer_metadata,
             &issuer_keys,
-            &offer.credential_configuration_ids,
+            &offered,
         )
         .await;
         if !entitlement.allowed {
@@ -338,23 +343,17 @@ impl FlowHandler for Oid4vciFlow {
             Some(named) => selection::SelectionPolicy::parse(Some(named)),
             None => ctx.ports.issuance_selection,
         };
-        let selection = selection::select_configurations(
-            ctx,
-            &params.flow_id,
-            &issuer_metadata,
-            &offer.credential_configuration_ids,
-            &pre_selected,
-            policy,
-        )
-        .await
-        .map_err(|err| match err {
-            selection::SelectionError::Declined => {
-                flow_error("the user declined the selection".to_owned())
-            }
-            selection::SelectionError::Invalid => {
-                flow_error("invalid credential configuration".to_owned())
-            }
-        })?;
+        let selection =
+            selection::select_configurations(ctx, &params.flow_id, &offered, &pre_selected, policy)
+                .await
+                .map_err(|err| match err {
+                    selection::SelectionError::Declined => {
+                        flow_error("the user declined the selection".to_owned())
+                    }
+                    selection::SelectionError::Invalid => {
+                        flow_error("invalid credential configuration".to_owned())
+                    }
+                })?;
         let configuration_ids = selection.configuration_ids;
 
         // ── The auxiliary-data selection gate (Credential Auxiliary
@@ -502,6 +501,7 @@ impl FlowHandler for Oid4vciFlow {
                 ctx,
                 &params.flow_id,
                 &issuer_metadata,
+                &offered,
                 &token,
                 &configuration_ids,
                 dpop_key.as_ref(),
@@ -564,6 +564,7 @@ impl FlowHandler for Oid4vciFlow {
                 ctx,
                 &params.flow_id,
                 &issuer_metadata,
+                &offered,
                 &token,
                 &configuration_ids,
                 dpop_key.as_ref(),
@@ -1094,16 +1095,19 @@ async fn resume_authorization_code(
     // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
     // (privatedata-spec 2.5, §5A.3).
     privatedata::drop_malformed(&mut issuer_metadata);
-
-    // The issuer's keys, again: the resume reads and fetches them anew.
-    let issuer_keys = issuer_keys::IssuerKeys::gather(
-        ctx.http().as_ref(),
+    // The offer's configurations, resolved again before the code is spent: a configuration
+    // without the REQUIRED `format` (OpenID4VCI 1.0 §12.2.4) refuses the resume.
+    let offered = types::OfferedConfigurations::resolve(
         &issuer_metadata,
         &offer.credential_configuration_ids,
-        false,
     )
-    .await
     .map_err(|err| flow_error(err.to_string()))?;
+
+    // The issuer's keys, again: the resume reads and fetches them anew.
+    let issuer_keys =
+        issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, &offered, false)
+            .await
+            .map_err(|err| flow_error(err.to_string()))?;
 
     // Fail closed, again: the resume re-evaluates the issuer's trust.
     trust::evaluate_issuer_trust(ctx.pdp().as_ref(), &offer.credential_issuer, &issuer_keys)
@@ -1130,7 +1134,7 @@ async fn resume_authorization_code(
         &offer.credential_issuer,
         &issuer_metadata,
         &issuer_keys,
-        &offer.credential_configuration_ids,
+        &offered,
     )
     .await;
     if !entitlement.allowed {
@@ -1316,6 +1320,7 @@ async fn resume_authorization_code(
         ctx,
         &params.flow_id,
         &issuer_metadata,
+        &offered,
         &token,
         &configuration_ids,
         dpop_key.as_ref(),
@@ -1587,6 +1592,7 @@ async fn issue_the_set(
     ctx: &FlowContext,
     flow_id: &str,
     issuer_metadata: &types::IssuerMetadata,
+    offered: &types::OfferedConfigurations<'_>,
     token: &token::TokenResponse,
     configuration_ids: &[String],
     dpop_key: Option<&dpop::DpopKey>,
@@ -1621,15 +1627,11 @@ async fn issue_the_set(
             fail_coded(failures, first_reason, configuration_id, reason, None);
         };
 
-        // The configuration, from the issuer metadata the selection
-        // validated against — a selected id the metadata lacks is a
-        // per-configuration failure (it cannot happen: the selection
-        // only names resolvable ids).
-        let Some(configuration) = issuer_metadata
-            .credential_configurations
-            .get(configuration_id)
-            .cloned()
-        else {
+        // The configuration, from the offered configurations the selection
+        // validated against — a selected id they lack is a
+        // per-configuration failure (on the resume, the re-resolved
+        // metadata may no longer define a stashed id).
+        let Some(offered_configuration) = offered.get(configuration_id) else {
             fail(
                 &mut failures,
                 &mut first_reason,
@@ -1638,32 +1640,17 @@ async fn issue_the_set(
             );
             continue;
         };
-        // The credential's format is the configuration's: OpenID4VCI 1.0 §12.2.4 makes `format`
-        // REQUIRED, and the Credential Response (§8.3) carries none. A configuration without one
-        // fails before its request.
-        let Some(format) = configuration
-            .get("format")
-            .and_then(serde_json::Value::as_str)
-            .filter(|format| !format.is_empty())
-            .map(str::to_owned)
-        else {
-            fail(
-                &mut failures,
-                &mut first_reason,
-                configuration_id,
-                format!(
-                    "oid4vci: the credential configuration {configuration_id:?} names no format"
-                ),
-            );
-            continue;
-        };
+        let configuration = offered_configuration.configuration();
+        // The credential's format is the configuration's: the Credential Response (OpenID4VCI 1.0
+        // §8.3) carries none.
+        let format = offered_configuration.format();
 
         // The auxiliary-data selection gate, per configuration (#480):
         // the advertisement is read before the request — an entry the
         // wallet cannot handle or a malformed advertisement fails THIS
         // configuration's issuance, reported, never aborting the
         // others. The gate reads the advertisement alone.
-        let delivery = match auxiliary::secret_delivery_of(&configuration) {
+        let delivery = match auxiliary::secret_delivery_of(offered_configuration) {
             Ok(delivery) => delivery,
             Err(err) => {
                 // Nothing of the content in the reason.
@@ -1676,7 +1663,7 @@ async fn issue_the_set(
                 continue;
             }
         };
-        if let Err(refusal) = auxiliary::usable(&delivery, &configuration) {
+        if let Err(refusal) = auxiliary::usable(&delivery, configuration) {
             fail(
                 &mut failures,
                 &mut first_reason,
@@ -1709,7 +1696,7 @@ async fn issue_the_set(
             flow_id,
             issuer_metadata,
             configuration_id,
-            &configuration,
+            configuration,
             &delivery,
         )
         .await
@@ -1724,7 +1711,7 @@ async fn issue_the_set(
         // encrypted (privatedata-spec 5A.4).
         let delivers_secret = delivery.require_encryption || holder.secret_seed;
         let encryption_required = delivers_secret
-            || encryption_config_for(issuer_metadata, Some(&configuration))
+            || encryption_config_for(issuer_metadata, Some(configuration))
                 .as_ref()
                 .is_some_and(|config| config.required);
         // #59: the response key comes from the HOST — its
@@ -1739,7 +1726,7 @@ async fn issue_the_set(
         // delivery's — the host may decline the key only when neither
         // asks for it.
         let negotiated_encryption =
-            match encryption_config_for(issuer_metadata, Some(&configuration)) {
+            match encryption_config_for(issuer_metadata, Some(configuration)) {
                 Some(config) => {
                     encryption::negotiate_with_host(
                         ctx.host().as_ref(),
@@ -1782,7 +1769,7 @@ async fn issue_the_set(
                 key_preference,
                 proof_types,
                 holder: &holder,
-                format: &format,
+                format,
             },
         )
         .await;
@@ -1817,7 +1804,7 @@ async fn issue_the_set(
 
         issued.push(IssuedCredential {
             configuration_id: configuration_id.clone(),
-            format,
+            format: format.to_owned(),
             response,
             notification_members,
         });

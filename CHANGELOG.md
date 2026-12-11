@@ -1905,7 +1905,19 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `main` copied the response's `format`, so it reported an empty `format` against a 1.0 issuer.
   - A response `format` that differs from the configuration's fails the issuance, and the reason
     names both formats.
-  - A configuration without a `format` fails before its Credential Request.
+  - An offered configuration without a `format` refuses the flow before the token request, so the
+    grant stays unspent. The reason names the configuration. `main` issued that credential and
+    reported `""` as its `format`.
+  - engine-core resolves the offered configurations once, before the grant. The result is an
+    `OfferedConfigurations`, and each of its `OfferedConfiguration`s has a `format`. These
+    functions take it in place of the offered ids:
+    - `IssuerKeys::gather`;
+    - `entitlement::check_entitlement`;
+    - `selection::select_configurations` and `selection::available_of`, which also drop the
+      metadata.
+
+    `auxiliary::secret_delivery_of` takes one `OfferedConfiguration` in place of the raw
+    configuration.
   - engine-core's `CredentialResponse` drops `format_specific`. It held a copy of the response's
     `format`, and no code read it.
 

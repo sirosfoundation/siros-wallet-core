@@ -32,7 +32,7 @@ use serde_json::Value;
 use siros_zkp_catalogues::attestation::SeedLocation;
 
 use crate::claims_path::{ClaimsPath, ClaimsPathError};
-use crate::oid4vci::types::CredentialFormat;
+use crate::oid4vci::types::{CredentialFormat, OfferedConfiguration};
 
 /// The one `credential_metadata` member that carries Credential Auxiliary
 /// Data in a response. It MUST NOT appear in issuer metadata (§7).
@@ -165,7 +165,10 @@ impl SecretDeliveryError {
 /// §7 rule that `auxiliary_data` MUST NOT appear in the issuer's
 /// `credential_metadata`. An absent advertisement is the zero value; a
 /// malformed one fails closed.
-pub fn secret_delivery_of(configuration: &Value) -> Result<SecretDelivery, SecretDeliveryError> {
+pub fn secret_delivery_of(
+    offered: &OfferedConfiguration<'_>,
+) -> Result<SecretDelivery, SecretDeliveryError> {
+    let configuration = offered.configuration();
     let mut delivery = SecretDelivery::default();
 
     // §7: auxiliary_data MUST NOT appear in the issuer's
@@ -202,10 +205,7 @@ pub fn secret_delivery_of(configuration: &Value) -> Result<SecretDelivery, Secre
     // (OpenID4VCI 1.0 Appendix C), and the type which locations hold
     // aes-128 commitments the wallet opens (§4.1.2).
     let shape = Shape {
-        format: configuration
-            .get("format")
-            .and_then(Value::as_str)
-            .and_then(CredentialFormat::from_identifier),
+        format: CredentialFormat::from_identifier(offered.format()),
         credential_type: configuration
             .get("doctype")
             .or_else(|| configuration.get("vct"))

@@ -14,7 +14,7 @@ use x509_cert::der::Decode;
 use super::issuer::MAX_METADATA_BYTES;
 use super::signed_metadata::MetadataSigner;
 use super::signed_metadata::ISSUER_ACTION;
-use super::types::{CredentialFormat, IssuerMetadata};
+use super::types::{CredentialFormat, IssuerMetadata, OfferedConfiguration, OfferedConfigurations};
 
 /// A member of the issuer metadata that names the issuer's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,27 +191,15 @@ struct OfferedFormats {
 }
 
 impl OfferedFormats {
-    /// The formats of the configurations `offered`. An id the metadata does not hold offers
-    /// nothing.
-    fn of(metadata: &IssuerMetadata, offered: &[String]) -> Self {
-        let mdoc = |configuration: &Value| {
-            configuration
-                .get("format")
-                .and_then(Value::as_str)
-                .and_then(CredentialFormat::from_identifier)
+    /// The formats of the configurations `offered`.
+    fn of(offered: &OfferedConfigurations<'_>) -> Self {
+        let mdoc = |configuration: &OfferedConfiguration<'_>| {
+            CredentialFormat::from_identifier(configuration.format())
                 == Some(CredentialFormat::MsoMdoc)
         };
-        let configurations: Vec<&Value> = offered
-            .iter()
-            .filter_map(|id| metadata.credential_configurations.get(id))
-            .collect();
         Self {
-            mdoc: configurations
-                .iter()
-                .any(|configuration| mdoc(configuration)),
-            other: configurations
-                .iter()
-                .any(|configuration| !mdoc(configuration)),
+            mdoc: offered.iter().any(mdoc),
+            other: offered.iter().any(|configuration| !mdoc(configuration)),
         }
     }
 }
@@ -251,10 +239,10 @@ impl IssuerKeys {
     pub async fn gather(
         http: &dyn HttpClient,
         metadata: &IssuerMetadata,
-        offered: &[String],
+        offered: &OfferedConfigurations<'_>,
         allow_plaintext: bool,
     ) -> Result<Self, KeySourceRefusal> {
-        let formats = OfferedFormats::of(metadata, offered);
+        let formats = OfferedFormats::of(offered);
         let signer = metadata.signer.clone();
         let mut iacas = if formats.mdoc {
             published_iacas(http, metadata, allow_plaintext).await?

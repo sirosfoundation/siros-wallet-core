@@ -236,7 +236,9 @@ impl engine_ports::HttpClient for NoFetch {
 
 /// The issuer's keys of `metadata`, gathered as the flow gathers them.
 async fn keys_of(metadata: &IssuerMetadata) -> IssuerKeys {
-    IssuerKeys::gather(&NoFetch, metadata, &[], false)
+    let offered = engine_core::oid4vci::types::OfferedConfigurations::resolve(metadata, &[])
+        .expect("an empty offer resolves");
+    IssuerKeys::gather(&NoFetch, metadata, &offered, false)
         .await
         .expect("the keys gather")
 }
