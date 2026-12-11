@@ -9,15 +9,17 @@ All notable changes to this workspace. The format follows
 
 - engine-adapter-server refuses to start when `ENGINE_METADATA_TYPE`, or `metadata_type` in the
   `ENGINE_CONFIG` file, names no issuer metadata policy. The error names the accepted values:
-  `prefer-signed`, `require-signed`, `prefer-unsigned`, `require-unsigned` and `any`. The server
-  ran `prefer-signed` for an unknown name. `Config::from_env` answers a `Result`, and
+  `prefer-signed`, `require-signed`, `prefer-unsigned`, `require-unsigned` and `any`. `main` ran
+  `prefer-signed` for every name: its flow fixed the policy, and the server's setting reached no
+  flow. `Config::from_env` answers a `Result`, and
   `Config::metadata_type` is a `MetadataType`. engine-adapter-wasm's refusal of a `policy` value
   names the accepted values too.
 - engine-adapter-server refuses to start when `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` or
   `ENGINE_ALLOW_PLAINTEXT` names no yes-or-no value. Each accepts `true`, `yes`, `on`, `1`,
   `false`, `no`, `off` and `0`, in any case, and the error names them. `main` read every other
   value as `false`.
-- `ENGINE_METADATA_TYPE` and the two flags read their value without the surrounding whitespace.
+- `ENGINE_METADATA_TYPE` reads its value without the surrounding whitespace, as `main` reads the
+  two flags.
 - engine-adapter-wasm refuses a `kv` that gives some of `get`, `put` and `del`, and the refusal
   names each one it lacks. `main` kept the records of a missing callback in the engine's memory.
   With G12's session records, a `kv` without `del` would delete a closed session's record in
@@ -88,7 +90,7 @@ agreement:
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
 - An empty `sessions.json` stops the server's start, as a file that does not parse does. `main`
-  read it as the empty store (`wmp-core/src/persistence.rs`).
+  read it as the empty store (`main`'s `wmp-core/src/session.rs:397`).
 - wmp-mls refuses a certificate chain given as `Some(vec![])`. `main` built a basic credential
   for it.
 - wmp-member drops `key_public`, `leaf_public_key` and `PublicKey`. The binding comes from the
@@ -159,13 +161,16 @@ Each one waits for Leif Johansson:
 - The MCP tools' `-32602` for a `wmp.session_id` that is no string (744d80f5). `main` reads it as
   no session (`engine-adapter-server/src/mcp_tools.rs:195`).
 - `POST /wmp/invitation`'s `-32700` for a body that is no JSON, and its `-32602` for a member of the
-  wrong type or a `ttl_secs` that is not positive (7d81465a). `main` mints with the default TTL.
+  wrong type or a `ttl_secs` that is not positive (7d81465a). `main` refuses a body that is no
+  JSON object with `-32602`. It mints with the default TTL for a `ttl_secs` that is no positive
+  integer.
 - `InvitationStore::consume`'s `Result<Option<Invitation>, _>` and `validate_invitation_nonce`
   (cf7638df).
 - The typed `InvitationError` variants, and every store's refusal of an invitation without a
-  readable `expires_at` (wmp-invitation §2.1; 2ac9fdfb). `main` reads such an invitation as
-  unexpired (`wmp-core/src/invitation.rs:117`). Its Valkey store keeps it for an hour
-  (`engine-adapter-server/src/valkey_stores.rs:411`).
+  readable `expires_at` (wmp-invitation §2.1; 2ac9fdfb). `main` reads an invitation without
+  `expires_at` as unexpired, and one with an unreadable `expires_at` as expired
+  (`wmp-core/src/invitation.rs:117`). Its Valkey store keeps either for an hour
+  (`engine-adapter-server/src/valkey_stores.rs:411`; `main`'s `:357`).
 - `ENGINE_SWEEP_INTERVAL_SECS` and `EngineServer::spawn_sweeper` (8f8086d1, 86e72b72). `main`
   sweeps every 60 s through `spawn_lifecycle_sweeps`.
 - `ValkeySessionStore`'s sorted-set index `engine:session-expiry`, with one `ZREMRANGEBYSCORE` per
@@ -179,7 +184,8 @@ Each one waits for Leif Johansson:
   `main`'s `ProofPayload::canonical_bytes` writes `ath` last, where RFC 8785 §3.2.3 sorts it first
   (`wmp-core/src/proof.rs:67`).
 - engine-adapter-server's `Host::for_session` (6a3a153e). `main`'s `host_bridge::FlowSessions` keys
-  a flow's session by the flow id alone (`engine-adapter-server/src/host_bridge.rs:96`).
+  a flow's session by the flow id alone (`engine-adapter-server/src/host_bridge.rs:96`; `main`'s
+  `:93`).
 - A session clock that cannot read the time answers an error (874a1692). `main`'s `system_clock`
   logs the failure and answers unix time 0 (`engine-adapter-server/src/handler.rs:1112`). An
   expired session then passes the expiry checks of the peer, the MCP tools and the session
@@ -241,8 +247,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - #362's anchors, `jti` cache, chain bound and principal gate take no configuration. `EngineServer`
   builds `DpopVerifier::new()` (`engine-adapter-server/src/lib.rs:297`, `:400`). Only tests call
   `PrincipalGate::admit` (`wmp-core/src/principal_gate.rs:73`).
-- #362 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s 28e688b9 reverted
-  the same rewrite, which a local suite run had made.
+- #362's 5517f659 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s earlier
+  28e688b9 had reverted another rewrite of the file, which a local suite run had made.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
   of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
   `engine-adapter-sdk/src/engine.rs:429`).
@@ -356,8 +362,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
   - The ES256 or ES384 signature must verify under the key of the `x5c` leaf. The leaf's
     validity window must enclose the server's now.
-  - The `x5c` chain holds at most `DpopVerifier::max_chain_len` certificates:
-    `DEFAULT_MAX_CHAIN_LEN`, 4, unless a deployment raises it.
+  - The `x5c` chain holds at most `DpopVerifier::max_chain_len` certificates,
+    `DEFAULT_MAX_CHAIN_LEN` (4) by default. The server offers no setting for it.
   - `DpopVerifier::with_anchors` sets the `wmp_core::anchor::Anchor`s (§8.2.2). The chain must
     then end in an anchor's pinned root, and each link's signature must verify. The leaf's SAN
     identifiers must sit inside that anchor's entries.
@@ -1436,14 +1442,16 @@ These points wait for Leif Johansson, and this release changes no code for them:
   (`AnswerError::Unlisted`).
 - `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
   `check_request` takes the route's encryption keys as an argument.
-- `SessionStore::get` answers `Result<Option<Session>, StoreError>`. So do `Peer::session` and
-  `PeerContext::session`. `PeerContext::version_for` answers `Result<String, HandlerError>`.
+- `SessionStore::get` and `Peer::session` answer `Result<Option<Session>, StoreError>`.
+  `PeerContext::session` answers `Option<Session>`, and reads a store failure as an absent
+  session.
   A request whose session the store fails to read answers `-32603`. An absent session answers
   `-31000`.
   `GET /readyz` answers `503` when the session store fails a `list`.
 - `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
-  write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
-  store lacks, so `SessionService` and the peer run their in-process fallbacks only then.
+  write or a failed Valkey command. `StoreError::Unsupported` reports an operation that the store
+  lacks, and `SessionService` and the peer run their in-process fallbacks for it. `SessionService`
+  also answers it for its own poisoned stripe lock (`wmp-core/src/sessionservice.rs:671`).
 - `SessionStore::rotate_resumption_token` refuses an empty replacement token, or one equal to the
   old token, as `InvalidNewToken`. It checks the session expiry, the old token in constant time
   and the token's own expiry (core §4.5.2).
@@ -1452,21 +1460,19 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `NoSuchSession` and `TokenMismatch` where the rule names them.
 - `wmp_core::authzen::Decision::parse` reads an AuthZEN evaluation response (Authorization API 1.0
   §5.5, §6.2). It refuses an answer without a boolean `decision` or with a non-object `context`.
-  `BackendProxyPdp` and wmp-member's `SpocpPdp` read their PDP through it. `BackendProxyPdp`
-  answers a `PdpError` where it read a missing decision as untrusted. `SpocpPdp` denies on an HTTP
-  error status.
+  `BackendProxyPdp` reads its PDP through it, and answers a `PdpError` where it read a missing
+  decision as untrusted.
 - `wmp_core::binding::prove_leaf_key`, behind the feature `binding`, proves that a signer holds a
   leaf certificate's key (RFC 9420 §5.3). The signer signs a probe that the certificate's key
   verifies.
 - wmp-mls's `OpenMlsProvider::for_identity_with_certificate_and_key` refuses a key that is not the
-  leaf's, and a chain without a key. `for_identity_with_certificate` leaves: it signed with a fresh
-  Ed25519 key beside the certificate. `OpenMlsProvider::cipher_suite` names the suite of the signer.
+  leaf's, and a chain without a key. `main` signed such a chain with a fresh Ed25519 key.
+  `OpenMlsProvider::cipher_suite` names the suite of the signer.
 - wmp-member reads the binding from the provider. `key_public`, `leaf_public_key` and `PublicKey`
   leave.
-- The server's participant credentials, PEM and PKCS#11, prove their key through
-  `wmp_core::binding`.
 - The server signs an invitation as the detached JWS of wmp-invitation §2.3: compact
-  `protected..signature`, `b64: false`, `crit: ["b64"]`, and the `kid` of its `/wmp/jwks` entry.
+  `protected..signature`, `b64: false`, `crit: ["b64"]`, and the `kid` `<sender>#<thumbprint>`,
+  whose fragment is the `kid` of its `/wmp/jwks` entry.
   `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`.
   `InvitationKey::verify` answers `InvitationError::Signature` for each check that fails.
 - `FileSessionStore::open` answers `StoreError::Backend`, naming the path, for a file that does
@@ -1537,8 +1543,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `x509-cert`, `der`, `p256` and `p384`.
 - `siros-wallet-state` holds its own errors and timestamp.
 - `clippy.toml` disallows `BTreeMap` and `BTreeSet`, and `split_off` and
-  `split_at` on vectors, strings, slices and `str`. `wmp-core` and
-  `engine-conformance` keep their ordered maps under `#[expect]`.
+  `split_at` on vectors, strings, slices and `str`. `wmp-core`, `wmp-mls` and
+  `engine-conformance` keep their ordered maps under `#[expect]`. engine-adapter-server allows
+  the lint at its crate root.
 - `scripts/check_panic_sites.py` reads a `const` item's initialiser and an
   inline `const` block as build-time code.
 - `engine-adapter-wasm`'s mini host builds its presentations itself. The
@@ -1749,7 +1756,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
   one byte, and a length beyond 16383 was clamped. The provider refuses an empty chain.
 - `POST /wmp/invitation` refuses a body that is not a JSON object with `-32602`. A `ttl_secs` that
   is absent, no integer or not positive gives the configured TTL. A request without valid
-  credentials answers `401` (wmp-transport §4.3.1). A server failure answers `500`.
+  credentials answers `401` (wmp-transport §4.3.1). A server failure answers `500`. A session
+  store or a replay cache that cannot answer gives `503`.
 - `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
   file, renames it over the store file and, on unix, syncs the directory. The store answers only
   after that. A `FileSessionStore` write that fails leaves the memory as the file holds it: the old
