@@ -429,6 +429,51 @@ impl FlowRuntime {
         )))
     }
 
+    /// Runs a `wmp.flow.start` through the whole of the peer's flow-start gate. An adapter that
+    /// hands each start to the runtime without its peer calls it. The runtime's peer
+    /// ([`FlowRuntime::peer`]) holds the gate's state. The steps follow wmp-core's
+    /// `Peer::dispatch_flow_start` for a start that the peer's handler runs:
+    /// 1. `Peer::reserve_flow_start` reserves the start's `flow_id` in its session (wmp-core
+    ///    §6.2). A repeated start of a live flow answers the peer's acknowledgement.
+    /// 2. [`FlowRuntime::admit_start`] applies the session half of the gate at `now`.
+    /// 3. [`FlowRuntime::start_flow`] runs the start.
+    /// 4. `Peer::finish_flow_start` ends the reservation. A start that failed returns its
+    ///    `flow_id` to the session.
+    ///
+    /// An adapter whose peer dispatches the start calls [`FlowRuntime::start_flow`]. That peer
+    /// has reserved the `flow_id` already.
+    ///
+    /// # Errors
+    ///
+    /// - `-31006` with `data` `{"reason": "flow_id_in_use", "retryable": false}` when the
+    ///   session already used the `flow_id`, live or ended;
+    /// - each refusal of [`FlowRuntime::admit_start`] and [`FlowRuntime::start_flow`];
+    /// - `-32603` when the peer's registry fails, or when the start's result does not serialize.
+    pub async fn start_flow_gated(
+        &self,
+        ctx: &RequestContext,
+        params: &FlowStartParams,
+        now: i64,
+    ) -> Result<serde_json::Value, HandlerError> {
+        let peer = self.peer();
+        if let wmp_core::peer::FlowStartReservation::Duplicate(ack) =
+            peer.reserve_flow_start(ctx, params)?
+        {
+            return Ok(ack);
+        }
+        let started = match self.admit_start(ctx, params, now) {
+            Ok(()) => self.start_flow(ctx, params).await,
+            Err(refused) => Err(refused),
+        };
+        peer.finish_flow_start(&params.flow_id, started.is_ok())?;
+        serde_json::to_value(started?).map_err(|err| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": format!("the start's result: {err}") })),
+            ))
+        })
+    }
+
     /// Handles a `wmp.flow.start`: finds the family, checks the capability
     /// gate, and runs the start.
     pub async fn start_flow(

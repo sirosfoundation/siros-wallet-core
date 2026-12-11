@@ -92,7 +92,7 @@ agreement:
   client's to persist".
 - Should a failed write of a session's record to the page's `kv` roll back the session method's
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
-  (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:276`).
+  (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:275`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
   start of each request (`engine-adapter-wasm/src/lib.rs:214`; `dispatch.rs:172`). With the
   page's `now`, the flows read that time too, for the whole request (`ports.rs`, `PageNow`).
@@ -185,6 +185,22 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   On `main`, both hand the start to the runtime directly (`main`'s
   `engine-adapter-wasm/src/dispatch.rs:148-155` and `engine-adapter-sdk/src/engine.rs:380-390`).
   There, a start runs on an expired session, and a missing session answers `-31005`.
+
+  engine-adapter-wasm's dispatcher also applies the registry's `flow_id_in_use` rule (wmp-core
+  §6.2), as does engine-adapter-headless's `POST /present`. Each start reserves its `flow_id` on
+  the adapter's own peer, as `Peer::dispatch_flow_start` does (`FlowRuntime::start_flow_gated`;
+  `Peer::reserve_flow_start`, `Peer::finish_flow_start`):
+  - a start with a `flow_id` already used in the session, live or ended, answers `-31006` with
+    `{"reason": "flow_id_in_use", "retryable": false}`;
+  - the flow that holds the id stays untouched;
+  - a start that fails returns its `flow_id` to the session.
+
+  The dispatcher's `wmp.session.close` runs `Peer::close_session`, which forgets the session's flow
+  ids. On `main`, the dispatcher and the headless start hand the start to the runtime directly
+  (`main`'s `engine-adapter-wasm/src/dispatch.rs:148-155`, `engine-adapter-headless/src/api.rs:397`).
+  There, a second start with a live flow's `flow_id` replaces the flow's runtime entry, its KV
+  registry record and its authorization-code stash. A poisoned registry lock now answers a start
+  `-32603`. `main` answered it `-31006` `flow_id_in_use` (`main`'s `wmp-core/src/registry.rs:275`).
 - A flow id is scoped to its session (wmp-core §6.2; 6a3a153e). The engine runtime keys its
   flows, its KV registry, the authorization-code stash and the notification contexts by the
   session and the flow id. An action from another session answers `-31006` with the reason
@@ -276,7 +292,7 @@ Each one waits for Leif Johansson:
   failure and mints from zero bytes (`engine-adapter-server/src/handler.rs:1160`). Its mailbox
   then drops each later delivery as a repeat (`mailbox.rs:94`).
 - A failed `wmp.message.deliver` request answers an error (416203d2). `main`'s handler returns
-  nothing, and the peer answers `{}` (`wmp-core/src/peer.rs:920`; `main`'s `:925`).
+  nothing, and the peer answers `{}` (`wmp-core/src/peer.rs:931`; `main`'s `:925`).
 - A close whose delete fails answers `-32603` (db328d08). `main` discards the delete's error
   without a log (`wmp-core/src/sessionservice.rs:431`).
 - An MLS group create that names no session is refused (37181108). `main` records the group under
@@ -301,7 +317,7 @@ Each one waits for Leif Johansson:
 
 These points wait for Leif Johansson, and this release changes no code for them:
 - V14: a store read that fails in `wmp.session.close` runs no close hook and reports nothing
-  (`wmp-core/src/peer.rs:1605-1613`; `main`'s `:1594`). The review's scenario: "the first read
+  (`wmp-core/src/peer.rs:1667-1675`; `main`'s `:1594`). The review's scenario: "the first read
   fails transiently; `session_close` removes the session; the second read answers `Ok(None)`;
   flows are forgotten and no close hook runs".
 - The closed-set refusal's shape. The 17 `flow-select-credentials-refused-*` vectors end the
@@ -317,7 +333,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - #362's 5517f659 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s earlier
   28e688b9 had reverted another rewrite of the file, which a local suite run had made.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
-  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:232`;
+  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:231`;
   `engine-adapter-sdk/src/engine.rs:437`).
 - `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
   list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
@@ -328,9 +344,12 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
-  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:434`).
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:479`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
-  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:355`).
+  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:354`).
+- `SessionService::new` reports a missing entropy source as `ConfigError::MissingStore`
+  (`wmp-core/src/sessionservice.rs:207`; `main`'s `:207`). `ConfigError` is not
+  `#[non_exhaustive]`, so a `MissingEntropy` variant breaks each exhaustive match outside wmp-core.
 
 ### Security
 

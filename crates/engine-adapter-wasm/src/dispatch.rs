@@ -123,7 +123,7 @@ impl Dispatcher {
         let peer = wmp_core::peer::PeerBuilder::new(session_handler.clone())
             .session_store(store.clone())
             // The peer's own flow-start gate reads this clock. The dispatcher hands each start
-            // to the runtime, so `FlowRuntime::admit_start` applies the same gate.
+            // to the runtime, so `FlowRuntime::start_flow_gated` applies the same gate.
             .clock(clock.clone())
             // The Longfellow zkp proofs are ~620KB; the JWE-wrapped
             // presentation is ~1.1MB. The default 1MB peer message cap
@@ -203,7 +203,9 @@ impl Dispatcher {
             }
             ("wmp.session.close", _) => {
                 let params: SessionCloseParams = Self::typed(params)?;
-                self.sessions.session_close(&ctx, &params);
+                // The peer's close forgets the flow ids that the flow-start gate keeps for the
+                // session.
+                self.runtime.peer().close_session(&ctx, &params);
                 if let Some(session) = &ctx.session {
                     self.save(&session.id).await?;
                 }
@@ -221,13 +223,10 @@ impl Dispatcher {
             }
             ("wmp.flow.start", _) => {
                 let params: FlowStartParams = Self::typed(params)?;
-                self.runtime
-                    .admit_start(&ctx, &params, self.page_clock.now())?;
-                self.runtime
-                    .start_flow(&ctx, &params)
-                    .await
-                    .map(|result| serde_json::to_value(&result).unwrap_or_default())
-                    .map_err(DispatchError::from)
+                Ok(self
+                    .runtime
+                    .start_flow_gated(&ctx, &params, self.page_clock.now())
+                    .await?)
             }
             ("wmp.flow.action", _) => {
                 let params: FlowActionParams = Self::typed(params)?;

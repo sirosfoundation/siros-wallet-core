@@ -33,6 +33,16 @@ fn internal(text: String) -> ApiError {
     (axum::http::StatusCode::INTERNAL_SERVER_ERROR, text)
 }
 
+/// The system clock in unix seconds. A clock that reads before the epoch, or beyond `i64`,
+/// answers the internal error.
+fn unix_now() -> Result<i64, ApiError> {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| internal(format!("the system clock reads before the epoch: {e}")))?;
+    i64::try_from(since.as_secs())
+        .map_err(|e| internal(format!("the system clock reads beyond i64 seconds: {e}")))
+}
+
 /// The shared state the routes see.
 #[derive(Clone)]
 pub struct Api {
@@ -292,11 +302,7 @@ impl Api {
         // same store answers loudly.
         if let Some(id) = self.session_id.lock().await.clone() {
             if let Ok(Some(session)) = SessionStore::get(&*self.server.store, &id) {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or_default();
-                if !session.is_expired(now) {
+                if !session.is_expired(unix_now()?) {
                     return Ok(session);
                 }
             }
@@ -393,10 +399,11 @@ async fn present(
         sender: api.participant_id.clone(),
         ..RequestContext::default()
     };
-    let result = api
+    // The start runs without the peer's dispatch, so it passes the peer's flow-start gate here.
+    let started = api
         .server
         .runtime
-        .start_flow(&ctx, &params)
+        .start_flow_gated(&ctx, &params, unix_now()?)
         .await
         .map_err(|e| {
             internal(format!(
@@ -405,7 +412,7 @@ async fn present(
         })?;
     Ok(Json(json!({
         "flow_id": flow_id,
-        "started": serde_json::to_value(&result).unwrap_or(json!({})),
+        "started": started,
     })))
 }
 

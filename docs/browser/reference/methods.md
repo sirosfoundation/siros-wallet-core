@@ -49,7 +49,7 @@ The result holds the next `resumption_token`.
 
 | Parameter | Value |
 | --- | --- |
-| `flow_id` | The page's identifier of the flow, unique in the session. |
+| `flow_id` | The page's identifier of the flow, unique in the session. A start with a `flow_id` already used in the session, live or ended, rejects with `-31006`. |
 | `flow_type` | `oid4vci`, `oid4vp` or `credential_notification`. |
 | `params` | The flow's start, by `flow_type`: see below. |
 
@@ -204,5 +204,5 @@ the cause.
 | `-31000` | A resume of an unknown session, or with a wrong resumption token. Also a flow start that names a session the engine does not hold. |
 | `-31001` | A resume of an expired session or token. Also a flow start on an expired session. |
 | `-31005` | An unknown `flow_type`, a flow start that names no session, or a start whose session did not negotiate the capability. |
-| `-31006` | A flow that failed. Also an action or a cancel on an unknown flow. |
+| `-31006` | A flow that failed. Also an action or a cancel on an unknown flow. Also a flow start with a `flow_id` already used in the session: `data` is `{reason: "flow_id_in_use", retryable: false}`. |
 | `-31013` | A WMP version that the engine does not support. `data.supported_versions` lists `0.1`. |
