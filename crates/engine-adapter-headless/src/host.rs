@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use siros_ts12::AmrMethod;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
-    DpopProofResult, Host, HostError, MatchParams, MatchResult, SignParams, SignResult,
-    SigningKeyParams, SigningKeyResult, VpParams, VpResult, VpSelection,
+    DpopProofResult, Host, HostError, MatchParams, MatchResult, SignParams, SignPurpose,
+    SignResult, SigningKeyParams, SigningKeyResult, VpParams, VpResult, VpSelection,
 };
 
 use crate::policy::ConsentPolicy;
@@ -62,6 +64,43 @@ impl HeadlessHost {
     }
 }
 
+/// Checks that `to_sign` is a JWS Signing Input (RFC 7515 §5.1):
+/// `BASE64URL(header) '.' BASE64URL(payload)`, both JSON objects, and the header's `typ` and `alg`
+/// are `typ` and `alg`.
+fn jws_signing_input(to_sign: &[u8], typ: &str, alg: &str) -> Result<(), HostError> {
+    let refused = |why: &str| {
+        Err(HostError::Cannot(format!(
+            "the {typ} sign ask's bytes: {why}"
+        )))
+    };
+    let Ok(text) = std::str::from_utf8(to_sign) else {
+        return refused("not UTF-8");
+    };
+    let Some((header, payload)) = text.split_once('.') else {
+        return refused("no '.' separates the header and the payload");
+    };
+    let object = |segment: &str| {
+        URL_SAFE_NO_PAD
+            .decode(segment)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+            .filter(serde_json::Value::is_object)
+    };
+    let Some(header) = object(header) else {
+        return refused("the header is no base64url JSON object");
+    };
+    if object(payload).is_none() {
+        return refused("the payload is no base64url JSON object");
+    }
+    if header.get("typ").and_then(serde_json::Value::as_str) != Some(typ) {
+        return refused("the header's typ differs");
+    }
+    if header.get("alg").and_then(serde_json::Value::as_str) != Some(alg) {
+        return refused("the header's alg is not the ask's algorithm");
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl Host for HeadlessHost {
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
@@ -72,7 +111,25 @@ impl Host for HeadlessHost {
         }
     }
 
+    /// Signs an issuance's JWS: the key proof (OpenID4VCI 1.0 Appendix F.1) or the client
+    /// assertion (RFC 7523 §2.2). The headless holder's presentations go through `request_vp`,
+    /// which its presenter signs, so every other purpose is refused. The bytes must be the
+    /// purpose's JWS Signing Input, whose header names the purpose's `typ` and the ask's `alg`.
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        let typ = match params.purpose {
+            SignPurpose::KeyProof => "openid4vci-proof+jwt",
+            SignPurpose::ClientAssertion => "JWT",
+            SignPurpose::DpopProof
+            | SignPurpose::SdJwtKeyBinding
+            | SignPurpose::MdocDeviceAuthentication
+            | SignPurpose::ZkpStatement => {
+                return Err(HostError::Cannot(format!(
+                    "the headless holder signs no {:?}",
+                    params.purpose
+                )));
+            }
+        };
+        jws_signing_input(&params.to_sign, typ, &params.algorithm)?;
         let kid = params.key_id.as_deref().unwrap_or_default();
         let signature = self
             .wscd
