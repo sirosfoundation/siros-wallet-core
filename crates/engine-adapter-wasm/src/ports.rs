@@ -218,23 +218,30 @@ impl HttpClient for JsFetchHttp {
 /// The wallet's UI callbacks behind the Host port. Every callback
 /// returns a Promise; the ask's parameters are plain JS objects of
 /// the same shape the serde types serialize to.
+///
+/// The engine asks `match`, `consent`, `txCode`, `openAuthorization`, `vp`, `dpopProof` and
+/// `attestation` whether or not the page gave them. The ask of an absent one fails at once with
+/// [`HostError::Cannot`], as a callback's rejection does.
 pub struct JsHost {
-    #[allow(missing_docs)]
+    /// `sign(params) -> Promise<{signature}>`: the key proofs, the client assertion, and the core
+    /// path's presentations.
     pub sign: js_sys::Function,
-    #[allow(missing_docs)]
-    pub r#match: js_sys::Function,
-    #[allow(missing_docs)]
-    pub consent: js_sys::Function,
-    #[allow(missing_docs)]
-    pub tx_code: js_sys::Function,
-    #[allow(missing_docs)]
-    pub open_authorization: js_sys::Function,
-    #[allow(missing_docs)]
-    pub vp: js_sys::Function,
-    #[allow(missing_docs)]
-    pub dpop_proof: js_sys::Function,
-    #[allow(missing_docs)]
-    pub attestation: js_sys::Function,
+    /// `match(params) -> Promise<{selections}>` of `main`'s path.
+    pub r#match: Option<js_sys::Function>,
+    /// `consent(params) -> Promise<{consented}>` of `main`'s path.
+    pub consent: Option<js_sys::Function>,
+    /// `txCode({flow_id}) -> Promise<string>`: the pre-authorized grant's transaction code.
+    pub tx_code: Option<js_sys::Function>,
+    /// `openAuthorization({flow_id, url}) -> Promise<void>`: the authorization-code grant's
+    /// navigation.
+    pub open_authorization: Option<js_sys::Function>,
+    /// `vp(params) -> Promise<{vp_token, refusal?}>` of `main`'s path.
+    pub vp: Option<js_sys::Function>,
+    /// `dpopProof(params) -> Promise<{proof}>`. Without an answer, the engine's DPoP key signs.
+    pub dpop_proof: Option<js_sys::Function>,
+    /// `attestation(params) -> Promise<{wia, pop}>`: the OAuth client attestation. Without an
+    /// answer, the requests go without one.
+    pub attestation: Option<js_sys::Function>,
     /// The optional `progress(payload)`, which the engine calls on no flow: each flow's
     /// progress reaches the page through the config's `onNotification`.
     pub progress: Option<js_sys::Function>,
@@ -388,6 +395,21 @@ impl JsHost {
 }
 
 impl JsHost {
+    /// Calls a callback the engine asks whether or not the page gave it. The ask of an absent
+    /// one, named `name`, fails at once with [`HostError::Cannot`], as a rejection does.
+    async fn given<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        name: &str,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        match function {
+            Some(function) => Self::call(function, ask).await,
+            None => Err(host_error(format!(
+                "the page did not provide the {name} host callback"
+            ))),
+        }
+    }
+
     /// Calls an optional callback; an absent one is an unanswered port.
     async fn optional<T: serde::de::DeserializeOwned + Send + 'static>(
         function: Option<&js_sys::Function>,
@@ -460,18 +482,18 @@ impl Host for JsHost {
     }
 
     async fn request_match(&self, params: MatchParams) -> Result<MatchResult, HostError> {
-        Self::call(&self.r#match, &params).await
+        Self::given(self.r#match.as_ref(), "match", &params).await
     }
 
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
-        Self::call(&self.consent, &params).await
+        Self::given(self.consent.as_ref(), "consent", &params).await
     }
 
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
         let ask = FlowAsk {
             flow_id: flow_id.to_owned(),
         };
-        Self::call(&self.tx_code, &ask).await
+        Self::given(self.tx_code.as_ref(), "txCode", &ask).await
     }
 
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
@@ -479,25 +501,25 @@ impl Host for JsHost {
             flow_id: flow_id.to_owned(),
             url: url.to_owned(),
         };
-        Self::call(&self.open_authorization, &ask).await
+        Self::given(self.open_authorization.as_ref(), "openAuthorization", &ask).await
     }
 
     async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
-        Self::call(&self.vp, &params).await
+        Self::given(self.vp.as_ref(), "vp", &params).await
     }
 
     async fn request_dpop_proof(
         &self,
         params: DpopProofParams,
     ) -> Result<DpopProofResult, HostError> {
-        Self::call(&self.dpop_proof, &params).await
+        Self::given(self.dpop_proof.as_ref(), "dpopProof", &params).await
     }
 
     async fn request_attestation(
         &self,
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
-        Self::call(&self.attestation, &params).await
+        Self::given(self.attestation.as_ref(), "attestation", &params).await
     }
 
     async fn request_holder_commitment(

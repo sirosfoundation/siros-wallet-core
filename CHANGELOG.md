@@ -1693,6 +1693,10 @@ These points wait for Leif Johansson, and this release changes no code for them:
   left them on the browser's time.
 - The `txCode` ask names the started flow in `flow_id`. It named `"oid4vci-token"`, as `main`'s
   does (`main`'s `engine-core/src/oid4vci/token.rs:129`).
+- engine-adapter-wasm builds under a Content Security Policy without `'unsafe-eval'`. Its
+  constructor built a stand-in for each missing host callback with `new Function`, as `main`'s
+  does. Such a policy refuses `new Function`. The ask of a missing callback fails at once, as the
+  stand-in's rejection did.
 - The engine verifies the host's signature under every holder key the formats register, where it
   verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
   one, ended with an error after the End-User's consent. The registration refuses a key the check

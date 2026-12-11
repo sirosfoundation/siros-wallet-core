@@ -321,13 +321,13 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
     );
     let host = JsHost {
         sign: noop.clone(),
-        r#match,
-        consent: noop.clone(),
-        tx_code: noop.clone(),
-        open_authorization: noop.clone(),
-        vp: noop.clone(),
-        dpop_proof: noop.clone(),
-        attestation: noop,
+        r#match: Some(r#match),
+        consent: Some(noop.clone()),
+        tx_code: Some(noop.clone()),
+        open_authorization: Some(noop.clone()),
+        vp: Some(noop.clone()),
+        dpop_proof: Some(noop.clone()),
+        attestation: Some(noop),
         progress: None,
         signing_key: None,
         credential_selection: None,
@@ -400,13 +400,13 @@ async fn a_rejection_marked_declined_is_the_end_users_decline() {
         js_sys::Function::new_with_args("params", "return Promise.resolve({ selections: [] })");
     let host = |consent: &str| JsHost {
         sign: noop.clone(),
-        r#match: noop.clone(),
-        consent: noop.clone(),
-        tx_code: noop.clone(),
-        open_authorization: noop.clone(),
-        vp: noop.clone(),
-        dpop_proof: noop.clone(),
-        attestation: noop.clone(),
+        r#match: Some(noop.clone()),
+        consent: Some(noop.clone()),
+        tx_code: Some(noop.clone()),
+        open_authorization: Some(noop.clone()),
+        vp: Some(noop.clone()),
+        dpop_proof: Some(noop.clone()),
+        attestation: Some(noop.clone()),
         progress: None,
         signing_key: None,
         response_encryption_key: None,
@@ -437,6 +437,145 @@ async fn a_rejection_marked_declined_is_the_end_users_decline() {
         .request_core_consent(ask())
         .await;
     assert!(matches!(failed, Err(HostError::Cannot(_))), "{failed:?}");
+}
+
+/// Catches a constructor that evaluates code for a missing host callback, and a missing callback
+/// whose ask no longer fails. A Content Security Policy without 'unsafe-eval' makes `new Function`
+/// and `eval` throw an `EvalError` (CSP Level 3 §4.4; HTML's HostEnsureCanCompileStrings). Under it,
+/// a page whose host gives `sign` alone builds the engine. Each missing callback's ask then fails
+/// with `HostError::Cannot`, as a callback's rejection does.
+#[wasm_bindgen_test]
+async fn a_host_without_the_optional_callbacks_builds_under_a_strict_csp() {
+    use engine_adapter_wasm::ports::{JsHost, PresentationCallbacks};
+    use engine_ports::{
+        AttestationParams, ClientIdScheme, ConsentParams, DpopProofParams, Host, HostError,
+        MatchParams, VerifierInfo, VpParams,
+    };
+
+    // The page's config, built before the policy applies: its callbacks are code from strings.
+    let config = config();
+    // The policy's refusal of code from strings. The policy lifts at its first refusal, so a
+    // failing construction leaves the other tests their `Function`.
+    let enforce = js_sys::Function::new_with_args(
+        "",
+        r#"
+        const original = { Function: globalThis.Function, eval: globalThis.eval };
+        const lift = () => {
+            globalThis.Function = original.Function;
+            globalThis.eval = original.eval;
+        };
+        const refuse = () => {
+            lift();
+            throw new EvalError("'unsafe-eval' is not an allowed source of script");
+        };
+        globalThis.Function = new Proxy(original.Function, { construct: refuse, apply: refuse });
+        globalThis.eval = refuse;
+        return lift;
+        "#,
+    );
+    let lift: js_sys::Function = enforce
+        .call0(&JsValue::NULL)
+        .expect("the policy applies")
+        .dyn_into()
+        .expect("the policy's lift");
+    let built = WasmEngine::new(config.into());
+    lift.call0(&JsValue::NULL).expect("the policy lifts");
+    assert!(built.is_ok(), "{:?}", built.err());
+
+    let host = JsHost {
+        sign: js_sys::Function::new_with_args("", "return Promise.resolve({ signature: [] });"),
+        r#match: None,
+        consent: None,
+        tx_code: None,
+        open_authorization: None,
+        vp: None,
+        dpop_proof: None,
+        attestation: None,
+        progress: None,
+        signing_key: None,
+        credential_selection: None,
+        key_attestation: None,
+        holder_commitment: None,
+        auxiliary_data: None,
+        response_encryption_key: None,
+        decrypt_credential_response: None,
+        presentation: PresentationCallbacks::default(),
+    };
+    fn ask<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+        serde_json::from_value(value).expect("the ask's shape")
+    }
+    let verifier = VerifierInfo {
+        name: "verifier".to_owned(),
+        client_id: "x509_san_dns:verifier.example".to_owned(),
+        client_id_scheme: ClientIdScheme::X509SanDns,
+        domain: String::new(),
+        logo_uri: String::new(),
+        trusted: true,
+        framework: String::new(),
+        reason: String::new(),
+        trust_context: None,
+        registration: None,
+    };
+    let answers = [
+        (
+            "match",
+            host.request_match(MatchParams {
+                flow_id: "flow-1".to_owned(),
+                dcql_query: None,
+                scope: String::new(),
+                verifier,
+                transaction_data: Vec::new(),
+                client_metadata: None,
+            })
+            .await
+            .map(drop),
+        ),
+        (
+            "consent",
+            host.request_consent(ask::<ConsentParams>(serde_json::json!({
+                "flow_id": "flow-1", "purpose": "", "requested_claims": [], "transaction_data": []
+            })))
+            .await
+            .map(drop),
+        ),
+        ("txCode", host.request_tx_code("flow-1").await.map(drop)),
+        (
+            "openAuthorization",
+            host.open_authorization("flow-1", "https://as.example/authorize")
+                .await,
+        ),
+        (
+            "vp",
+            host.request_vp(ask::<VpParams>(serde_json::json!({
+                "flow_id": "flow-1", "audience": "", "nonce": "", "selections": [],
+                "response_uri": ""
+            })))
+            .await
+            .map(drop),
+        ),
+        (
+            "dpopProof",
+            host.request_dpop_proof(ask::<DpopProofParams>(serde_json::json!({
+                "flow_id": "flow-1", "htm": "POST", "htu": "https://as.example/token"
+            })))
+            .await
+            .map(drop),
+        ),
+        (
+            "attestation",
+            host.request_attestation(ask::<AttestationParams>(serde_json::json!({
+                "flow_id": "flow-1", "audience": "https://as.example", "client_id": "wallet"
+            })))
+            .await
+            .map(drop),
+        ),
+    ];
+    for (name, answer) in answers {
+        assert!(
+            matches!(answer, Err(HostError::Cannot(_))),
+            "{name}: {answer:?}"
+        );
+    }
 }
 
 /// Catches a fetch request whose members differ from the declared contract (`EngineHttpRequest`):

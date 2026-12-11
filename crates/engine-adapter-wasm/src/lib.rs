@@ -172,13 +172,13 @@ impl WasmEngine {
             }
             Ok(host) => std::sync::Arc::new(ports::JsHost {
                 sign: required(&host, "sign")?,
-                r#match: optional(&host, "match")?.unwrap_or_else(no_refuse),
-                consent: optional(&host, "consent")?.unwrap_or_else(no_refuse),
-                tx_code: optional(&host, "txCode")?.unwrap_or_else(no_refuse),
-                open_authorization: optional(&host, "openAuthorization")?.unwrap_or_else(no_refuse),
-                vp: optional(&host, "vp")?.unwrap_or_else(no_refuse),
-                dpop_proof: optional(&host, "dpopProof")?.unwrap_or_else(no_refuse),
-                attestation: optional(&host, "attestation")?.unwrap_or_else(no_refuse),
+                r#match: optional(&host, "match")?,
+                consent: optional(&host, "consent")?,
+                tx_code: optional(&host, "txCode")?,
+                open_authorization: optional(&host, "openAuthorization")?,
+                vp: optional(&host, "vp")?,
+                dpop_proof: optional(&host, "dpopProof")?,
+                attestation: optional(&host, "attestation")?,
                 progress: optional(&host, "progress")?,
                 signing_key: optional(&host, "signingKey")?,
                 credential_selection: optional(&host, "credentialSelection")?,
@@ -521,16 +521,6 @@ impl wmp_core::transport::Transport for OutgoingTransport {
     fn close(&self) -> Result<(), wmp_core::transport::TransportError> {
         Ok(())
     }
-}
-
-/// A function that never answers — the refusal shape for the host
-/// callbacks the page did not provide (the engine treats the refusal
-/// as the best-effort fallback it is).
-fn no_refuse() -> js_sys::Function {
-    js_sys::Function::new_with_args(
-        "",
-        "return Promise.reject(new Error('the page did not provide this host callback'))",
-    )
 }
 
 /// The crypto-backed fill for the SessionService's entropy hook.
