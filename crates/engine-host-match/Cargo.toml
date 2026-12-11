@@ -43,5 +43,10 @@ sha2 = { workspace = true }
 [dev-dependencies]
 serde_json = "1"
 siros-testkit = { workspace = true }
-siros-openid4vp = { workspace = true, features = ["resolve", "dc-api", "claims"] }
+# `cbor` encodes the `COSE_Key`s of `signature`'s rows.
+siros-openid4vp = { workspace = true, features = ["resolve", "dc-api", "claims", "cbor"] }
 siros-mdoc = { workspace = true, features = ["test-util"] }
+# The holder keys and signatures of `signature`'s rows, each made by its algorithm's crate.
+bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
+elliptic-curve = { version = "0.14", default-features = false, features = ["arithmetic", "sec1"] }

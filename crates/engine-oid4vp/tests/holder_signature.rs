@@ -1,9 +1,9 @@
 //! The host's signature is checked under the holder key before phase 2 reads it, as `main` checked
-//! it (siros-presentation's `Sign::verified`, a426d3fc), for every holder key the formats register:
-//! an SD-JWT VC's `cnf.jwk` (RFC 7800 §3.2) and an mdoc's `deviceKey` (ISO/IEC 18013-5
-//! §9.1.2.4). Each row's key and signatures come from the crypto crate of its algorithm. An honest
-//! keystore's presentation leaves; a keystore that signs another input ends the flow with an
-//! error, and nothing leaves.
+//! it (siros-presentation's `Sign::verified`, a426d3fc). The rows cover both forms of a holder key:
+//! an SD-JWT VC's `cnf.jwk` (RFC 7800 §3.2) and an mdoc's `deviceKey` (ISO/IEC 18013-5 §9.1.2.4).
+//! Each row's key and signatures come from its algorithm's crate. An honest keystore's
+//! presentation leaves. A keystore that signs another input ends the flow with an error, and
+//! nothing leaves.
 
 mod common;
 
@@ -15,12 +15,8 @@ use common::{
     context, link, ok, payload, pid_query, signed_object, start, verifier_key, wallet, Acts, Http,
     Legacy, Log, Signer, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
-use ecdsa::signature::hazmat::PrehashSigner as _;
 use engine_core::runtime::FlowHandler;
 use serde_json::{json, Value};
-use sha2::Digest as _;
-use siros_brainpool::p320::BrainpoolP320r1;
-use siros_brainpool::p512::BrainpoolP512r1;
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::json::Node;
 use siros_testkit::fixtures::Held;
@@ -46,16 +42,10 @@ enum Public {
         cose: i64,
         x: Vec<u8>,
     },
-    /// An ML-DSA key: its set's name and COSE identifier, and `pub` (RFC 9964 §3, §8.1).
-    Akp {
-        alg: &'static str,
-        cose: i64,
-        public: Vec<u8>,
-    },
 }
 
 impl Public {
-    /// The key as a JWK (RFC 7518 §6.2.1; RFC 8037 §2; RFC 9964 §3).
+    /// The key as a JWK (RFC 7518 §6.2.1; RFC 8037 §2).
     fn jwk(&self) -> Value {
         let b64 = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
         match self {
@@ -63,13 +53,11 @@ impl Public {
                 json!({"kty": "EC", "crv": jose, "x": b64(x), "y": b64(y)})
             }
             Self::Okp { jose, x, .. } => json!({"kty": "OKP", "crv": jose, "x": b64(x)}),
-            Self::Akp { alg, public, .. } => json!({"kty": "AKP", "alg": alg, "pub": b64(public)}),
         }
     }
 
-    /// The key as a `COSE_Key` (RFC 9053 §7.1, §7.2; RFC 9964 §8.1), signing under `alg` when
-    /// given.
-    fn cose(&self, alg: Option<i64>) -> Cbor {
+    /// The key as a `COSE_Key` (RFC 9053 §7.1, §7.2), signing under `alg`.
+    fn cose(&self, alg: i64) -> Cbor {
         let int = |value: i64| Cbor::Integer(value.into());
         let mut key = match self {
             Self::Ec { cose, x, y, .. } => vec![
@@ -83,109 +71,20 @@ impl Public {
                 (int(-1), int(*cose)),
                 (int(-2), Cbor::Bytes(x.clone())),
             ],
-            Self::Akp { cose, public, .. } => vec![
-                (int(1), int(7)),
-                (int(3), int(*cose)),
-                (int(-1), Cbor::Bytes(public.clone())),
-            ],
         };
-        if let (Some(alg), false) = (alg, matches!(self, Self::Akp { .. })) {
-            key.push((int(3), int(alg)));
-        }
+        key.push((int(3), int(alg)));
         Cbor::Map(key)
     }
 
-    /// The curve the registration's view names, when the key has one.
-    fn curve(&self) -> Option<&'static str> {
+    /// The curve the registration's view names.
+    fn curve(&self) -> &'static str {
         match self {
-            Self::Ec { jose, .. } | Self::Okp { jose, .. } => Some(jose),
-            Self::Akp { .. } => None,
+            Self::Ec { jose, .. } | Self::Okp { jose, .. } => jose,
         }
     }
 }
 
-/// A scalar the test fixes: 42, in `size` octets.
-fn scalar(size: usize) -> Vec<u8> {
-    let mut d = vec![0; size];
-    if let Some(last) = d.last_mut() {
-        *last = 42;
-    }
-    d
-}
-
-/// The hash of an ECDSA algorithm (RFC 7518 §3.4; RFC 9053 §2.1; RFC 9864 §2.1).
-#[derive(Clone, Copy)]
-enum Hash {
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
-impl Hash {
-    fn digest(self, input: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Sha256 => sha2::Sha256::digest(input).to_vec(),
-            Self::Sha384 => sha2::Sha384::digest(input).to_vec(),
-            Self::Sha512 => sha2::Sha512::digest(input).to_vec(),
-        }
-    }
-}
-
-/// An ECDSA key on a brainpool curve siros-brainpool defines, its signatures R ‖ S over the digest
-/// `D`, made by the ecdsa crate's RFC 6979 signing over the curve's arithmetic. No crate signs on
-/// these curves but the one under test; Wycheproof's vectors are siros-brainpool's oracle, and
-/// these rows check the engine's wiring of algorithm, curve and hash.
-macro_rules! brainpool_key {
-    ($curve:ty, $size:expr, $jose:expr, $cose:expr, $digest:ty) => {{
-        let d = elliptic_curve::NonZeroScalar::<$curve>::try_from(scalar($size).as_slice())
-            .expect("a scalar");
-        let point = elliptic_curve::sec1::ToSec1Point::to_sec1_point(
-            &elliptic_curve::PublicKey::<$curve>::from_secret_scalar(&d),
-            false,
-        );
-        let (x, y) = point.as_bytes()[1..].split_at($size);
-        Key {
-            public: Public::Ec {
-                jose: $jose,
-                cose: $cose,
-                x: x.to_vec(),
-                y: y.to_vec(),
-            },
-            signs: Arc::new(move |input: &[u8]| {
-                let (signature, _) = ecdsa::hazmat::sign_prehashed_rfc6979::<$curve, $digest>(
-                    &d,
-                    &<$digest>::digest(input),
-                    &[],
-                );
-                signature.to_bytes().to_vec()
-            }),
-        }
-    }};
-}
-
-/// An ECDSA key on the curve `C` from the crate itself, its signatures R ‖ S over `hash`.
-macro_rules! ecdsa_key {
-    ($curve:ty, $size:expr, $jose:expr, $cose:expr, $hash:expr) => {{
-        let key = ecdsa::SigningKey::<$curve>::from_slice(&scalar($size)).expect("a scalar");
-        let point = key.verifying_key().to_sec1_point(false);
-        let (x, y) = point.as_bytes()[1..].split_at($size);
-        let hash: Hash = $hash;
-        Key {
-            public: Public::Ec {
-                jose: $jose,
-                cose: $cose,
-                x: x.to_vec(),
-                y: y.to_vec(),
-            },
-            signs: Arc::new(move |input: &[u8]| {
-                let signature: ecdsa::Signature<$curve> =
-                    key.sign_prehash(&hash.digest(input)).expect("signs");
-                signature.to_bytes().to_vec()
-            }),
-        }
-    }};
-}
-
+/// An Ed25519 key from ed25519-dalek.
 fn ed25519() -> Key {
     use ed25519_dalek::Signer as _;
     let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
@@ -199,37 +98,24 @@ fn ed25519() -> Key {
     }
 }
 
-fn ed448() -> Key {
-    let secret = ed448_goldilocks::SecretKey::try_from(&[7_u8; 57][..]).expect("57 octets");
-    let key = ed448_goldilocks::SigningKey::from(secret);
+/// A P-384 key from p384, its signatures R ‖ S over SHA-384 (RFC 9864 §2.1's ESP384).
+fn p384() -> Key {
+    use p384::ecdsa::signature::Signer as _;
+    let mut scalar = [0; 48];
+    scalar[47] = 42;
+    let key = p384::ecdsa::SigningKey::from_slice(&scalar).expect("a scalar");
+    let point = key.verifying_key().to_sec1_point(false);
+    let (x, y) = (&point.as_bytes()[1..=48], &point.as_bytes()[49..]);
     Key {
-        public: Public::Okp {
-            jose: "Ed448",
-            cose: 7,
-            x: key.verifying_key().as_bytes().to_vec(),
-        },
-        signs: Arc::new(move |input: &[u8]| key.sign_raw(input).to_bytes().to_vec()),
-    }
-}
-
-/// An ML-DSA key of the set `P` from a fixed seed, its signatures deterministic with an empty
-/// context (FIPS 204 §5.2).
-fn ml_dsa<P: ml_dsa::MlDsaParams + 'static>(alg: &'static str, cose: i64) -> Key {
-    let seed = ml_dsa::Seed::try_from(&[7_u8; 32][..]).expect("32 octets");
-    let key = ml_dsa::SigningKey::<P>::from_seed(&seed)
-        .expanded_key()
-        .clone();
-    Key {
-        public: Public::Akp {
-            alg,
-            cose,
-            public: key.verifying_key().encode().to_vec(),
+        public: Public::Ec {
+            jose: "P-384",
+            cose: 2,
+            x: x.to_vec(),
+            y: y.to_vec(),
         },
         signs: Arc::new(move |input: &[u8]| {
-            key.sign_deterministic(input, &[])
-                .expect("signs")
-                .encode()
-                .to_vec()
+            let signature: p384::ecdsa::Signature = key.sign(input);
+            signature.to_bytes().to_vec()
         }),
     }
 }
@@ -238,9 +124,9 @@ fn ml_dsa<P: ml_dsa::MlDsaParams + 'static>(alg: &'static str, cose: i64) -> Key
 enum Format {
     /// An SD-JWT VC whose `cnf.jwk` is the key, its Key Binding JWT under `alg`.
     SdJwt,
-    /// An mdoc whose `deviceKey` is the key: the COSE identifier it signs under, and whether
-    /// the key states it (RFC 9052 §7.1) or its curve fixes it (RFC 9053 §7.1).
-    Mdoc { signs: i64, stated: bool },
+    /// An mdoc whose `deviceKey` is the key, stating the COSE identifier it signs under (RFC 9052
+    /// §7.1).
+    Mdoc { signs: i64 },
 }
 
 /// The query of the mdoc rows: the mDL's given name.
@@ -252,15 +138,11 @@ fn mdl_query() -> Value {
 
 /// The credential of a row, and the query that asks it.
 fn held(format: &Format, alg: &str, key: &Key) -> (Held, Value) {
+    let curve = key.public.curve();
     match format {
         Format::SdJwt => {
-            let curve = key
-                .public
-                .curve()
-                .map(|curve| format!(r#", "key_curve": "{curve}""#))
-                .unwrap_or_default();
             let view = format!(
-                r#"{{"type": "urn:eudi:pid:1", "metadata": {{}}, "values": {{"given_name": "Erika"}}, "alg": "ES256", "curve": "P-256", "key_alg": "{alg}"{curve}}}"#
+                r#"{{"type": "urn:eudi:pid:1", "metadata": {{}}, "values": {{"given_name": "Erika"}}, "alg": "ES256", "curve": "P-256", "key_alg": "{alg}", "key_curve": "{curve}"}}"#
             );
             let node = Node::parse(&view).expect("the view");
             let issued = siros_testkit::sd_jwt_issuer::issue_bound(
@@ -273,20 +155,13 @@ fn held(format: &Format, alg: &str, key: &Key) -> (Held, Value) {
                 .push(("dc+sd-jwt".to_owned(), issued.into_bytes()));
             (held, pid_query())
         }
-        Format::Mdoc { signs, stated } => {
-            let named = match key.public.curve() {
-                Some(curve) => format!(r#", "device_alg": {signs}, "device_curve": "{curve}""#),
-                None => format!(r#", "device_alg": {signs}"#),
-            };
+        Format::Mdoc { signs } => {
             let view = format!(
-                r#"{{"type": "org.iso.18013.5.1.mDL", "metadata": {{}}, "values": {{"org.iso.18013.5.1": {{"given_name": "Erika"}}}}, "issuer_alg": -7{named}}}"#
+                r#"{{"type": "org.iso.18013.5.1.mDL", "metadata": {{}}, "values": {{"org.iso.18013.5.1": {{"given_name": "Erika"}}}}, "issuer_alg": -7, "device_alg": {signs}, "device_curve": "{curve}"}}"#
             );
             let node = Node::parse(&view).expect("the view");
-            let issued = siros_testkit::issuer::issue_bound(
-                &node,
-                &key.public.cose(stated.then_some(*signs)),
-            )
-            .expect("the issued mdoc");
+            let issued = siros_testkit::issuer::issue_bound(&node, &key.public.cose(*signs))
+                .expect("the issued mdoc");
             let mut held = Held::new("mdl", "mso_mdoc", view);
             held.documents
                 .push((siros_mdoc::issuer_signed::DOCUMENT.to_owned(), issued));
@@ -341,141 +216,38 @@ async fn presented(
     (http.posted(), outcome)
 }
 
-/// Each holder algorithm the formats register: siros-sdjwt's `cnf.jwk` (RFC 7518 §3.4; RFC 8812
-/// §3.2; RFC 8037 §3.1; RFC 9864 §2.2; RFC 9964 §3) and siros-mdoc's `deviceKey` (RFC 9053 §2.1,
-/// §2.2; RFC 9864 §2.1, §2.2; RFC 9964 §8.1), ES256 on P-521, ES512 on P-256 and each brainpool
-/// curve of ISO/IEC 18013-5 among them.
+/// One holder algorithm beyond `main`'s ES256 and ES384 per format: EdDSA on an SD-JWT VC's
+/// `cnf.jwk` (RFC 8037 §3.1), and ESP384 on an mdoc's `deviceKey` (RFC 9864 §2.1). siros-sdjwt's
+/// `key_alg` and siros-mdoc's algorithm name reach the engine's check through the registration.
+/// engine-host-match's `signature` rows cover each other algorithm and curve.
 #[tokio::test]
-async fn each_holder_algorithm_verifies_and_a_forged_signature_ends_the_flow() {
-    use Hash::{Sha256, Sha384, Sha512};
-    let p256 = |hash| ecdsa_key!(p256::NistP256, 32, "P-256", 1, hash);
-    let p384 = |hash| ecdsa_key!(p384::NistP384, 48, "P-384", 2, hash);
-    let p521 = |hash| ecdsa_key!(p521::NistP521, 66, "P-521", 3, hash);
-    let bp256 = |hash| ecdsa_key!(bp256::BrainpoolP256r1, 32, "brainpoolP256r1", 256, hash);
-    let bp384 = |hash| ecdsa_key!(bp384::BrainpoolP384r1, 48, "brainpoolP384r1", 258, hash);
-    let mdoc = |signs, stated| Format::Mdoc { signs, stated };
-    let rows: Vec<(&str, Format, &str, Key)> = vec![
-        ("SD-JWT ES256", Format::SdJwt, "ES256", p256(Sha256)),
-        ("SD-JWT ES384", Format::SdJwt, "ES384", p384(Sha384)),
-        ("SD-JWT ES512", Format::SdJwt, "ES512", p521(Sha512)),
-        (
-            "SD-JWT ES256K",
-            Format::SdJwt,
-            "ES256K",
-            ecdsa_key!(k256::Secp256k1, 32, "secp256k1", 0, Sha256),
-        ),
+async fn the_holder_signature_verifies_and_a_forged_one_ends_the_flow_with_nothing_posted() {
+    let rows = [
         ("SD-JWT EdDSA, Ed25519", Format::SdJwt, "EdDSA", ed25519()),
-        ("SD-JWT Ed25519", Format::SdJwt, "Ed25519", ed25519()),
-        ("SD-JWT EdDSA, Ed448", Format::SdJwt, "EdDSA", ed448()),
-        ("SD-JWT Ed448", Format::SdJwt, "Ed448", ed448()),
-        (
-            "SD-JWT ML-DSA-44",
-            Format::SdJwt,
-            "ML-DSA-44",
-            ml_dsa::<ml_dsa::MlDsa44>("ML-DSA-44", -48),
-        ),
-        (
-            "SD-JWT ML-DSA-65",
-            Format::SdJwt,
-            "ML-DSA-65",
-            ml_dsa::<ml_dsa::MlDsa65>("ML-DSA-65", -49),
-        ),
-        (
-            "SD-JWT ML-DSA-87",
-            Format::SdJwt,
-            "ML-DSA-87",
-            ml_dsa::<ml_dsa::MlDsa87>("ML-DSA-87", -50),
-        ),
-        ("mdoc ES256", mdoc(-7, false), "ES256", p256(Sha256)),
-        ("mdoc ESP256", mdoc(-9, true), "ESP256", p256(Sha256)),
-        ("mdoc ES384", mdoc(-35, false), "ES384", p384(Sha384)),
-        ("mdoc ESP384", mdoc(-51, true), "ESP384", p384(Sha384)),
-        ("mdoc ES512", mdoc(-36, false), "ES512", p521(Sha512)),
-        ("mdoc ESP512", mdoc(-52, true), "ESP512", p521(Sha512)),
-        ("mdoc ES256 on P-521", mdoc(-7, true), "ES256", p521(Sha256)),
-        (
-            "mdoc ES512 on P-256",
-            mdoc(-36, true),
-            "ES512",
-            p256(Sha512),
-        ),
-        (
-            "mdoc ES256, brainpoolP256r1",
-            mdoc(-7, false),
-            "ES256",
-            bp256(Sha256),
-        ),
-        ("mdoc ESB256", mdoc(-265, true), "ESB256", bp256(Sha256)),
-        (
-            "mdoc ES384, brainpoolP384r1",
-            mdoc(-35, false),
-            "ES384",
-            bp384(Sha384),
-        ),
-        ("mdoc ESB384", mdoc(-267, true), "ESB384", bp384(Sha384)),
-        (
-            "mdoc ES384, brainpoolP320r1",
-            mdoc(-35, false),
-            "ES384",
-            brainpool_key!(BrainpoolP320r1, 40, "brainpoolP320r1", 257, sha2::Sha384),
-        ),
-        (
-            "mdoc ESB320",
-            mdoc(-266, true),
-            "ESB320",
-            brainpool_key!(BrainpoolP320r1, 40, "brainpoolP320r1", 257, sha2::Sha384),
-        ),
-        (
-            "mdoc ES512, brainpoolP512r1",
-            mdoc(-36, false),
-            "ES512",
-            brainpool_key!(BrainpoolP512r1, 64, "brainpoolP512r1", 259, sha2::Sha512),
-        ),
-        (
-            "mdoc ESB512",
-            mdoc(-268, true),
-            "ESB512",
-            brainpool_key!(BrainpoolP512r1, 64, "brainpoolP512r1", 259, sha2::Sha512),
-        ),
-        ("mdoc EdDSA, Ed25519", mdoc(-8, false), "EdDSA", ed25519()),
-        ("mdoc Ed25519", mdoc(-19, true), "Ed25519", ed25519()),
-        ("mdoc EdDSA, Ed448", mdoc(-8, false), "EdDSA", ed448()),
-        ("mdoc Ed448", mdoc(-53, true), "Ed448", ed448()),
-        (
-            "mdoc ML-DSA-44",
-            mdoc(-48, false),
-            "ML-DSA-44",
-            ml_dsa::<ml_dsa::MlDsa44>("ML-DSA-44", -48),
-        ),
-        (
-            "mdoc ML-DSA-65",
-            mdoc(-49, false),
-            "ML-DSA-65",
-            ml_dsa::<ml_dsa::MlDsa65>("ML-DSA-65", -49),
-        ),
-        (
-            "mdoc ML-DSA-87",
-            mdoc(-50, false),
-            "ML-DSA-87",
-            ml_dsa::<ml_dsa::MlDsa87>("ML-DSA-87", -50),
-        ),
+        ("mdoc ESP384", Format::Mdoc { signs: -51 }, "ESP384", p384()),
     ];
+    let mut failed = Vec::new();
     for (row, format, alg, key) in rows {
         let (held, query) = held(&format, alg, &key);
         let (posted, outcome) = presented(&held, &query, &key.signs, false).await;
-        assert_eq!(
-            outcome.map(|completion| completion["presented"].clone()),
-            Ok(json!(true)),
-            "{row}: the honest keystore's presentation"
-        );
-        assert_eq!(posted.len(), 1, "{row}: the presentation leaves");
+        let honest = outcome.map(|completion| completion["presented"].clone());
+        if honest != Ok(json!(true)) || posted.len() != 1 {
+            failed.push(format!(
+                "{row}, honest: {honest:?}, {} posted",
+                posted.len()
+            ));
+        }
 
         let (posted, outcome) = presented(&held, &query, &key.signs, true).await;
-        assert!(posted.is_empty(), "{row}: nothing leaves: {posted:?}");
-        let error = outcome.expect_err("a forged signature ends the flow");
-        assert!(
-            error.contains("does not verify under the holder key"),
-            "{row}: the flow's error names the check: {error}"
-        );
+        let ends = outcome
+            .err()
+            .is_some_and(|error| error.contains("does not verify under the holder key"));
+        if !ends || !posted.is_empty() {
+            failed.push(format!(
+                "{row}, forged: the check ends the flow: {ends}, {} posted",
+                posted.len()
+            ));
+        }
     }
+    assert!(failed.is_empty(), "failing rows: {failed:#?}");
 }
