@@ -94,7 +94,7 @@ agreement:
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
   (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:275`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
-  start of each request (`engine-adapter-wasm/src/lib.rs:210`; `dispatch.rs:172`). With the
+  start of each request (`engine-adapter-wasm/src/lib.rs:212`; `dispatch.rs:172`). With the
   page's `now`, the flows read that time too, for the whole request (`ports.rs`, `PageNow`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
@@ -126,7 +126,7 @@ agreement:
   answers each with engine-ports' default `Unsupported` (`engine-adapter-server/src/ports.rs:244`;
   `engine-ports/src/lib.rs:1039`, `:1049`, `:1059`).
 - Which `wmp.flow.start` parameter carries the wallet's proof types? The engine reads
-  `proof_types` (`engine-core/src/oid4vci/proof_type.rs:13`; `engine-adapter-wasm/src/lib.rs:76`).
+  `proof_types` (`engine-core/src/oid4vci/proof_type.rs:13`; `engine-adapter-wasm/src/lib.rs:78`).
 - May the progress step `credential_excluded` go on the wire? The core path sends one for each
   credential it leaves out, with the credential's id and the reason
   (`engine-oid4vp/src/flow.rs:947`).

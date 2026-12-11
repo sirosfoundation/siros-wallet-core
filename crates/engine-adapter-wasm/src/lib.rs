@@ -11,10 +11,12 @@
 //! the core has stays on the JS side of the boundary, exactly as the
 //! sans-network design requires.
 //!
-//! The flow notifications (progress, complete, error) the engine
-//! emits through its peer do not reach this surface: the page
-//! observes through the `host.progress` callback, and the completion
-//! is the resolved `wmp.flow.start`/`wmp.flow.action` answer.
+//! The engine sends each flow's `wmp.flow.progress` and
+//! `wmp.flow.complete` through its peer to the page's `onNotification`
+//! callback, as JSON-RPC text. For a page without the callback, the
+//! engine drops them. A flow's `wmp.flow.start` or `wmp.flow.action`
+//! call resolves once the flow ends or waits for the page, and rejects
+//! when the flow fails.
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
