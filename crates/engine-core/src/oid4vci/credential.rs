@@ -150,6 +150,9 @@ pub enum CredentialError {
     /// The host could not provide the proofs.
     #[error("oid4vci: key proofs failed: {0}")]
     Proofs(String),
+    /// The host's answer to the signing-key ask failed, for a host that exposes its keys.
+    #[error("oid4vci: the host's signing key: {0}")]
+    SigningKey(String),
     /// No proof type was agreed with the issuer (OpenID4VCI 1.0 Appendix F).
     #[error("oid4vci: the proof type: {0}")]
     ProofType(String),
@@ -439,7 +442,9 @@ pub async fn request_credential(
                 // answer names it; thread it into the sign ask so the host signs
                 // with the very key it handed over.
                 let mut answer_kid: Option<String> = None;
-                if let Ok(answer) = host
+                // A host that exposes no signing key answers `Unsupported`, and the proof header
+                // then names no key. Every other failure is the issuance's.
+                let answer = match host
                     .request_signing_key(engine_ports::SigningKeyParams {
                         flow_id: flow_id.to_owned(),
                         // go-wallet-backend#558's twin: the configuration this key
@@ -452,6 +457,11 @@ pub async fn request_credential(
                     })
                     .await
                 {
+                    Ok(answer) => Some(answer),
+                    Err(engine_ports::HostError::Unsupported) => None,
+                    Err(err) => return Err(CredentialError::SigningKey(err.to_string())),
+                };
+                if let Some(answer) = answer {
                     // The host answers a key of the asked algorithm, or none: a key of
                     // another would sign a proof its header misnames.
                     let named_key = answer.jwk.get("kty").is_some();
@@ -707,7 +717,9 @@ pub async fn request_credential(
             String::from_utf8_lossy(head)
         );
     }
-    if response.status != 200 {
+    // OpenID4VCI 1.0 §8.3: a Credential Response answers 200 with the credentials, or 202 when the
+    // issuer defers them. Any other status is a Credential Error Response (§8.3.1).
+    if response.status != 200 && response.status != 202 {
         // The P0.6-verified rule: an error body carrying `invalid_nonce` —
         // or any refreshed `c_nonce` — is retryable; everything else is
         // terminal. The flow error is the caller's to send (the Go engine
@@ -730,72 +742,31 @@ pub async fn request_credential(
         if is_invalid_nonce || c_nonce.is_some() {
             return Err(CredentialError::InvalidNonce { c_nonce });
         }
-        // The deferred acceptance (OID4VCI 1.0 §8): 202 with a
-        // `transaction_id` — the caller polls the deferred credential
-        // endpoint for the credential. A 202 without a parseable body
-        // stays an error.
-        if response.status == 202 {
-            if let Ok(deferred) = serde_json::from_value::<CredentialResponse>(body) {
-                if deferred.transaction_id.is_some() {
-                    return Ok(deferred);
-                }
-            }
-        }
         return Err(CredentialError::Status(response.status));
     }
 
     let was_encrypted = super::encryption::is_encrypted_response("", &response.body);
-    let mut credential_response: CredentialResponse = if was_encrypted {
-        let Some(encryption) = offered else {
-            return Err(CredentialError::EncryptedWithoutKey);
-        };
-        let jwe = String::from_utf8_lossy(&response.body).into_owned();
-        // §7.3: the issuer MUST encrypt when the wallet offered a key;
-        // a plain answer is refused (the P0.6-verified Go engine accepts
-        // it; the Rust core follows the spec, and the vectors pin the
-        // decision).
-        if encryption.key.is_client() {
-            // Issue #59's client-held key: the host holds the private
-            // half, so the HOST opens the response (the Go engine's
-            // `decrypt_credential_response` ask, #558's shape: the
-            // configuration this response is for, `deferred` false —
-            // this answers the credential request, not a deferred one).
-            // The plaintext response exists only on the host; the engine
-            // parses the JSON it relays back, nothing else.
-            // Issue #72's diagnostics: the decrypt ask fires (the stall
-            // window's last visible point).
-            eprintln!(
-                "engine: decrypt ask firing for {} (client-held)",
-                configuration_id
-            );
-            let answer = host
-                .request_decrypt_credential_response(
-                    engine_ports::DecryptCredentialResponseParams {
-                        flow_id: flow_id.to_owned(),
-                        credential_configuration_id: configuration_id.to_owned(),
-                        deferred: false,
-                        jwe,
-                    },
-                )
-                .await
-                .map_err(|err| CredentialError::Decrypt(err.to_string()))?;
-            serde_json::from_value(answer.response).map_err(|_| CredentialError::NotJson)?
-        } else {
-            // The legacy engine-held key: the in-process decrypt.
-            let key = engine_encryption_key(&encryption.key)
-                .map_err(|err| CredentialError::Decrypt(err.to_string()))?;
-            super::encryption::decrypt_encrypted_response(&jwe, key)
-                .map_err(|err| CredentialError::Decrypt(err.to_string()))?
-        }
-    } else {
-        if offered.is_some() {
-            return Err(CredentialError::PlainAfterKeyOffered);
-        }
-        serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?
-    };
+    let mut credential_response = opened(
+        host,
+        flow_id,
+        configuration_id,
+        offered,
+        &response.body,
+        was_encrypted,
+    )
+    .await?;
     // The encrypted-arrival flag (issue #59): the completion's
     // per-result `credential_response_encrypted` reads it.
     credential_response.encrypted = was_encrypted;
+
+    // The deferred acceptance (OpenID4VCI 1.0 §8.3): 202 with a `transaction_id`, which the caller
+    // polls the deferred credential endpoint with. A 202 without one stays an error.
+    if response.status == 202 {
+        return match credential_response.transaction_id {
+            Some(_) => Ok(credential_response),
+            None => Err(CredentialError::Status(response.status)),
+        };
+    }
 
     settled(
         credential_response,
@@ -1180,6 +1151,68 @@ fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
     let thumbprint = siros_mdoc::Thumbprint::of_text(&jwk.to_string())
         .map_err(|fault| CredentialError::Thumbprint(fault.to_string()))?;
     Ok(base64url(thumbprint.as_bytes()))
+}
+
+/// A Credential Response's body, 200 or 202, as the response the request asked for. A JWE opens
+/// under the key the sent request offered. A plain body after an offered key is refused: once the
+/// request offers a key, the issuer encrypts the Credential Response, immediate or deferred
+/// (OpenID4VCI 1.0 §8.3).
+///
+/// # Errors
+///
+/// [`CredentialError::EncryptedWithoutKey`] for a JWE when no key was offered,
+/// [`CredentialError::PlainAfterKeyOffered`] for a plain body after one,
+/// [`CredentialError::Decrypt`] for a JWE that does not open, and [`CredentialError::NotJson`]
+/// for a body that is no credential response.
+async fn opened(
+    host: &dyn Host,
+    flow_id: &str,
+    configuration_id: &str,
+    offered: Option<&super::encryption::NegotiatedResponseEncryption>,
+    body: &[u8],
+    encrypted: bool,
+) -> Result<CredentialResponse, CredentialError> {
+    if !encrypted {
+        if offered.is_some() {
+            return Err(CredentialError::PlainAfterKeyOffered);
+        }
+        return serde_json::from_slice(body).map_err(|_| CredentialError::NotJson);
+    }
+    let Some(encryption) = offered else {
+        return Err(CredentialError::EncryptedWithoutKey);
+    };
+    let jwe = String::from_utf8_lossy(body).into_owned();
+    if encryption.key.is_client() {
+        // Issue #59's client-held key: the host holds the private
+        // half, so the HOST opens the response (the Go engine's
+        // `decrypt_credential_response` ask, #558's shape: the
+        // configuration this response is for, `deferred` false —
+        // this answers the credential request, not a deferred one).
+        // The plaintext response exists only on the host; the engine
+        // parses the JSON it relays back, nothing else.
+        // Issue #72's diagnostics: the decrypt ask fires (the stall
+        // window's last visible point).
+        eprintln!(
+            "engine: decrypt ask firing for {} (client-held)",
+            configuration_id
+        );
+        let answer = host
+            .request_decrypt_credential_response(engine_ports::DecryptCredentialResponseParams {
+                flow_id: flow_id.to_owned(),
+                credential_configuration_id: configuration_id.to_owned(),
+                deferred: false,
+                jwe,
+            })
+            .await
+            .map_err(|err| CredentialError::Decrypt(err.to_string()))?;
+        serde_json::from_value(answer.response).map_err(|_| CredentialError::NotJson)
+    } else {
+        // The legacy engine-held key: the in-process decrypt.
+        let key = engine_encryption_key(&encryption.key)
+            .map_err(|err| CredentialError::Decrypt(err.to_string()))?;
+        super::encryption::decrypt_encrypted_response(&jwe, key)
+            .map_err(|err| CredentialError::Decrypt(err.to_string()))
+    }
 }
 
 /// The engine-held key of a [super::encryption::ResponseKey], for the

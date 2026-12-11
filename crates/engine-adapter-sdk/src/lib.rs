@@ -811,7 +811,9 @@ pub trait Host: Send + Sync {
     /// Asks the host for the public JWK of a named signing key, so the
     /// engine can identify the key in the proof headers it builds. Keys
     /// always live in the app; the engine only ever sees the public
-    /// JWK. A refusal keeps the flows working without key identification.
+    /// JWK. An app that throws `SdkException.Cannot` or `Declined` exposes
+    /// no key, and the proofs carry no key identification. A transport or
+    /// internal failure, or a `jwk` that is no JSON, fails the issuance.
     async fn request_signing_key(
         &self,
         params: SigningKeyParams,
@@ -1042,6 +1044,17 @@ pub struct SigningKeyResult {
     pub jwk: String,
 }
 
+/// The answer as the engine reads it: a `jwk` that is no JSON fails the conversion.
+impl TryFrom<SigningKeyResult> for engine_ports::SigningKeyResult {
+    type Error = serde_json::Error;
+
+    fn try_from(r: SigningKeyResult) -> Result<Self, Self::Error> {
+        Ok(Self {
+            jwk: serde_json::from_str(&r.jwk)?,
+        })
+    }
+}
+
 /// The response-encryption key ask (issue #59): the host generates a
 /// fresh P-256 pair for one credential request's encryption offer and
 /// answers with the PUBLIC JWK only — the private half stays on the
@@ -1096,10 +1109,20 @@ pub struct DecryptCredentialResponseParams {
 
 /// The decrypt answer: the plaintext credential response, as JSON
 /// text.
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone)]
 pub struct DecryptCredentialResponseResult {
     /// The decrypted credential response as JSON text.
     pub response: String,
+}
+
+/// Writes [`engine_ports::Redacted`] for the response, which may deliver a seed
+/// (privatedata-spec 5A.2).
+impl std::fmt::Debug for DecryptCredentialResponseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecryptCredentialResponseResult")
+            .field("response", &engine_ports::Redacted)
+            .finish()
+    }
 }
 
 /// The client-attestation request. Mirrors
@@ -1171,6 +1194,23 @@ impl From<engine_ports::AvailableCredential> for AvailableCredential {
     }
 }
 
+/// The configuration as the engine reads it: a `display` that is no JSON fails the conversion.
+impl TryFrom<AvailableCredential> for engine_ports::AvailableCredential {
+    type Error = serde_json::Error;
+
+    fn try_from(a: AvailableCredential) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: a.id,
+            display: a
+                .display
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?,
+            format: a.format,
+            vct: a.vct,
+        })
+    }
+}
+
 /// The credential configuration selection ask. Mirrors
 /// `engine_ports::CredentialSelectionParams`.
 #[derive(uniffi::Record, Clone, Debug)]
@@ -1179,6 +1219,23 @@ pub struct CredentialSelectionParams {
     pub flow_id: String,
     /// The configurations on offer, in the offer's order.
     pub available: Vec<AvailableCredential>,
+}
+
+/// The ask as the engine reads it: a configuration whose `display` is no JSON fails the
+/// conversion.
+impl TryFrom<CredentialSelectionParams> for engine_ports::CredentialSelectionParams {
+    type Error = serde_json::Error;
+
+    fn try_from(p: CredentialSelectionParams) -> Result<Self, Self::Error> {
+        Ok(Self {
+            flow_id: p.flow_id,
+            available: p
+                .available
+                .into_iter()
+                .map(engine_ports::AvailableCredential::try_from)
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 /// The selection answer: the SET of configurations the user chose
@@ -1250,6 +1307,22 @@ pub struct EvaluationResponse {
     /// human-facing name for the subject), consumed by the wallet's consent
     /// surfaces; uninterpreted elsewhere.
     pub context: Option<String>,
+}
+
+/// The verdict as the engine reads it: a `context` that is no JSON fails the conversion.
+impl TryFrom<EvaluationResponse> for engine_ports::EvaluationResponse {
+    type Error = serde_json::Error;
+
+    fn try_from(r: EvaluationResponse) -> Result<Self, Self::Error> {
+        Ok(Self {
+            trusted: r.trusted,
+            decision: r.decision,
+            context: r
+                .context
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?,
+        })
+    }
 }
 
 /// The metadata resolution request. Mirrors

@@ -445,6 +445,75 @@ async fn requests_a_credential_with_the_host_signed_proof() {
     assert!(response.credential.is_some());
 }
 
+/// A host whose keystore fails the signing-key ask.
+struct LockedKeystoreHost;
+
+#[async_trait::async_trait]
+impl Host for LockedKeystoreHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult {
+            signature: vec![0xde, 0xad, 0xbe, 0xef],
+        })
+    }
+    async fn request_signing_key(
+        &self,
+        _params: engine_ports::SigningKeyParams,
+    ) -> Result<engine_ports::SigningKeyResult, HostError> {
+        Err(HostError::Cannot("the keystore is locked".to_owned()))
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<engine_ports::MatchResult, HostError> {
+        Err(HostError::Cannot("no match in the test".to_owned()))
+    }
+    async fn request_consent(
+        &self,
+        _p: engine_ports::ConsentParams,
+    ) -> Result<engine_ports::ConsentResult, HostError> {
+        Err(HostError::Cannot("no consent in the test".to_owned()))
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Ok("1234".to_owned())
+    }
+    async fn open_authorization(&self, _f: &str, _u: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+}
+
+/// A host that exposes no signing key answers `Unsupported`, and the proof goes out without a
+/// `jwk` (`FakeHost`, above). Any other failure of the ask fails the issuance: a proof without the
+/// key the host meant to name would bind the credential to no key the issuer can read.
+#[tokio::test]
+async fn a_failed_signing_key_ask_fails_the_issuance() {
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"eyJhbGciOiJFUzI1NiJ9.payload.sig"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let refused = request_credential(
+        &http,
+        &LockedKeystoreHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(CredentialError::SigningKey(reason)) if reason.contains("locked")),
+        "{refused:?}"
+    );
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "no request left"
+    );
+}
+
 #[tokio::test]
 async fn a_deferred_credential_answer_names_the_transaction() {
     let http = FakeHttp {
@@ -495,7 +564,18 @@ async fn a_non_200_refuses() {
 
 /// An issuer that honours §7.3: reads the request's encryption offer
 /// and answers a JWE to the offered key.
-struct EncryptingHttp;
+struct EncryptingHttp {
+    /// The status it answers: 200, or 202 for a deferred issuance (OpenID4VCI 1.0 §8.3).
+    status: u16,
+    /// The Credential Response it encrypts.
+    plaintext: &'static [u8],
+}
+
+/// The issuer that answers the credential `encrypted-credential-1`.
+const ISSUING: EncryptingHttp = EncryptingHttp {
+    status: 200,
+    plaintext: br#"{"credential":"encrypted-credential-1"}"#,
+};
 
 #[async_trait::async_trait]
 impl HttpClient for EncryptingHttp {
@@ -527,20 +607,19 @@ impl HttpClient for EncryptingHttp {
             serde_json::from_value(offer["jwk"].clone()).expect("offered jwk");
         let mut recipient = jwk.clone();
         recipient.alg = Some("ECDH-ES".to_owned());
-        let plaintext = br#"{"credential":"encrypted-credential-1"}"#.to_vec();
         let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
             &recipient,
             jose_rs::header::JoseHeader::for_jwe(
                 jose_rs::algorithm::JweAlgorithm::EcdhEs,
                 jose_rs::algorithm::JweEncryption::A256GCM,
             ),
-            &plaintext,
+            self.plaintext,
             jose_rs::algorithm::JweEncryption::A256GCM,
         )
         .expect("issuer encrypt");
 
         Ok(engine_ports::HttpResponse {
-            status: 200,
+            status: self.status,
             headers: vec![("content-type".to_owned(), "application/jwt".to_owned())],
             body: jwe.into_bytes(),
         })
@@ -562,7 +641,7 @@ fn negotiated_encryption() -> engine_core::oid4vci::encryption::NegotiatedRespon
 async fn an_encrypted_answer_to_the_offer_decrypts() {
     let encryption = negotiated_encryption();
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &FakeHost,
         &encrypting_metadata(),
         &test_token(),
@@ -663,6 +742,74 @@ async fn a_plain_answer_after_the_offer_refuses() {
     assert!(
         sent.get("credential_response_encryption").is_none(),
         "{sent}"
+    );
+}
+
+/// A deferred acceptance (202) reads as a 200 does (OpenID4VCI 1.0 §8.3), one row per rule: a JWE
+/// opens under the offered key, a plain body after the offer is refused, and a JWE without an
+/// offer is refused.
+#[tokio::test]
+async fn a_deferred_acceptance_follows_the_offered_key() {
+    let encryption = negotiated_encryption();
+    let offered = CredentialRequestAux {
+        encryption: Some(&encryption),
+        ..CredentialRequestAux::default()
+    };
+    let deferring = EncryptingHttp {
+        status: 202,
+        plaintext: br#"{"transaction_id":"tx-1","interval":5}"#,
+    };
+    let opened = request_credential(
+        &deferring,
+        &FakeHost,
+        &encrypting_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&offered),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the JWE 202 opens under the offered key");
+    assert_eq!(opened.transaction_id.as_deref(), Some("tx-1"));
+    assert!(opened.encrypted);
+
+    let answered = |body: &[u8]| FakeHttp {
+        status: 202,
+        body: body.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let plain = request_credential(
+        &answered(br#"{"transaction_id":"tx-1","interval":5}"#),
+        &FakeHost,
+        &encrypting_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&offered),
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(plain, Err(CredentialError::PlainAfterKeyOffered)),
+        "{plain:?}"
+    );
+
+    let unoffered = request_credential(
+        &answered(b"header.key.iv.ciphertext.tag"),
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(unoffered, Err(CredentialError::EncryptedWithoutKey)),
+        "{unoffered:?}"
     );
 }
 
@@ -1607,7 +1754,7 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
     // EncryptingHttp encrypts to whatever public JWK the offer carries
     // — the HOST's, here.
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &host,
         &encrypting_metadata(),
         &test_token(),
@@ -1684,7 +1831,7 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
     );
     // And the engine-held pair still decrypts (the pre-#59 path).
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &FakeHost,
         &encrypting_metadata(),
         &test_token(),
@@ -2129,4 +2276,23 @@ fn a_credential_responses_debug_text_holds_no_delivered_seed() {
     let text = format!("{response:?}");
     assert!(!text.contains(SEED), "{text}");
     assert!(text.contains("<redacted>"), "{text}");
+}
+
+/// The engine-held response key's `Debug` text writes no private member. Its only key material is
+/// the public point: each run of 43 base64url characters, a P-256 coordinate's or scalar's length
+/// (RFC 7518 §6.2.1.2, §6.2.2.1), is the public `x` or `y`.
+#[test]
+fn the_engine_held_response_keys_debug_text_holds_no_private_member() {
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let point = [&key.public_jwk["x"], &key.public_jwk["y"]]
+        .map(|coordinate| coordinate.as_str().expect("a P-256 coordinate").to_owned());
+    let text = format!("{key:?}");
+    let runs: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|run| run.len() >= 43)
+        .collect();
+    assert!(!runs.is_empty(), "the public point shows: {text}");
+    for run in runs {
+        assert!(point.iter().any(|coordinate| coordinate == run), "{text}");
+    }
 }

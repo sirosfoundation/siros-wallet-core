@@ -198,13 +198,9 @@ impl WasmEngine {
 
         // The kv member is an object of callbacks. A config without it
         // keeps the flow stash and the session records in memory.
-        let (kv_get, kv_put, kv_del) = match present(&config, "kv")? {
-            Some(kv) => (
-                optional(&kv, "get")?,
-                optional(&kv, "put")?,
-                optional(&kv, "del")?,
-            ),
-            None => (None, None, None),
+        let kv = match present(&config, "kv")? {
+            Some(kv) => page_kv(&kv)?,
+            None => JsKeyValue::memory(),
         };
 
         let now = optional(&config, "now")?;
@@ -229,7 +225,7 @@ impl WasmEngine {
                 required(&pdp, "evaluate")?,
                 optional(&pdp, "resolve")?,
             )),
-            kv: std::sync::Arc::new(JsKeyValue::new(kv_get, kv_put, kv_del)),
+            kv: std::sync::Arc::new(kv),
             telemetry: std::sync::Arc::new(NoTelemetry),
             consent_check: policy.consent_check,
             registration_policy: policy.registration_policy,
@@ -379,20 +375,7 @@ fn optional(object: &JsValue, name: &str) -> Result<Option<js_sys::Function>, Js
 /// once the End-User acts, so a partial set fails a flow after the End-User consented; it fails
 /// the construction instead, naming what is missing.
 fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
-    let refused = |given: &[(&str, bool)], wanting: &str| {
-        let named = |present: bool| -> Vec<&str> {
-            given
-                .iter()
-                .filter(|(_, is)| *is == present)
-                .map(|(name, _)| *name)
-                .collect()
-        };
-        JsValue::from_str(&format!(
-            "the engine config's host gives {:?} without {:?}: {wanting}",
-            named(true),
-            named(false)
-        ))
-    };
+    let refused = |given: &[(&str, bool)], wanting: &str| partial_set("host", given, wanting);
     let core = (
         optional(host, "wallet")?,
         optional(host, "coreConsent")?,
@@ -441,6 +424,47 @@ fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
             "the core path asks all four",
         )),
     }
+}
+
+/// The page's `kv`: `get`, `put` and `del` together, or none of them for the engine's memory. A
+/// partial set is refused at construction, naming each member it lacks. It would keep the records
+/// of the missing callbacks in memory alone: a `kv` without `del` restores a closed session after a
+/// reload.
+fn page_kv(kv: &JsValue) -> Result<JsKeyValue, JsValue> {
+    match (
+        optional(kv, "get")?,
+        optional(kv, "put")?,
+        optional(kv, "del")?,
+    ) {
+        (Some(get), Some(put), Some(del)) => Ok(JsKeyValue::Page { get, put, del }),
+        (None, None, None) => Ok(JsKeyValue::memory()),
+        (get, put, del) => Err(partial_set(
+            "kv",
+            &[
+                ("get", get.is_some()),
+                ("put", put.is_some()),
+                ("del", del.is_some()),
+            ],
+            "the stash persists through all three",
+        )),
+    }
+}
+
+/// The refusal of a callback set that `object` gives in part: the members it gives, the members
+/// it lacks, and why the set goes together.
+fn partial_set(object: &str, given: &[(&str, bool)], wanting: &str) -> JsValue {
+    let named = |present: bool| -> Vec<&str> {
+        given
+            .iter()
+            .filter(|(_, is)| *is == present)
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    JsValue::from_str(&format!(
+        "the engine config's {object} gives {:?} without {:?}: {wanting}",
+        named(true),
+        named(false)
+    ))
 }
 
 /// An optional string member of the config. A member of another type is refused.

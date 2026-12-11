@@ -7,7 +7,7 @@
 //! | `metadataType` | `http_client.metadata_type` | `prefer-signed`, `require-signed`, `prefer-unsigned`, `require-unsigned`, `any` | `prefer-signed` |
 //! | `requireAuthorizationResponseIssuer` | `security.require_authorization_response_issuer` | a boolean | `false` |
 //! | `opportunisticRequestEncryption` | the negation of `features.disable_opportunistic_request_encryption` | a boolean | `true` |
-//! | `consentCheck` | `presentation.dcql_consent_check` | `off`, `warn`, `enforce` | `warn` |
+//! | `consentCheck` | `presentation.dcql_consent_check` | `off`, `warn`, `enforce`, and `""` for `warn` | `warn` |
 //! | `registrationPolicy` | the backend proxy's registration policy | `off`, `notify`, `enforce` | `notify` |
 //! | `issuanceSelection` | `server.engine_issuance_selection_policy` | `issue_all`, `user_selects` | `issue_all` |
 //!
@@ -89,12 +89,10 @@ impl Policy {
                 Some(true) => RequestEncryptionPolicy::Opportunistic,
                 Some(false) => RequestEncryptionPolicy::WhenNeeded,
             },
-            consent_check: named(
-                "consentCheck",
-                configured.consent_check,
-                &ConsentCheckMode::NAMES,
-                defaults.consent_check,
-            )?,
+            consent_check: match configured.consent_check {
+                None => defaults.consent_check,
+                Some(value) => consent_check(value)?,
+            },
             registration_policy: named(
                 "registrationPolicy",
                 configured.registration_policy,
@@ -109,6 +107,21 @@ impl Policy {
             )?,
         })
     }
+}
+
+/// The consent check `value` names, read as the SDK reads `consent_check`:
+/// [`ConsentCheckMode::parse`], whose empty value is `warn` (the Go config's `Effective()`).
+fn consent_check(value: String) -> Result<ConsentCheckMode, PolicyError> {
+    ConsentCheckMode::parse(&value).ok_or_else(|| {
+        PolicyError::UnknownValue(UnknownSetting {
+            setting: "consentCheck",
+            value,
+            accepted: ConsentCheckMode::NAMES
+                .iter()
+                .map(|(name, _)| *name)
+                .collect(),
+        })
+    })
 }
 
 /// The value a member names in its setting's table `names`, or the default when the member is

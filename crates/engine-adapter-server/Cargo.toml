@@ -100,3 +100,8 @@ workspace = true
 [[test]]
 name = "mls_e2e"
 required-features = ["mls"]
+
+# The Valkey stores' seam answers name the `valkey` feature's stores.
+[[test]]
+name = "valkey_stores"
+required-features = ["valkey"]

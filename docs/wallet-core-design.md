@@ -7024,11 +7024,11 @@ zkp prover system"; then "yes looks great". `proposals/flows/host-sketch/` shows
 compiling over the HAIP and WE BUILD builds, and the compiler refusing a build whose host fails a
 registered plug-in's module bound.
 
-**14. `direct_post.cwt` is deferred with zkp_req** (Appendix A). The owner's earlier "cwt should
-be supported" stands for zkp_req's crates: `direct_post.cwt` is a mode there, registered as
-any extension's (section 4.2's `Mode` and `ModeHost<H>`). The core seals JWE alone; a COSE
-sealing beside it, bound by `Has<dyn CoseEncrypt>` so a build whose host lacks the module refuses
-it when it compiles, is the sealing extension point zkp_req's plan adds.
+**14. `direct_post.cwt` is zkp_req's mode** (Appendix A). The owner's earlier "cwt should be
+supported" stands for zkp_req's crates. siros-zkp-req's `DirectPostCwt` is the mode, registered
+as any extension's (section 4.2's `Mode` and `ModeHost<H>`) through `sealing_mode`. The core
+seals JWE alone. The mode seals its own answer through the host's `CwtEncrypt` module. Its bound
+`Has<dyn CwtEncrypt>` makes a build whose host lacks the module fail to compile.
 
 **15. nym_auth 0.7, the backends and the interface split.** The owner: "the already standard
 parts can be made, like cwt and the x509 stuff", then "be careful, we are still planning"; then,
@@ -7331,7 +7331,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
-| engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
+| engine-adapter-server | its own | the engine crates; siros-zkp-catalogues, for `CircuitFiles`, the artifact store of a host that proves natively |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
 | engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials; siros-brainpool, for a holder's signature on brainpoolP320r1 and brainpoolP512r1 |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
@@ -7525,8 +7525,8 @@ read it. Another CBOR tag's content shows as RFC 8949 §6.1 converts it.
 | `x509`: the `x5c` chain, the leaf's P-256 key, its dNSName entries, the semantics identifier | siros-x509 (`chain`, `names`); the semantics identifier to siros-zkp-catalogues. |
 | `jose`: ES256 JWS, P-256 JWKs | The core's `jose`; `Haip::verify`. |
 | `response::jwe` (`concat_kdf`; ECDH-ES with A128GCM and A256GCM), `response::aead` (`ContentKey`) | `Haip::encrypt_jwe`: the cryptography is the host module's (decision 13). The engine implements it over jose-rs (section 10.4). |
-| `response::cose` (`cose_kdf`, `direct_post.cwt`'s `COSE_Encrypt`) | Deferred with zkp_req (Appendix A, decision 14). |
-| `response::vp_token`: `Presentation`, `VpToken`, `VpTokenJson`, `Presentation::cbor_map` | `AuthorizationResponse`, `Presentation::text` and `Presentation::object`. The CBOR Authorization Response is deferred with zkp_req. |
+| `response::cose` (`cose_kdf`, `direct_post.cwt`'s `COSE_Encrypt`) | siros-zkp-req's `DirectPostCwt` and its `CwtEncrypt` module, which engine-oid4vp implements (decision 14). |
+| `response::vp_token`: `Presentation`, `VpToken`, `VpTokenJson`, `Presentation::cbor_map` | `AuthorizationResponse`, `Presentation::text` and `Presentation::object`. `Presentation::cbor` carries the CBOR Authorization Response. |
 | `response::submission`: `Submission`, `Post`, `PostParameters`, `PostBody`, `DcApiData`, `ResponseParameters`, `Outcome`, `Jwe` (P4) | `Delivery`, the modes' `Body`, `DcApiData`, `PostBody`. |
 | Error submissions (P5) | The recourse: `ErrorRoute` and its `Delivery` (section 4.5). |
 | `response::reply`: `Reply`, `RedirectUri`, 64 KiB (P6) | `ResponseUriAnswer` and its `AnswerReader`s. The size bound is the HTTP adapter's. |
@@ -8343,7 +8343,7 @@ every workspace run passes; the branch's base is green from its merge of origin/
 | 6 | The formats on the wire | siros-sdjwt: the issued SD-JWT (S1 to S4), its `dc+sd-jwt` document, whose `display` the claims kit shows as written (section 4.14, "A credential's display"), its view with validity, in place of the stand-in presentation. siros-mdoc: the view from a stored mdoc, with validity. The harness reads the wire presentations back into the model's shape, as section 4.9.4's `Rebuild` does for mdoc. | RFC 9901 A.1 to A.4 and §5: the processed claims and the presentations equal the RFC's. A disclosure removed after the Key Binding JWT is signed fails `sd_hash`, refused for that cause. For every view the testkit's issuers issue, the registration's view equals it: 0 differences over the corpus. R4. |
 | 7 | Registration | siros-trust writes the core's `Facts`, and the rule moves to `Facts::admits`. siros-wallet-state chooses a batch's instance (C5). The claims kit merges metadata (D1, D3), shows bytes by their length (D5), and reads every metadata text through `DisplayText`. | The private data specification's fixtures and vectors pass (W1 to W4). Annex D's Document Signer is admitted by its `aki` and by a store entry. One rule: `fn admit` in siros-trust outside `AdmittedIssuer`, 0. `auxiliary_data` in a registered view, over the fixtures: 0. `DisplayText`'s refused set equals icu_properties' Cc, Cf, Zl, Zp, Co and Cn. R4. |
 | 8 | WE BUILD | Section 6's WE BUILD commits: the core's part, siros-paso's `scheme`, siros-ts12 with its TS12 entry, which F11 and F12 run in place of PaSO Core A.1's payment entry, siros-webuild, the WE BUILD build in siros-integration. | KA21 to KA24; I16 to I21; section 8.2's siros-ts12 fixtures; R4. |
-| 9 | The engine over the core | engine-core's `oid4vp` calls the core (section 10.4); the ports change; the adapters and engine-conformance follow; engine-adapter-wasm's mini host presents its PID through the core's phase 2 in place of its own builder; the bindings regenerate. It lands after engine-vectors records its 4 presentation scenarios against the core's width. | R5. engine-core drives the HAIP build end to end over scripted ports: an honest path (F5), and a Request Object under another key refused as A8 with no `Delivery` built. engine-conformance passes over engine-vectors. `make check-bindings` and the JVM and Swift jobs match the base's. R4. |
+| 9 | The engine over the core | engine-oid4vp calls the core (section 10.4); the ports change; the adapters and engine-conformance follow; engine-adapter-wasm's mini host presents its PID through the core's phase 2 in place of its own builder; the bindings regenerate. It lands after engine-vectors records its 4 presentation scenarios against the core's width. | R5. engine-core drives the HAIP build end to end over scripted ports: an honest path (F5), and a Request Object under another key refused as A8 with no `Delivery` built. engine-conformance passes over engine-vectors. `make check-bindings` and the JVM and Swift jobs match the base's. R4. |
 | 10 | Documentation | Section 4.12's READMEs and guides; section 6 and Appendix B leave `docs/wallet-core-design.md` as their milestones land. | I26; R4. |
 
 ## Appendix A. Deferred with zkp_req
@@ -8531,8 +8531,8 @@ The WE BUILD sources' own references, at source level:
   siros-attestation (§3.2); an SD-JWT VC's `cnf` is siros-sdjwt's, which the flows leave unchanged.
 - RFC 8037, CFRG curves in JOSE: OKP keys; a HAIP host's `Haip` states ES256 alone (HAIP §7), and
   the JWE modes' key rule takes P-256 keys alone (HAIP §5).
-- RFC 8392, CBOR Web Token, deferred with zkp_req (Appendix A): `direct_post.cwt`'s body is an
-  encrypted CWT whose plaintext is the Authorization Response (zkp_req §6.2). Its key-word sentences bind the `CoseEncrypt` module,
+- RFC 8392, CBOR Web Token: `direct_post.cwt`'s body is an encrypted CWT whose plaintext is the
+  Authorization Response (zkp_req §6.2). Its key-word sentences bind the `CwtEncrypt` module,
   which writes a valid `COSE_Encrypt` (§7.1) and leaves out the optional CWT tag (§6), and the
   Verifier, which validates (§7.2). CWT and COSE stay at source level (decision 10).
 - RFC 8414, OAuth 2.0 Authorization Server Metadata: OpenID4VP §10 defines the wallet metadata the

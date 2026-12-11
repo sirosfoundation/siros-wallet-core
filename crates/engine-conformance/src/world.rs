@@ -534,12 +534,10 @@ impl engine_ports::Host for ScriptedHost {
         let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
         match self.world.host_ask("signing_key", ask) {
             Ok(value) => {
-                // The refusal shape: no jwk, or a Null answer.
+                // The refusal shape: no jwk, or a Null answer. The host then exposes no key.
                 let jwk = value.get("jwk").cloned().unwrap_or(Value::Null);
                 if jwk.is_null() {
-                    return Err(engine_ports::HostError::Cannot(
-                        "the scripted host exposes no signing key".to_owned(),
-                    ));
+                    return Err(engine_ports::HostError::Unsupported);
                 }
                 Ok(engine_ports::SigningKeyResult { jwk })
             }

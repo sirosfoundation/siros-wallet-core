@@ -370,6 +370,45 @@ fn an_engine_without_a_pdp_fails_closed() {
     }
 }
 
+/// An app's record whose JSON member does not parse fails its conversion to the engine's record,
+/// where `main`'s `From` read the member as `null` or as absent.
+#[test]
+fn an_apps_record_whose_json_member_does_not_parse_does_not_convert() {
+    const UNPARSED: &str = "{\"kty\": ";
+    let configuration = engine_adapter_sdk::AvailableCredential {
+        id: "Pid".to_owned(),
+        display: Some(UNPARSED.to_owned()),
+        format: "dc+sd-jwt".to_owned(),
+        vct: String::new(),
+    };
+    let failures = [
+        engine_ports::SigningKeyResult::try_from(engine_adapter_sdk::SigningKeyResult {
+            jwk: UNPARSED.to_owned(),
+        })
+        .err(),
+        engine_ports::AvailableCredential::try_from(configuration.clone()).err(),
+        engine_ports::CredentialSelectionParams::try_from(
+            engine_adapter_sdk::CredentialSelectionParams {
+                flow_id: "flow-1".to_owned(),
+                available: vec![configuration],
+            },
+        )
+        .err(),
+        engine_ports::EvaluationResponse::try_from(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: Some(UNPARSED.to_owned()),
+        })
+        .err(),
+    ];
+    for (row, failure) in failures.iter().enumerate() {
+        assert!(
+            failure.as_ref().is_some_and(serde_json::Error::is_eof),
+            "row {row}: {failure:?}"
+        );
+    }
+}
+
 /// The issuance on an engine over `pdp` refuses at the trust step.
 fn refuses_at_the_trust_step(name: &str, pdp: Option<Box<dyn Pdp>>) {
     let engine = create_engine(

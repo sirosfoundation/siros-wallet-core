@@ -13,6 +13,15 @@ All notable changes to this workspace. The format follows
   ran `prefer-signed` for an unknown name. `Config::from_env` answers a `Result`, and
   `Config::metadata_type` is a `MetadataType`. engine-adapter-wasm's refusal of a `policy` value
   names the accepted values too.
+- engine-adapter-server refuses to start when `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` or
+  `ENGINE_ALLOW_PLAINTEXT` names no yes-or-no value. Each accepts `true`, `yes`, `on`, `1`,
+  `false`, `no`, `off` and `0`, in any case, and the error names them. `main` read every other
+  value as `false`.
+- `ENGINE_METADATA_TYPE` and the two flags read their value without the surrounding whitespace.
+- engine-adapter-wasm refuses a `kv` that gives some of `get`, `put` and `del`, and the refusal
+  names each one it lacks. `main` kept the records of a missing callback in the engine's memory.
+  With G12's session records, a `kv` without `del` would delete a closed session's record in
+  memory alone, and a reload would restore the session.
 - A Credential Request or Deferred Credential Request whose response delivers a secret is always
   encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
   `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent
@@ -28,6 +37,17 @@ All notable changes to this workspace. The format follows
   its own `credential_response_encryption` (OpenID4VCI 1.0 §9.1), and a plain Deferred Credential
   Response to it is refused (§9.2), as the Credential Response is. `main` sent the
   `transaction_id` alone and accepted a plain answer.
+- A failed signing-key ask fails the issuance, where `main` sent the proof without key
+  identification. A host that exposes no key answers `HostError::Unsupported`, engine-ports'
+  default:
+  - an SDK app throws `SdkException.Cannot` or `Declined`, as before;
+  - a page leaves out the `signingKey` callback;
+  - a WMP client answers the `signing_key` ask with `{}`. engine-adapter-server reads a client's
+    rejection as `Declined`, which fails the issuance.
+- A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
+  202 opens under the offered key. A plain 202 after an offered key is refused as
+  `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
+  passed.
 - engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
@@ -80,15 +100,111 @@ agreement:
   - a JWK Set gives its `keys`, each a JWK of the resource's `key` array.
 - `FileInvitationStore::consume` keeps a consumed nonce's tombstone in memory when the rename put
   it in the file and the directory sync then failed (#231's durable write).
-- `wmp.session.close` reports each store read that fails as the dispatch's error. The notification
-  still answers nothing, and the fail-safe holds: no hook runs, and the record stays. A close sent
-  as a request with an id answers `-32603` in that case, where it answered `{}`.
 - `main`'s `FileInvitationStore::put` and `cleanup` keep a changed record in memory when the write
   leaves the old file (`wmp-core/src/invitation.rs:820`, `:916`; `main`'s `:822`, `:918`). Memory
   and file then differ until a restart. This change leaves them as `main` has them.
 
+#### Changes kept on top of `main`'s WMP code
+
+Each change has one correct form, and each needs Leif Johansson's agreement:
+- #362's DPoP anchor rule reads the leaf's SubjectAltName by its OID (RFC 5280 §4.2.1.6)
+  (`engine-adapter-server/src/dpop.rs`, `identifiers_of`). It took the first extension that
+  decoded as `GeneralNames`. An IssuerAltName placed first then scoped the leaf against the
+  anchor, while the principal came from the SAN outside the anchor's entries.
+- Each link of a DPoP chain verifies under the algorithm its certificate states, ECDSA with
+  SHA-256 or SHA-384, under an issuer key on P-256 or P-384 (RFC 5280 §4.1.1.2; `dpop.rs`,
+  `verify_link_signature`). `main` tried P-256 with SHA-256, then P-384 with SHA-384, and never
+  read the `signatureAlgorithm`. A P-256 issuer that signs with ecdsa-with-SHA384 now vouches.
+- A DPoP chain whose signature or key bit string does not read is refused. `main` read it as
+  empty bytes. A now before the epoch refuses a window, where `main` read it as the epoch
+  (`window_encloses`).
+- The event-stream ticket box raises its poisoned lock as `TicketError::Poisoned`
+  (`engine-adapter-server/src/events_ticket.rs`). Its mint answers `503` and hands out no ticket it
+  did not store. Its redeem answers `503`, as the stream answers every store failure. `main`
+  handed out the unstored ticket, and its redeem answered `401`.
+- engine-adapter-server's `tests/valkey_stores.rs` builds under the `valkey` feature alone
+  (`required-features`). It names that feature's stores, so a plain
+  `cargo check --workspace --all-targets` failed.
+
+#### The release candidate's WMP fixes that `main`'s code replaced
+
+The merge of `main` kept `main`'s WMP code. These fixes of the release candidate do not ship.
+Each one waits for Leif Johansson:
+- The DPoP proof's RFC 5280 path to an anchor of `ENGINE_DPOP_TRUST_ANCHORS_PEM` (fix/dpop-verify
+  d23d8821, 0a531686). #362's `DpopVerifier::with_anchors` checks a pinned root and each link.
+  `EngineServer` sets no anchor (`engine-adapter-server/src/lib.rs:297`, `:400`).
+- The refusal of every DPoP proof on a deployment without anchors or without `ENGINE_PUBLIC_URL`,
+  and the challenge's `error_description` that named the failed check (d23d8821).
+- The DPoP leaf's keyUsage `digitalSignature` and extKeyUsage `clientAuth` checks (RFC 5280
+  §4.2.1.3, §4.2.1.12; 03a1a4b2).
+- The `-32602` refusal of a `params` or `wmp` member given as an array (wmp-core §3.1, §3.2;
+  03a1a4b2).
+- The anonymous create under an invitation nonce whose bearer token fails (wmp-invitation §4.2
+  step 6; f9e88966). `main` answers `401`.
+- `InvitationStore::probe`, which `GET /readyz` read beside the session store (3621b956).
+- `wmp_core::session::Rotation`, the one owner of the token rotation rule (1e3af8bd).
+- The refusal to sign an invitation for an `x509:san` sender, and the `SignatureRefusal` of
+  `InvitationKey::verify` (119464c7).
+- `InvitationKey::jwk`, the JWKS entry built once (744d80f5).
+- The MCP tools' `-32602` for a `wmp.session_id` that is no string (744d80f5). `main` reads it as
+  no session (`engine-adapter-server/src/mcp_tools.rs:195`).
+- `POST /wmp/invitation`'s `-32700` for a body that is no JSON, and its `-32602` for a member of the
+  wrong type or a `ttl_secs` that is not positive (7d81465a). `main` mints with the default TTL.
+- `InvitationStore::consume`'s `Result<Option<Invitation>, _>` and `validate_invitation_nonce`
+  (cf7638df).
+- The typed `InvitationError` variants, and every store's refusal of an invitation without a
+  readable `expires_at` (wmp-invitation §2.1; 2ac9fdfb). `main` reads such an invitation as
+  unexpired (`wmp-core/src/invitation.rs:117`). Its Valkey store keeps it for an hour
+  (`engine-adapter-server/src/valkey_stores.rs:411`).
+- `ENGINE_SWEEP_INTERVAL_SECS` and `EngineServer::spawn_sweeper` (8f8086d1, 86e72b72). `main`
+  sweeps every 60 s through `spawn_lifecycle_sweeps`.
+- `ValkeySessionStore`'s sorted-set index `engine:session-expiry`, with one `ZREMRANGEBYSCORE` per
+  sweep (8f8086d1, bff3a9de).
+- `ValkeySessionStore::create_if_absent` with `SET NX`, `update_if_present` with `SET XX`, and
+  each Valkey key's expiry one second after its record's (eae56626).
+- `Valkey::run`, which ran each Valkey command inside a Tokio runtime of either flavour (79cab928,
+  ea391a06).
+- `wmp_core::jcs::canonical_bytes`, the RFC 8785 form through serde_jcs (42e95eea).
+  `main`'s `ProofPayload::canonical_bytes` writes `ath` last, where RFC 8785 §3.2.3 sorts it first
+  (`wmp-core/src/proof.rs:67`).
+- engine-adapter-server's `Host::for_session` (6a3a153e). `main`'s `host_bridge::FlowSessions` keys
+  a flow's session by the flow id alone (`engine-adapter-server/src/host_bridge.rs:96`).
+
+#### Defects and open points in `main`'s WMP code
+
+These points wait for Leif Johansson, and this release changes no code for them:
+- V14: a store read that fails in `wmp.session.close` runs no close hook and reports nothing
+  (`wmp-core/src/peer.rs:1605-1613`; `main`'s `:1594`). The review's scenario: "the first read
+  fails transiently; `session_close` removes the session; the second read answers `Ok(None)`;
+  flows are forgotten and no close hook runs".
+- The closed-set refusal's shape. The 17 `flow-select-credentials-refused-*` vectors end the
+  parent flow with `wmp.flow.error` `-32602` and report `access_denied`. `main` answers the
+  action `-32602` with `data.reason`, and the flow keeps running
+  (`engine-adapter-server/src/handler.rs:1029`, `:1319`).
+- The `query_id` membership check, which the vectors give the orchestrator. `main` checks the
+  form and the repetition alone (`engine-adapter-server/src/handler.rs:1362-1369`). On the server,
+  the OpenID4VP family answers every action `-32601` (`engine-oid4vp-legacy/src/lib.rs:898`).
+- #362's anchors, `jti` cache, chain bound and principal gate take no configuration. `EngineServer`
+  builds `DpopVerifier::new()` (`engine-adapter-server/src/lib.rs:297`, `:400`). Only tests call
+  `PrincipalGate::admit` (`wmp-core/src/principal_gate.rs:73`).
+- #362 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s 28e688b9 reverted
+  the same rewrite, which a local suite run had made.
+- A WMP client that rejects the `signing_key` ask fails the issuance, where `main` sent the proof
+  without key identification. `RemoteHost` maps the rejection to `Declined`
+  (`engine-adapter-server/src/ports.rs:263`, `host_bridge.rs:444`). A client that answers `{}`
+  keeps `main`'s path.
+- engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
+  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
+  `engine-adapter-sdk/src/engine.rs:429`).
+
 ### Security
 
+- A secret stays out of every `Debug` text (privatedata-spec 5A.2: a Secret Value is never logged).
+  These records write `<redacted>` for it:
+  - engine-core's `CredentialResponse` and `CredentialEntry`, for a delivered seed;
+  - engine-core's `EphemeralResponseKey`, for the private JWK of the engine-held response key;
+  - engine-ports' `DecryptCredentialResponseResult`, `SeedResult` and `ProofParams`;
+  - the SDK's `DecryptCredentialResponseResult` and `ProofJob`.
 - A delivered nym_auth seed that the receipt check cannot judge is an error (privatedata-spec
   5A.2: "The wallet MUST verify the commitment … before storing the seed"):
   - siros-zkp-catalogues' `seed_opens` and `pattern::receipt::seed_commits` answer a `Result`.
@@ -185,14 +301,22 @@ agreement:
   - The PDP receives the key that the signature verified under. A key that the payload names
     never replaces it.
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
-  - The ES256 signature must verify under the key of the `x5c` leaf.
-  - The `x5c` chain holds at most 4 certificates. It needs an RFC 5280 path to a certificate in `ENGINE_DPOP_TRUST_ANCHORS_PEM`.
-  - The leaf's keyUsage must assert `digitalSignature`, and its extKeyUsage must name `clientAuth` or `anyExtendedKeyUsage` (RFC 5280 §4.2.1.3, §4.2.1.12).
-  - The principal is the one SAN URI of the leaf.
-  - The server checks `htm`, `htu`, `iat` within 30 s, and `jti` replay within one process.
-  - `sid` names the session the request names. A create proof carries no `sid`.
-  - A failed check answers `401` with the RFC 9449 §7.1 `DPoP` challenge. Its `error_description` names the check.
-  - A deployment without anchors or without `ENGINE_PUBLIC_URL` refuses every DPoP proof.
+  - The ES256 or ES384 signature must verify under the key of the `x5c` leaf. The leaf's
+    validity window must enclose the server's now.
+  - The `x5c` chain holds at most `DpopVerifier::max_chain_len` certificates:
+    `DEFAULT_MAX_CHAIN_LEN`, 4, unless a deployment raises it.
+  - `DpopVerifier::with_anchors` sets the `wmp_core::anchor::Anchor`s (§8.2.2). The chain must
+    then end in an anchor's pinned root, and each link's signature must verify. The leaf's SAN
+    identifiers must sit inside that anchor's entries.
+  - `EngineServer` builds `DpopVerifier::new()`, which holds no anchor. The proof then shows the
+    possession of the leaf's key alone.
+  - The principal is the first SAN URI of the leaf.
+  - The server checks `htm`, `htu`, `iat` within 30 s, and `jti` replay through the verifier's
+    `JtiCache`. `EngineServer` uses the in-process `MemoryJtiCache`.
+  - `htu` names the route under the request's `Host` or under `ENGINE_PUBLIC_URL`.
+  - `sid` must name the session the request names. A `wmp.session.create` proof may leave it out.
+  - A failed check answers `401` with the challenge `DPoP error="invalid_dpop_proof"` and the
+    `algs` the server verifies (RFC 9449 §7.1). A replay cache that cannot answer gives `503`.
 - **The engine's OpenID4VP flow holds each reply for the End-User (OpenID4VP 1.0 §15.4.1, #336)**:
   - On the core path, only the consent or the End-User's act on a held error releases a reply.
   - The legacy flow holds its registration refusal, its unmatched query and its consent policy's
@@ -226,8 +350,7 @@ agreement:
     (RFC 8725 §3.1). An HMAC Request Object verified under a key that a DID document publishes,
     so anyone could sign one.
 - **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
-- **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
-- **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce stays anonymous instead, because the nonce authenticates it (wmp-invitation §4.2 step 6).
+- **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce answers `401` as well.
 
 ### Added
 
@@ -304,11 +427,15 @@ agreement:
     `SdkException.Cannot` when the engine cannot be built. The fallback engine, which answered
     every flow `-31005`, is gone. A Swift caller adds `try`.
   - An unknown `consent_check` fails the construction, as the Go engine refuses it at startup.
-    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for it, and
-    the page's `policy.consentCheck` reads through it.
+    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for an
+    unknown value. The SDK and the page's `policy.consentCheck` both read through it.
   - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
     response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
     `context`.
+  - `SigningKeyResult`, `AvailableCredential`, `CredentialSelectionParams` and
+    `EvaluationResponse` convert to their engine-ports records through `TryFrom`, where `main` had
+    `From`. A JSON member that does not parse fails the conversion with its `serde_json::Error`.
+    `main`'s `From` read it as `null` or as absent.
   - An exception outside `SdkException` in an app's callback answers `SdkError::Cannot`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
@@ -413,7 +540,8 @@ agreement:
     by the credential's layout, and draws the card;
   - phase 2 derives nym_auth's `verifier_id` from the authenticated Verifier, revalidates at the
     platform's clock, and asks for the device key's signature (D2). The signature resumes the
-    step that proves through the prover `NymProver` shares, and gives a `ZkpPresentation`;
+    step that asks the host's prover through a `FormatAsk`, and the answer gives a
+    `ZkpPresentation`;
   - `NymSecrets` gives the seeds; `plugin::Registered` holds a nym_auth credential under `zkp_req`.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
@@ -480,14 +608,20 @@ agreement:
   refused rule (A5, A6). Without its default feature `signed`, the crate declares the
   prefix alone, for a matcher's `RegistryBuilder::declared_prefix`.
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
-  with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
-  document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
-  carries, the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
-  OnePresentation, Reserves}`, refused as `SchemeRule`), and its payment types
-  (`SchemePayment`). `SchemeProfile` is the scheme's profile: PaSO's entry rules, the
-  scheme's rules, each type the document lists rendered with PaSO's coverage under the Payment
-  rulebook for a payment type and View's rulebook otherwise, and, under `resolve`, phase 2's https
-  images. A matcher registers `SchemeProfile::new(Scheme { .. })` from literal settings.
+  with PaSO's engine. A `Scheme` holds the scheme's settings:
+  - the types it serves, a prefix or one identifier (`Types`);
+  - its metadata's source, a registration's key or the deployment (`Source`);
+  - its `LabelLimits`;
+  - the Key Binding JWT claims or mdoc elements its presentation carries;
+  - the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
+    OnePresentation, Reserves}`, refused as `SchemeRule`);
+  - the payload requirements its metadata cannot state (`Requirement`).
+
+  A type whose metadata holds a `payment` parameter is a payment type. `SchemeProfile` is the
+  scheme's profile: PaSO's entry rules, the scheme's rules, each type the document lists rendered
+  with PaSO's coverage under the Payment rulebook for a payment type and View's rulebook
+  otherwise, and, under `resolve`, phase 2's https images. A matcher registers
+  `SchemeProfile::new(Scheme { .. })` from literal settings.
 - `siros-paso::scheme`'s metadata may give a claim a `value_template`, which interpolates the
   claim's own payload value as data: a placeholder naming a claim without a value type inserts a
   string as written and a JSON number as its exact decimal literal, and an
@@ -878,7 +1012,7 @@ agreement:
   with no Unicode tables. `NotHttpsUrl` refuses a label whose Punycode overflows (`LabelOverflow`)
   and an ASCII form that is no registered name (`NotRegName`). `RemoteImage` holds an
   `HttpsUrl`. Two texts with one ASCII form are one URL: one `Resource`, one answer, one key of
-  `with_resource` and `with_resources`; `FailedImage::url` and a parsed URL's
+  `PasoProfile::with_resource`, `SchemeProfile::with_resource` and `Ts12Profile::with_resource`; `FailedImage::url` and a parsed URL's
   `NotCompatible::Image` hold that form, and its `Display`, which an argument
   carries, writes it.
 - A host UTS #46 refuses parses. A PaSO `url` value, a TS12 `payee.website` and a QES document link
@@ -1008,9 +1142,10 @@ agreement:
   through `:currency` or as written. `ids::LocaleTag` is `siros-i18n`'s.
 - The texts of a consent entry, a header, a row and Credential Manager's
   entries are siros-i18n's `Text`, resolved through the wallet's `Context`:
-  `Card`'s title and subtitle, `Overlay`'s hint, `TransactionHeader`'s
-  counterparty and amount, `Header`'s actions, a row's label, value and
-  section, `StaticEntry`, and `siros-credman`'s Standard and Payment entries.
+  `CardVisual`'s title, subtitle and description, `UiLabels`' title, actions
+  and security hint, `PaymentHeader`'s counterparty and amount, a row's label,
+  value and section, `StaticEntry`, and `siros-credman`'s Standard and Payment
+  entries.
   Every extension point that writes a text takes the `Context`
   (`FormatQuery::draw`, `Profile::bind`, the claims kit, `PrefixClaim::bind`),
   and so do `Match::run`, `Views::of` and `Prepared::prepare`; the wallet picks
@@ -1109,7 +1244,9 @@ agreement:
 - engine-conformance opens a request the engine encrypted to the issuer: an `http_out` step's
   `jwe_key`, the issuer's private JWK, opens the compact JWE body, and `json` and the
   encrypt-to-offer reply read the plaintext (OpenID4VCI 1.0 §8.2). engine-vectors D6 gives each
-  vector that offers a response key such an issuer.
+  vector that offers a response key such an issuer. Its two vectors of an issuer without a request
+  key pin the §8.2 rule: a required response key refuses the request, and an optional one stays
+  out of the plain request. CI runs engine-vectors at afcdc80d.
 - engine-oid4vp keeps each answer to the core with the ask it answers, and finds it by the ask:
   the trust decisions, phase 2's fetches, and each round's signatures and format outputs. It
   matched them by position. A round that answered and left a listed ask unasked ends the flow.
@@ -1140,7 +1277,7 @@ agreement:
   `Signing::answer` takes one round of answers; `Signing::complete` runs every round, and
   `Signing::sign` answers signatures alone.
 - siros-zkp-catalogues' `zkp_req` plug-in asks the host's prover through a `FormatAsk`, the job
-  on the wire. `NymProver` leaves; the plug-in's host modules are `Platform` and `NymSecrets`.
+  on the wire. The plug-in's host modules are `Platform` and `NymSecrets` (`NymHost`).
 - siros-zkp-backend-longfellow builds the input vectors of nym_auth 0.7's decoy-digest system
   with its own witness program, the public module `witness` (`systems/longfellow-nym_auth-0.7.md`
   §7). Its SHA-256, AES-128, plucker, ECDSA and MAC parts serve every 0.7 layout. The proving
@@ -1245,16 +1382,16 @@ agreement:
   `PeerContext::session`. `PeerContext::version_for` answers `Result<String, HandlerError>`.
   A request whose session the store fails to read answers `-32603`. An absent session answers
   `-31000`.
-  `GET /readyz` answers `503` when the session store fails a read, or when
-  `InvitationStore::probe` fails. Each invitation store implements `probe`.
+  `GET /readyz` answers `503` when the session store fails a `list`.
 - `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
   write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
   store lacks, so `SessionService` and the peer run their in-process fallbacks only then.
-- `SessionStore::rotate_resumption_token` takes the session id and a `wmp_core::session::Rotation`.
-  `Rotation::new` refuses a replacement token that breaks single use. `Rotation::apply` checks the
-  session expiry, the old token in constant time and the token's own expiry (core §4.5.2).
-- `FileSessionStore` rotates under the same rule. It refuses an expired session or token, and it
-  answers `NoSuchSession` and `TokenMismatch` where the rule names them.
+- `SessionStore::rotate_resumption_token` refuses an empty replacement token, or one equal to the
+  old token, as `InvalidNewToken`. It checks the session expiry, the old token in constant time
+  and the token's own expiry (core §4.5.2).
+- The memory, file and Valkey session stores each apply that rule in their own
+  `rotate_resumption_token`. Each refuses an expired session or token, and answers
+  `NoSuchSession` and `TokenMismatch` where the rule names them.
 - `wmp_core::authzen::Decision::parse` reads an AuthZEN evaluation response (Authorization API 1.0
   §5.5, §6.2). It refuses an answer without a boolean `decision` or with a non-object `context`.
   `BackendProxyPdp` and wmp-member's `SpocpPdp` read their PDP through it. `BackendProxyPdp`
@@ -1272,36 +1409,31 @@ agreement:
   `wmp_core::binding`.
 - The server signs an invitation as the detached JWS of wmp-invitation §2.3: compact
   `protected..signature`, `b64: false`, `crit: ["b64"]`, and the `kid` of its `/wmp/jwks` entry.
-  `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`. The
-  server refuses to sign for an `x509:san:dns` or `x509:san:uri` sender, whose header needs `x5c`.
-  `InvitationKey::verify` answers a `SignatureRefusal` that names the failed check.
+  `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`.
+  `InvitationKey::verify` answers `InvitationError::Signature` for each check that fails.
 - `FileSessionStore::open` and `FileInvitationStore::open` answer an error, naming the path, for a
   file that does not read or parse. An absent file is the empty store. The server stops its start
   on that error, on a persistence directory it cannot create, and on an invitation key that does
   not generate.
-- `InvitationStore::consume` answers `Result<Option<Invitation>, InvitationError>`. The file store
-  keeps the nonce when its removal does not reach the file, and the Valkey store answers a failed
-  `GETDEL` or an undecodable record. `validate_invitation_nonce` answers `-32603` for either.
+- `InvitationStore::reserve` holds a nonce for one create, `consume` tombstones it, and `release`
+  frees it (wmp-invitation §5.2). A store that fails answers `InvitationError::Store`, and the
+  create then answers `-32603`.
 - `wmp_core::sessionservice::Clock` stays `main`'s infallible `Fn() -> i64`. The engine server
   reads the system time through a fallible read where it can refuse (`main`'s 790b7c1e) and refuses
   a time before the unix epoch:
-  - the session create and the invitation mint answer `-32603`;
+  - a session create that carries an invitation nonce, and the invitation mint, answer `-32603`;
   - the mailbox drops the delivery, and the log names it;
-  - the readiness probe answers 503.
+  - the readiness probe, the event-stream ticket's mint and the event stream answer `503`.
   The `Clock` it gives the session service names such a time in its log. The wasm engine reads the
   page's `now` at the start of each request. A `now` that throws or answers no finite number fails
   the request with `-32603`.
-- `InvitationError::Nonce` gives way to typed variants: `NonceTaken`, `NoExpiry`, `Poisoned`, `Load`,
-  `Encode` and `Store`. `NeedsX5c` names a sender whose header needs `x5c`. Every invitation store
-  refuses an invitation without a readable `expires_at` (wmp-invitation §2.1).
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
   registry, the authorization-code stash and the notification contexts by the session and the flow
-  id. `engine_ports::Host::for_session` answers the host that asks the client of one session, and
-  `RemoteHost` implements it. `host_bridge::FlowSessions` goes. `EngineHandler::new`,
-  `EngineHandler::new_with_invitations` and `RemoteHost::new` take no `FlowSessions`.
-  `NotificationContexts::endpoint_for` takes the session.
+  id. `engine_ports::Host::for_session` answers the host that asks the client of one session.
+  `NotificationContexts::endpoint_for` takes the session. engine-adapter-server's `RemoteHost`
+  keeps `main`'s `host_bridge::FlowSessions`, and answers no `for_session`.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form
@@ -1547,44 +1679,20 @@ agreement:
   wasm's check.
 - The realeyes example's presenter wasm is rebuilt. Its `prepare` required `system`, which the
   mini-wallet leaves to the wasm's selection.
-- The Valkey stores work inside a Tokio runtime of either flavour. They run each command through
-  `Valkey::run`.
-- The engine server sweeps the expired sessions and nonces every `sweep_interval_secs`
-  (`ENGINE_SWEEP_INTERVAL_SECS`, default 60). It removes the nonces at their expiry
-  (wmp-invitation §2.4). Each store is swept whatever the other one answers, and the error names
-  each store that failed. `EngineServer::spawn_sweeper` starts it. A deployment that builds the
-  server with `EngineServer::with_stores` calls it once.
-- `ValkeySessionStore` indexes its sessions in the sorted set `engine:session-expiry`, scored by
-  expiry. A score only rises. `cleanup` removes the expired entries with one `ZREMRANGEBYSCORE`.
-  A sweep holds no session lock, unless the store lacks an atomic token rotation.
-- `wmp_core::jcs::canonical_bytes` computes the RFC 8785 form with serde_jcs. It refuses a
-  duplicate key (wmp-core §5.4).
-- `ChallengeSignaturePayload::canonical_bytes` answers the RFC 8785 form that wmp-core §4.4.3
-  signs. Its members sort by key.
-- `ProofPayload::canonical_bytes` answers the RFC 8785 form of the DPoP proof payload (§4.4.8).
+- The engine server runs `run_lifecycle_sweeps` every `SWEEP_PERIOD_SECS`, 60 s, through
+  `spawn_lifecycle_sweeps`. A pass removes the expired sessions and runs their expire hooks. It
+  removes the expired nonces (wmp-invitation §2.4) and releases the state of ended sessions. Each
+  step runs whatever the others answer, and the log names each step that fails.
 - `ValkeySessionStore` rotates a resumption token through a compare-and-set script. Of the
   rotations that present one token at once, exactly one succeeds (core §4.5.2).
-- `ValkeySessionStore::create_if_absent` writes with `SET NX` and refuses a taken identifier as
-  `SessionExists`. `update_if_present` writes with `SET XX`.
 - `ValkeyInvitationStore::put` writes with `SET NX` and refuses a taken nonce (wmp-invitation
-  §2.4). It refuses an invitation without a readable `expires_at` (§2.1).
-- Each Valkey key expires one second after its record's expiry. A session key kept its full
-  lifetime from each write, and every nonce key lived 86400 s.
+  §2.4).
 - wmp-mls writes each certificate length of the X.509 credential as RFC 9420 §2.1.2's
   variable-size integer: one byte to 63, two to 16383, four beyond. A length from 64 to 127 took
   one byte, and a length beyond 16383 was clamped. The provider refuses an empty chain.
-- `POST /wmp/invitation` reads its body once, as an object of optional members. It refuses what
-  it cannot read, where it minted a default invitation:
-  - a body that is not JSON answers `-32700`;
-  - a member of the wrong type answers `-32602`;
-  - a `ttl_secs` that is not positive answers `-32602`.
-
-  A request without valid credentials answers `401` (wmp-transport §4.3.1). A server failure
-  answers `500`.
-- `InvitationKey::jwk` answers the key's JWKS entry, built once when the key generates.
-  `InvitationKey::public_jwk_json` is gone. `GET /wmp/jwks` served no JWKS when that JSON did not
-  parse.
-- The MCP tools answer `-32602` for a `wmp.session_id` that is not a string.
+- `POST /wmp/invitation` refuses a body that is not a JSON object with `-32602`. A `ttl_secs` that
+  is absent, no integer or not positive gives the configured TTL. A request without valid
+  credentials answers `401` (wmp-transport §4.3.1). A server failure answers `500`.
 - `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
   file, renames it over the store file and, on unix, syncs the directory. The store answers only
   after that. A write that fails leaves the memory as the file holds it: the old records, or the

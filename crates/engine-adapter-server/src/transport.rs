@@ -691,11 +691,18 @@ async fn post_events_ticket(
         &cursor,
         now,
     ) {
-        Some(minted) => minted,
-        None => {
+        Ok(minted) => minted,
+        Err(crate::events_ticket::TicketError::Entropy) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the ticket source is unavailable; retry",
+            )
+                .into_response()
+        }
+        Err(crate::events_ticket::TicketError::Poisoned) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the ticket store cannot answer",
             )
                 .into_response()
         }
@@ -779,8 +786,16 @@ async fn get_events(
             {
                 // Expired, used, or bound to another session or
                 // principal (§4.3.1): refused with 401.
-                None => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
-                Some(cursor) => (
+                Ok(None) => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
+                // The box cannot be read: the store failure's 503, never a 401.
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the ticket store cannot answer",
+                    )
+                        .into_response()
+                }
+                Ok(Some(cursor)) => (
                     wmp_core::principal::Principal::new(&session_record.owner, "")
                         .in_mode(server.config.principal_mode),
                     // An empty cursor is NO cursor (§4.3.3): the ticket

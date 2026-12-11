@@ -102,6 +102,10 @@ fn the_engine_variables_over_the_defaults() {
     with_var("ENGINE_METADATA_TYPE", "require-signed", |c| {
         c.metadata_type == MetadataType::RequireSigned
     });
+    // Trimmed as the flags are.
+    with_var("ENGINE_METADATA_TYPE", " require-signed\n", |c| {
+        c.metadata_type == MetadataType::RequireSigned
+    });
     with_var("ENGINE_MAX_CONCURRENT_FLOWS", "32", |c| {
         c.max_concurrent_flows == 32
     });

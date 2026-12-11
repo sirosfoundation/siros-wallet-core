@@ -45,8 +45,8 @@ export interface EnginePolicy {
   requireAuthorizationResponseIssuer?: boolean;
   /** The negation of `features.disable_opportunistic_request_encryption`; default `true`. */
   opportunisticRequestEncryption?: boolean;
-  /** `presentation.dcql_consent_check`; default `"warn"`. */
-  consentCheck?: "off" | "warn" | "enforce";
+  /** `presentation.dcql_consent_check`; default `"warn"`, which `""` names too. */
+  consentCheck?: "" | "off" | "warn" | "enforce";
   /** The backend proxy's registration policy; default `"notify"`. */
   registrationPolicy?: "off" | "notify" | "enforce";
   /** `server.engine_issuance_selection_policy`; default `"issue_all"`. */
@@ -111,6 +111,7 @@ export interface WalletHost {
   vp?(ask: VpParams): Promise<VpResult>;
   dpopProof?(ask: DpopProofParams): Promise<DpopProofResult>;
   attestation?(ask: AttestationParams): Promise<AttestationResult>;
+  /** The proof key's public JWK. Without it the proofs name no key. A rejection fails the issuance. */
   signingKey?(ask: SigningKeyParams): Promise<SigningKeyResult>;
   responseEncryptionKey?(ask: ResponseEncryptionKeyParams): Promise<ResponseEncryptionKeyResult>;
   decryptCredentialResponse?(
@@ -165,12 +166,15 @@ export interface Resolution {
   metadata: JsonValue;
 }
 
-/** The flow stash and the WMP sessions' records: text by key. */
+/**
+ * The flow stash and the WMP sessions' records: text by key. The three callbacks go together: the
+ * engine refuses a `kv` that gives some of them.
+ */
 export interface FlowStash {
-  get?(key: string): Promise<string | null>;
+  get(key: string): Promise<string | null>;
   /** `ttlSecs`: the entry's time to live, when it has one. */
-  put?(key: string, value: string, ttlSecs?: number): Promise<void>;
-  del?(key: string): Promise<void>;
+  put(key: string, value: string, ttlSecs?: number): Promise<void>;
+  del(key: string): Promise<void>;
 }
 
 /** An ask that names its flow alone. */
