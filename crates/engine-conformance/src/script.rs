@@ -146,6 +146,10 @@ pub struct HttpExpect {
     /// JSON members that must be present with these values.
     #[serde(default)]
     pub json: Option<serde_json::Value>,
+    /// JSON Pointers (RFC 6901) that must resolve to nothing in the request's JSON body, opened
+    /// under `jwe_key` when given.
+    #[serde(default)]
+    pub json_absent: Option<Vec<String>>,
     /// The fetch purpose the engine declared.
     pub purpose: String,
     /// The response size limit the engine declared.

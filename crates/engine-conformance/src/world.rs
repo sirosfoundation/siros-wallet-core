@@ -279,6 +279,21 @@ impl World {
                 return Err(format!("http_out step {consumed_index}: {mismatch}"));
             }
         }
+        // The members the request must leave out: each pointer resolves to nothing in a JSON
+        // body (the runner contract's `json_absent`).
+        if let Some(absent) = &http_out.expect.json_absent {
+            let actual: Value = serde_json::from_slice(&body).map_err(|err| {
+                format!("http_out step {consumed_index}: json_absent needs a JSON body: {err}")
+            })?;
+            if let Some((pointer, present)) = absent
+                .iter()
+                .find_map(|pointer| actual.pointer(pointer).map(|present| (pointer, present)))
+            {
+                return Err(format!(
+                    "http_out step {consumed_index}: {pointer} must be absent, found {present}"
+                ));
+            }
+        }
 
         // Consume and answer. The request's JSON body feeds the
         // encrypt-to-offer reply form.
