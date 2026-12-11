@@ -312,13 +312,14 @@ impl<H: NymHost> AnsweredOption<H> for NymOption<'_> {
                 .to_vec(),
         );
         let credential = self.credential.credential().id.clone().into_owned();
+        let format = self.answering.read().query().format().clone().into_owned();
         let ask = SignAsk::new(
+            &format,
             &credential,
             algorithm,
             prepared.data_to_sign().as_bytes().to_vec(),
             key,
         );
-        let format = self.answering.read().query().format().clone().into_owned();
         Ok(Presented::Unsigned(Unsigned::then(ask, move |signature| {
             signed(prepared, &format, &credential, signature)
         })))

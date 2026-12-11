@@ -20,7 +20,7 @@ use siros_openid4vp::host::{
     HolderKey, Host, MayHave, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm,
     Slot, Unsigned,
 };
-use siros_openid4vp::ids::CredentialId;
+use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Fault, FindingData, Member};
 use siros_openid4vp::request::AgreeableKey;
@@ -162,9 +162,12 @@ fn caused<E: std::error::Error + Send + Sync + 'static>(
 }
 
 /// The presentation of what the option discloses, with the transaction's members as
-/// device-signed data elements; a device signature's waits on the device key's signature.
+/// device-signed data elements; a device signature's waits on the device key's signature, which
+/// the mdoc format `format` asks over the `Sig_structure` of DeviceAuthenticationBytes
+/// (ISO/IEC 18013-5 §9.1.3.6).
 pub(crate) fn present<H: MayHave<dyn DeviceMac>>(
     presenting: Presenting<'_>,
+    format: &FormatId<'_>,
     host: &H,
 ) -> Result<Presented, PresentError> {
     let view = presenting.view;
@@ -269,7 +272,7 @@ pub(crate) fn present<H: MayHave<dyn DeviceMac>>(
                 ))
             })?;
             let key = HolderKey::Cose(issued.device_key().encoded().to_vec());
-            let ask = SignAsk::new(id, algorithm, input, key);
+            let ask = SignAsk::new(format, id, algorithm, input, key);
             Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
                 let mut sign1 = sign1;
                 sign1.signature = signature.into_bytes();

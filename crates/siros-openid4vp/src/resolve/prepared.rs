@@ -344,8 +344,8 @@ impl<'p, H: CoreHost> Signing<'p, H> {
     /// # Errors
     ///
     /// An ask the End-User cancelled, or a presentation that failed with its answer
-    /// (`NotPresented`); a keystore's, a module's or a plug-in's fault, a format's ask under another
-    /// format's name included.
+    /// (`NotPresented`); a keystore's, a module's or a plug-in's fault, a signature or a format's
+    /// ask under another format's name included.
     pub fn answer(
         self,
         mut sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
@@ -465,25 +465,28 @@ impl<'p, H: CoreHost> Signing<'p, H> {
     }
 }
 
-/// `presented`, once a format's ask it waits on names the format of its query: the core routes an
-/// ask by that name.
+/// `presented`, once the signature or the format's ask it waits on names the format of its query:
+/// the core routes an ask by that name, and the caller names a signature's input by it.
 fn asked_by_query(
     request: &Request<'_>,
     query: QueryIndex,
     presented: Presented,
 ) -> Result<Presented, Outcome> {
-    if let Presented::Awaiting(awaiting) = &presented {
-        let format = request
-            .query(query)
-            .ok_or_else(|| fault(detail!("a record names no query")))?
-            .format();
-        if awaiting.ask().format() != format {
-            return Err(Outcome::Fault(fault(detail!(
-                "a presentation of a {format} query asks under the name {asked}",
-                format = format.clone().into_owned(),
-                asked = awaiting.ask().format().clone()
-            ))));
-        }
+    let asked = match &presented {
+        Presented::Ready(_) => return Ok(presented),
+        Presented::Unsigned(unsigned) => unsigned.ask().format(),
+        Presented::Awaiting(awaiting) => awaiting.ask().format(),
+    };
+    let format = request
+        .query(query)
+        .ok_or_else(|| fault(detail!("a record names no query")))?
+        .format();
+    if asked != format {
+        return Err(Outcome::Fault(fault(detail!(
+            "a presentation of a {format} query asks under the name {asked}",
+            format = format.clone().into_owned(),
+            asked = asked.clone()
+        ))));
     }
     Ok(presented)
 }

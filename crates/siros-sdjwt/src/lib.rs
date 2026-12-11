@@ -412,7 +412,7 @@ where
         presenting: kit::Presenting<'_>,
         host: &H,
     ) -> Result<siros_openid4vp::host::Presented, siros_openid4vp::host::PresentError> {
-        presentation::present(presenting, host)
+        presentation::present(presenting, &self.id, host)
     }
 }
 

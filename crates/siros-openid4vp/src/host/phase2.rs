@@ -175,13 +175,16 @@ pub enum HolderKey {
     Cose(Vec<u8>),
 }
 
-/// A signature phase 2 asks its caller for (design decision D2): the input the credential's key
-/// signs under the algorithm its presentation names, and the holder key the signature verifies
-/// under. The caller signs with whatever keystore holds the key, synchronously or later, and
-/// answers with the signature's bytes. A caller whose keystore it does not trust checks the
-/// signature under [`SignAsk::key`] before it answers.
+/// A signature phase 2 asks its caller for (design decision D2): the format whose presentation
+/// asks it, the input the credential's key signs under the algorithm its presentation names, and
+/// the holder key the signature verifies under. The format defines the input's structure, so the
+/// caller tells its keystore what the input is by the format's name. The caller signs with
+/// whatever keystore holds the key, synchronously or later, and answers with the signature's
+/// bytes. A caller whose keystore it does not trust checks the signature under [`SignAsk::key`]
+/// before it answers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignAsk {
+    format: FormatId<'static>,
     credential: CredentialId<'static>,
     algorithm: SigningAlgorithm,
     input: Vec<u8>,
@@ -189,20 +192,29 @@ pub struct SignAsk {
 }
 
 impl SignAsk {
-    /// The ask for the signature over `input` by the credential's key, whose public half is `key`.
+    /// The ask of the format `format` for the signature over `input` by the credential's key,
+    /// whose public half is `key`.
     #[must_use]
     pub fn new(
+        format: &FormatId<'_>,
         credential: &CredentialId<'_>,
         algorithm: SigningAlgorithm,
         input: Vec<u8>,
         key: HolderKey,
     ) -> Self {
         Self {
+            format: format.clone().into_owned(),
             credential: credential.clone().into_owned(),
             algorithm,
             input,
             key,
         }
+    }
+
+    /// The format that asks; the core checks that it is the format of the presentation's query.
+    #[must_use]
+    pub const fn format(&self) -> &FormatId<'static> {
+        &self.format
     }
 
     /// The holder key the signature verifies under.

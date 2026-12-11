@@ -14,6 +14,7 @@ use siros_openid4vp::host::{
     Has, HolderKey, Host, Platform, PresentError, Presentation, Presented, SignAsk,
     SigningAlgorithm, Unsigned,
 };
+use siros_openid4vp::ids::FormatId;
 use siros_openid4vp::jose::{NotPublicJwk, PublicJwk, VerificationKey};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Fault, Member, MemberValue};
@@ -41,10 +42,11 @@ fn fault(credential: &Credential<'_>, why: PresentFault) -> Fault {
 }
 
 /// The presentation of what the option discloses, with the transaction's members as Key Binding
-/// JWT claims; a bound credential's waits on the holder key's signature over the Key Binding JWT
-/// (RFC 9901 §4.3).
+/// JWT claims; a bound credential's waits on the holder key's signature, which the SD-JWT VC
+/// format `format` asks over the Key Binding JWT's signing input (RFC 9901 §4.3).
 pub(crate) fn present<H: Has<dyn Platform>>(
     presenting: Presenting<'_>,
+    format: &FormatId<'_>,
     host: &H,
 ) -> Result<Presented, PresentError> {
     let credential = presenting.view.credential();
@@ -85,6 +87,7 @@ pub(crate) fn present<H: Has<dyn Platform>>(
             let key =
                 holder_jwk(&sd_jwt).map_err(|e| fault(credential, PresentFault::HolderKey(e)))?;
             let ask = SignAsk::new(
+                format,
                 &credential.id,
                 algorithm,
                 binding.signing_input().as_bytes().to_vec(),
