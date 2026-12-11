@@ -4779,7 +4779,9 @@ public object FfiConverterTypeResponseEncryptionKeyResult: FfiConverterRustBuffe
 
 
 /**
- * The sign request. Mirrors `engine_ports::SignParams`.
+ * The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
+ * expects, and checks that `to_sign` has the purpose's structure. A host that ignores `purpose`
+ * signs as before.
  */
 data class SignParams (
     /**
@@ -4787,7 +4789,11 @@ data class SignParams (
      */
     var `flowId`: kotlin.String, 
     /**
-     * The to-be-signed input.
+     * What `to_sign` is.
+     */
+    var `purpose`: SignPurpose, 
+    /**
+     * The bytes to sign, as `purpose` defines them.
      */
     var `toSign`: kotlin.ByteArray, 
     /**
@@ -4815,6 +4821,7 @@ public object FfiConverterTypeSignParams: FfiConverterRustBuffer<SignParams> {
     override fun read(buf: ByteBuffer): SignParams {
         return SignParams(
             FfiConverterString.read(buf),
+            FfiConverterTypeSignPurpose.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
@@ -4824,6 +4831,7 @@ public object FfiConverterTypeSignParams: FfiConverterRustBuffer<SignParams> {
 
     override fun allocationSize(value: SignParams) = (
             FfiConverterString.allocationSize(value.`flowId`) +
+            FfiConverterTypeSignPurpose.allocationSize(value.`purpose`) +
             FfiConverterByteArray.allocationSize(value.`toSign`) +
             FfiConverterOptionalString.allocationSize(value.`keyId`) +
             FfiConverterString.allocationSize(value.`algorithm`) +
@@ -4832,6 +4840,7 @@ public object FfiConverterTypeSignParams: FfiConverterRustBuffer<SignParams> {
 
     override fun write(value: SignParams, buf: ByteBuffer) {
             FfiConverterString.write(value.`flowId`, buf)
+            FfiConverterTypeSignPurpose.write(value.`purpose`, buf)
             FfiConverterByteArray.write(value.`toSign`, buf)
             FfiConverterOptionalString.write(value.`keyId`, buf)
             FfiConverterString.write(value.`algorithm`, buf)
@@ -6873,6 +6882,67 @@ public object FfiConverterTypeSdkError : FfiConverterRustBuffer<SdkException> {
     }
 
 }
+
+
+
+/**
+ * What a sign ask's `to_sign` is. Mirrors `engine_ports::SignPurpose`, which gives each
+ * variant's byte structure and its source.
+ */
+
+enum class SignPurpose {
+    
+    /**
+     * The OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1): a JWS Signing Input whose `typ`
+     * is `openid4vci-proof+jwt`, under the key the credential binds to.
+     */
+    KEY_PROOF,
+    /**
+     * The RFC 7523 client assertion: a JWS Signing Input whose `typ` is `JWT`, under the
+     * wallet's client key.
+     */
+    CLIENT_ASSERTION,
+    /**
+     * The RFC 9449 DPoP proof: a JWS Signing Input whose `typ` is `dpop+jwt`.
+     */
+    DPOP_PROOF,
+    /**
+     * The SD-JWT Key Binding JWT (RFC 9901 §4.3): a JWS Signing Input whose `typ` is `kb+jwt`,
+     * under the credential's `cnf.jwk`.
+     */
+    SD_JWT_KEY_BINDING,
+    /**
+     * The mdoc device signature (ISO/IEC 18013-5 §9.1.3.6): the COSE `Sig_structure` over
+     * DeviceAuthenticationBytes, under the mdoc's `deviceKey`.
+     */
+    MDOC_DEVICE_AUTHENTICATION,
+    /**
+     * The `zkp_req` statement (nym_auth rulebook, "Binding"): the `MdocDeviceAuthentication`
+     * structure under ES256 with an empty `DeviceNameSpaces`, under the mdoc's `deviceKey`.
+     */
+    ZKP_STATEMENT;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSignPurpose: FfiConverterRustBuffer<SignPurpose> {
+    override fun read(buf: ByteBuffer) = try {
+        SignPurpose.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SignPurpose) = 4UL
+
+    override fun write(value: SignPurpose, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 

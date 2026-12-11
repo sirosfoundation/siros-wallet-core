@@ -4825,7 +4825,9 @@ public func FfiConverterTypeResponseEncryptionKeyResult_lower(_ value: ResponseE
 
 
 /**
- * The sign request. Mirrors `engine_ports::SignParams`.
+ * The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
+ * expects, and checks that `to_sign` has the purpose's structure. A host that ignores `purpose`
+ * signs as before.
  */
 public struct SignParams {
     /**
@@ -4833,7 +4835,11 @@ public struct SignParams {
      */
     public var flowId: String
     /**
-     * The to-be-signed input.
+     * What `to_sign` is.
+     */
+    public var purpose: SignPurpose
+    /**
+     * The bytes to sign, as `purpose` defines them.
      */
     public var toSign: Data
     /**
@@ -4857,7 +4863,10 @@ public struct SignParams {
          * The flow the request belongs to.
          */flowId: String, 
         /**
-         * The to-be-signed input.
+         * What `to_sign` is.
+         */purpose: SignPurpose, 
+        /**
+         * The bytes to sign, as `purpose` defines them.
          */toSign: Data, 
         /**
          * The key the host signs with.
@@ -4870,6 +4879,7 @@ public struct SignParams {
          * twin): absent on the asks that are not one configuration's.
          */credentialConfigurationId: String?) {
         self.flowId = flowId
+        self.purpose = purpose
         self.toSign = toSign
         self.keyId = keyId
         self.algorithm = algorithm
@@ -4882,6 +4892,9 @@ public struct SignParams {
 extension SignParams: Equatable, Hashable {
     public static func ==(lhs: SignParams, rhs: SignParams) -> Bool {
         if lhs.flowId != rhs.flowId {
+            return false
+        }
+        if lhs.purpose != rhs.purpose {
             return false
         }
         if lhs.toSign != rhs.toSign {
@@ -4901,6 +4914,7 @@ extension SignParams: Equatable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(flowId)
+        hasher.combine(purpose)
         hasher.combine(toSign)
         hasher.combine(keyId)
         hasher.combine(algorithm)
@@ -4917,6 +4931,7 @@ public struct FfiConverterTypeSignParams: FfiConverterRustBuffer {
         return
             try SignParams(
                 flowId: FfiConverterString.read(from: &buf), 
+                purpose: FfiConverterTypeSignPurpose.read(from: &buf), 
                 toSign: FfiConverterData.read(from: &buf), 
                 keyId: FfiConverterOptionString.read(from: &buf), 
                 algorithm: FfiConverterString.read(from: &buf), 
@@ -4926,6 +4941,7 @@ public struct FfiConverterTypeSignParams: FfiConverterRustBuffer {
 
     public static func write(_ value: SignParams, into buf: inout [UInt8]) {
         FfiConverterString.write(value.flowId, into: &buf)
+        FfiConverterTypeSignPurpose.write(value.purpose, into: &buf)
         FfiConverterData.write(value.toSign, into: &buf)
         FfiConverterOptionString.write(value.keyId, into: &buf)
         FfiConverterString.write(value.algorithm, into: &buf)
@@ -7920,6 +7936,125 @@ extension SdkError: Foundation.LocalizedError {
         String(reflecting: self)
     }
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What a sign ask's `to_sign` is. Mirrors `engine_ports::SignPurpose`, which gives each
+ * variant's byte structure and its source.
+ */
+
+public enum SignPurpose {
+    
+    /**
+     * The OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1): a JWS Signing Input whose `typ`
+     * is `openid4vci-proof+jwt`, under the key the credential binds to.
+     */
+    case keyProof
+    /**
+     * The RFC 7523 client assertion: a JWS Signing Input whose `typ` is `JWT`, under the
+     * wallet's client key.
+     */
+    case clientAssertion
+    /**
+     * The RFC 9449 DPoP proof: a JWS Signing Input whose `typ` is `dpop+jwt`.
+     */
+    case dpopProof
+    /**
+     * The SD-JWT Key Binding JWT (RFC 9901 §4.3): a JWS Signing Input whose `typ` is `kb+jwt`,
+     * under the credential's `cnf.jwk`.
+     */
+    case sdJwtKeyBinding
+    /**
+     * The mdoc device signature (ISO/IEC 18013-5 §9.1.3.6): the COSE `Sig_structure` over
+     * DeviceAuthenticationBytes, under the mdoc's `deviceKey`.
+     */
+    case mdocDeviceAuthentication
+    /**
+     * The `zkp_req` statement (nym_auth rulebook, "Binding"): the `MdocDeviceAuthentication`
+     * structure under ES256 with an empty `DeviceNameSpaces`, under the mdoc's `deviceKey`.
+     */
+    case zkpStatement
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignPurpose: FfiConverterRustBuffer {
+    typealias SwiftType = SignPurpose
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignPurpose {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keyProof
+        
+        case 2: return .clientAssertion
+        
+        case 3: return .dpopProof
+        
+        case 4: return .sdJwtKeyBinding
+        
+        case 5: return .mdocDeviceAuthentication
+        
+        case 6: return .zkpStatement
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignPurpose, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keyProof:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .clientAssertion:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .dpopProof:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .sdJwtKeyBinding:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .mdocDeviceAuthentication:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .zkpStatement:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignPurpose_lift(_ buf: RustBuffer) throws -> SignPurpose {
+    return try FfiConverterTypeSignPurpose.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignPurpose_lower(_ value: SignPurpose) -> RustBuffer {
+    return FfiConverterTypeSignPurpose.lower(value)
+}
+
+
+
+extension SignPurpose: Equatable, Hashable {}
+
+
 
 
 
