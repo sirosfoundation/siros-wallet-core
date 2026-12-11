@@ -1,7 +1,7 @@
 # How the browser engine works
 
-This page explains how the engine shares the work with your app, which presentation flow runs,
-and why. The words in *italics* are defined in
+This page explains the two routes through the package, how the engine shares the work with your
+app, which presentation flow runs, and why. The words in *italics* are defined in
 the [glossary](#glossary).
 
 ## Your app and the engine
@@ -46,6 +46,45 @@ flowchart LR
   the engine's proof jobs to it.
 - The engine reaches issuers and verifiers through your `fetch` alone. Your page sees every
   request, and decides which network path it takes.
+
+## Choose how your wallet uses the package
+
+Take the engine, unless your wallet keeps an OpenID4VP implementation of its own.
+
+### The engine
+
+`WasmEngine` runs each OpenID4VCI and OpenID4VP flow from its start to its result. It takes over
+this work:
+
+- the checks of each offer and each request: signatures, the issuer's or the verifier's identity,
+  and the questions to your PDP;
+- the match of the query against the credentials that your wallet holds;
+- the consent step: the engine asks `coreConsent`, and your page shows the screen;
+- the presentation and its signatures, which your `sign` callback makes;
+- the response to the verifier;
+- each `zkp_req` query: the engine asks `seed` for the credential's seed, and `prove` for the
+  proof.
+
+Your page keeps the keys, the screens, the stored credentials, the storage and the trust
+decisions.
+
+### The prover alone
+
+A page that keeps its own OpenID4VP implementation can use the prover package,
+`siros-zkp-req-wasm`, alone. On this route, the page itself answers each `zkp_req` query:
+
+1. It judges the request with `reviewZkpReqRequest`.
+2. It builds the presentation with `ZkpPresenter`, and loads the system that the presenter names.
+   [Present with zero-knowledge proofs](how-to/present-with-zero-knowledge-proofs.md#load-the-system-that-a-presenter-names)
+   shows the loading.
+3. It sends the presentation in its own response.
+
+### Signatures on each route
+
+- **The engine** asks your `sign` callback for each signature. The ask's `purpose` names the
+  signature that the engine needs.
+- **With the prover alone,** your page signs the bytes that `dataToSign` returns with the device
+  key, under ES256. `ZkpPresenter.job` then takes the signature.
 
 ## Sessions and flows
 

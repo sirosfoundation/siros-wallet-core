@@ -3,6 +3,10 @@
 This guide lets your wallet answer `zkp_req` queries. The verifier then receives a proof of a
 fact about a nym_auth credential, such as an age range or a pseudonym for that verifier.
 
+Steps 1 to 4 serve a wallet that takes the engine. A page that uses the prover alone follows
+steps 1 and 4, and then
+[loads the system that a presenter names](#load-the-system-that-a-presenter-names).
+
 Before you start, you need:
 
 - a host with the four standard-flow callbacks. Follow
@@ -27,20 +31,40 @@ Before you start, you need:
 
 The prover proves on one thread. Run it in a worker, so that the page stays responsive.
 
-1. Load the systems that your users' credentials need. The sample loads the item-layout system
-   of nym_auth 0.7.
+The layout of a nym_auth credential decides the system that proves over it. The issuer decides
+the layout.
+
+| Credential layout | System | Artifact file |
+| --- | --- | --- |
+| The v1 items: `birth_date`, `ssc` and `psc` as items of the `docType`'s namespace | `urn:circuits:longfellow:nym_auth:v1` or `urn:circuits:vega:nym_auth:v1` | `circuits.zst` or `shapes.zst` |
+| nym_auth 0.7's decoy-digest layout: `bsc` and `psc` as digests of the MSO | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` | `nym_auth_mdoc_v07.lfa2.zst` |
+| nym_auth 0.7's item layout: `bsc` and `psc` as items of the namespace `eu.nym_auth.v1` | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | `nym_auth_mdoc_v07_item.lfa2.zst` |
+
+The verifier's `system_id_values` choose between the two v1 systems. The engine takes the first
+listed system that reads the credential's layout and runs on a listed proof backend.
+
+1. Load the systems of your issuers' layouts before the first job arrives. When you cannot tell
+   the layouts in advance, load all four systems. A job for a system that is not loaded gets the
+   refusal `prover_unavailable` in its answer.
 2. Answer each message with the prover's answer to its job.
 
 ```ts
 // prover.worker.ts
 import initProver, { ZkpProvers, obtainProver } from "siros-zkp-req-wasm";
 
-const systems = ["urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173"];
+// The systems that prove over each credential layout.
+const systemsOf = {
+  v1: ["urn:circuits:longfellow:nym_auth:v1", "urn:circuits:vega:nym_auth:v1"],
+  decoyDigest: ["urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd"],
+  item: ["urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173"],
+};
+// The layouts of your issuers' credentials.
+const layouts: (keyof typeof systemsOf)[] = ["item"];
 
 const provers = (async () => {
   await initProver();
   const loaded = new ZkpProvers();
-  for (const system of systems) {
+  for (const system of layouts.flatMap((layout) => systemsOf[layout])) {
     loaded.add(await obtainProver({ system, cache: "zkp-circuits", mirrors: [`${self.location.origin}/circuits/`] }));
   }
   return loaded;
@@ -106,5 +130,29 @@ Add `proofs` to your host beside the four standard-flow callbacks.
 
 The prover links code under MPL-2.0 and Apache-2.0. Carry their notices on the page that serves
 it.
+
+## Load the system that a presenter names
+
+A page that uses the prover alone builds each presentation with `ZkpPresenter`. It can load each
+system on demand. `presenter.system()` names the system that the credential's layout and the
+verifier's list select.
+
+1. Prepare the presenter with `ZkpPresenter.prepare`.
+2. Load the system that `presenter.system()` names, unless `provers.systems()` lists it.
+3. Sign `presenter.dataToSign()`, make the job with `presenter.job`, and prove it with
+   `provers.prove`.
+
+```ts
+import { obtainProver } from "siros-zkp-req-wasm";
+import type { ZkpPresenter, ZkpProvers } from "siros-zkp-req-wasm";
+
+export async function loadSystemOf(presenter: ZkpPresenter, provers: ZkpProvers): Promise<string> {
+  const system = presenter.system();
+  if (!provers.systems().includes(system)) {
+    provers.add(await obtainProver({ system, cache: "zkp-circuits", mirrors: [`${location.origin}/circuits/`] }));
+  }
+  return system;
+}
+```
 
 [The prover package](../reference/prover.md) lists every export, system and error code.

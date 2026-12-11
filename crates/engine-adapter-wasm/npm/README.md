@@ -13,6 +13,9 @@ Your app keeps the keys, the screens, the storage and the trust decisions.
 - **Reload-proof:** a flow resumes after the redirect of an authorization-code grant.
 - **Conformance:** tested in CI against the OpenID Foundation's wallet test suites.
 
+Take the engine, unless your wallet keeps its own OpenID4VP implementation:
+[Choose how your wallet uses the package](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/explanation.md#choose-how-your-wallet-uses-the-package).
+
 ## Status and requirements
 
 - **Version:** below 1.0, so a minor release can change the API. The
