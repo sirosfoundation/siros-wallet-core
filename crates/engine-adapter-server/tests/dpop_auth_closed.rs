@@ -442,11 +442,11 @@ fn the_anchor_reads_the_leafs_subject_alt_name_by_its_oid() {
     );
 }
 
-/// A link verifies under the algorithm its certificate states (RFC 5280 §4.1.1.2), with that
-/// algorithm's digest whatever the issuer's curve: a P-256 root that signs its leaf with
-/// ecdsa-with-SHA384 (RFC 5758 §3.2) vouches.
+/// A link verifies under the algorithm its certificate states (RFC 5280 §4.1.1.2), on ES256's
+/// and ES384's pairings alone (RFC 7518 §3.4): a P-256 root that signs its leaf with
+/// ecdsa-with-SHA384 (RFC 5758 §3.2) is refused as a cross pairing.
 #[test]
-fn a_p256_issuer_that_signs_with_ecdsa_with_sha384_vouches() {
+fn a_p256_issuer_that_signs_with_ecdsa_with_sha384_is_refused_as_a_cross_pairing() {
     use p256::ecdsa::signature::hazmat::PrehashSigner as _;
     use sha2::Digest as _;
     use x509_cert::der::{Decode, Encode};
@@ -501,12 +501,10 @@ fn a_p256_issuer_that_signs_with_ecdsa_with_sha384_vouches() {
         roots: vec![root.der().to_vec()],
         identifiers: IdentifierEntries(vec![format!("x509:san:uri:{uri}")]),
     }]);
-    let principal = verifier
-        .verify_session_proof(
-            &jws,
-            &request(None),
-            wmp_core::principal::PrincipalMode::User,
-        )
-        .expect("the SHA-384 link verifies under the P-256 root");
-    assert_eq!(principal.subject, uri);
+    let outcome = verifier.verify_session_proof(
+        &jws,
+        &request(None),
+        wmp_core::principal::PrincipalMode::User,
+    );
+    assert_eq!(outcome.unwrap_err(), ProofError::CrossPairedLink);
 }

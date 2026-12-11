@@ -114,10 +114,13 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   (`engine-adapter-server/src/dpop.rs`, `identifiers_of`). It took the first extension that
   decoded as `GeneralNames`. An IssuerAltName placed first then scoped the leaf against the
   anchor, while the principal came from the SAN outside the anchor's entries.
-- Each link of a DPoP chain verifies under the algorithm its certificate states, ECDSA with
-  SHA-256 or SHA-384, under an issuer key on P-256 or P-384 (RFC 5280 §4.1.1.2; `dpop.rs`,
-  `verify_link_signature`). `main` tried P-256 with SHA-256, then P-384 with SHA-384, and never
-  read the `signatureAlgorithm`. A P-256 issuer that signs with ecdsa-with-SHA384 now vouches.
+- Should a DPoP chain link accept the cross pairings, P-256 with ecdsa-with-SHA384 and P-384 with
+  ecdsa-with-SHA256? RFC 5280 admits both. wmp-core §5.4a names neither as a fully-specified
+  algorithm, and `main` verified neither. Each link now verifies under the algorithm its
+  certificate states (RFC 5280 §4.1.1.2; `dpop.rs`, `verify_link_signature`). It keeps `main`'s
+  pairings, P-256 with SHA-256 and P-384 with SHA-384, and refuses a cross pairing as
+  `ProofError::CrossPairedLink`. `main` tried both pairings and never read the
+  `signatureAlgorithm`.
 - A DPoP chain whose signature or key bit string does not read is refused. `main` read it as
   empty bytes. A now before the epoch refuses a window, where `main` read it as the epoch
   (`window_encloses`).
