@@ -1,0 +1,200 @@
+# The prover package: `siros-zkp-req-wasm`
+
+`siros-zkp-req-wasm` makes the zero-knowledge proofs of the `zkp_req` format. It is an ES module
+of wasm-bindgen's `web` target, built from `proving/siros-zkp-req-wasm` in this repository. It
+proves on one thread. The circuit artifacts come from the public nym_auth rulebook, which pins
+each one by its size and SHA-256.
+
+Bytes cross the module boundary as `Uint8Array`.
+
+## Exports
+
+| Export | Kind | Purpose |
+| --- | --- | --- |
+| `init` | default export, async function | Fetches and compiles the WebAssembly binary. |
+| `obtainProver` | async function | Obtains a system's circuit artifact, and loads its prover. |
+| `ZkpProvers` | class | Holds the loaded provers, and answers the engine's `prove` ask. |
+| `SystemProver` | class | One system's loaded prover. |
+| `ZkpPresenter` | class | The presentation steps, for a page that builds the `zkp_req` presentation itself. |
+| `JsProofJob`, `JsProofOutput` | classes | A proof job and a proof, between the presenter's steps. |
+| `vpTokenJson` | function | Writes a `vp_token` of `zkp_req` presentations. |
+| `credentialUsable` | function | Checks whether a held nym_auth mdoc can present now. |
+| `seedCommits` | function | Checks a delivered seed against the credential's commitment. |
+
+## Systems
+
+| System identifier | Artifact file |
+| --- | --- |
+| `urn:circuits:longfellow:nym_auth:v1` | `circuits.zst` |
+| `urn:circuits:vega:nym_auth:v1` | `shapes.zst` |
+| `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` | `nym_auth_mdoc_v07.lfa2.zst` |
+| `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | `nym_auth_mdoc_v07_item.lfa2.zst` |
+
+The last two serve nym_auth 0.7's decoy-digest layout and item layout. The credential's layout
+selects the system.
+
+## Errors
+
+A function throws an object `{error_code, kind, code, detail?}`:
+
+- `error_code` is the `zkp_req` error that the wallet sends the verifier: `access_denied`;
+- `kind` is `host` for the page's inputs and files, or `prover` for a refused proof;
+- `code` is a stable identifier of the cause;
+- `detail` holds the page's reason for a failed source, such as an HTTP status.
+
+## `obtainProver(input)`
+
+```ts
+import type { SystemProver } from "siros-zkp-req-wasm";
+
+declare function obtainProver(input: { system: string; cache?: string; url?: string; mirrors?: string[] }): Promise<SystemProver>;
+```
+
+Obtains the circuit artifact of `system`, and loads its prover. It tries its sources in this
+order:
+
+1. the Cache Storage cache named `cache`;
+2. `url`, the URL of this system's file;
+3. each of `mirrors`, a base URL that ends in `/`. The file sits under it by its pinned name.
+
+- Only a file whose size and SHA-256 match the system's pin loads.
+- A cached copy that fails the pin is evicted. A mirror's copy that passes is kept in the cache.
+- Cache Storage needs a secure context.
+
+| `code` | Cause |
+| --- | --- |
+| `unknown_system` | `system` names no system of the table above. |
+| `mirror_base` | A mirror ends in no `/`. |
+| `cache_unavailable` | The cache does not open, such as outside a secure context. |
+| `artifact_absent` | No source holds the file. |
+| `artifact_unavailable` | A source failed. `detail` names why. |
+| `artifact_size`, `artifact_pin` | A file's size or SHA-256 differs from the pin. |
+| `artifact_decompress`, `artifact_content`, `artifact_archive`, `artifact_table`, `artifact_refused` | The loader refused the pinned file. |
+
+## `ZkpProvers`
+
+```ts
+import type { JsProofJob, JsProofOutput, SystemProver } from "siros-zkp-req-wasm";
+
+declare class ZkpProvers {
+  constructor();
+  add(prover: SystemProver): void;
+  answer(job: Uint8Array): Uint8Array;
+  systems(): string[];
+  loadLongfellow(bytes: Uint8Array): void;
+  loadVega(bytes: Uint8Array): void;
+  loadLongfellowV07(bytes: Uint8Array): void;
+  loadLongfellowV07Item(bytes: Uint8Array): void;
+  prove(job: JsProofJob): JsProofOutput;
+  free(): void;
+  [Symbol.dispose](): void;
+}
+```
+
+A new `ZkpProvers` holds no prover.
+
+| Method | Effect |
+| --- | --- |
+| `add(prover: SystemProver)` | Holds `prover` for its system, in place of any prover of that system. |
+| `answer(job: Uint8Array): Uint8Array` | Answers the engine's `prove` ask: the job's bytes in, the answer's bytes out. A job for a system that is not loaded gets a refusal inside the answer. Throws `answer_unencodable` when the answer does not encode. |
+| `systems(): string[]` | The identifiers of the loaded systems. |
+| `loadLongfellow(bytes)` | Loads `urn:circuits:longfellow:nym_auth:v1` from the bytes of `circuits.zst`. |
+| `loadVega(bytes)` | Loads `urn:circuits:vega:nym_auth:v1` from the bytes of `shapes.zst`. |
+| `loadLongfellowV07(bytes)` | Loads the decoy-digest system from the bytes of `nym_auth_mdoc_v07.lfa2.zst`. |
+| `loadLongfellowV07Item(bytes)` | Loads the item-layout system from the bytes of `nym_auth_mdoc_v07_item.lfa2.zst`. |
+| `prove(job: JsProofJob): JsProofOutput` | Proves a job of `ZkpPresenter.job`. Throws with `kind` `prover` for a job that the loaded systems cannot prove. |
+| `free()`, `[Symbol.dispose]()` | Releases the provers' memory. |
+
+Each `load` method checks the bytes against the pin, as `obtainProver` does. A refused file leaves
+the held provers.
+
+## `SystemProver`
+
+```ts
+declare class SystemProver {
+  system(): string;
+  free(): void;
+  [Symbol.dispose](): void;
+}
+```
+
+| Method | Effect |
+| --- | --- |
+| `system(): string` | The system identifier. |
+
+## `ZkpPresenter`
+
+```ts
+import type { JsProofJob, JsProofOutput } from "siros-zkp-req-wasm";
+
+declare class ZkpPresenter {
+  static prepare(input: object): ZkpPresenter;
+  static prepareComposed(input: object): ZkpPresenter;
+  system(): string;
+  dataToSign(): Uint8Array;
+  job(signature: Uint8Array): JsProofJob;
+  assemble(output: JsProofOutput): Uint8Array;
+  free(): void;
+  [Symbol.dispose](): void;
+}
+```
+
+The engine's standard flow builds the presentation, and asks the page's `prove` callback for the
+proof alone. A page that builds the presentation itself uses these steps:
+
+1. `ZkpPresenter.prepare(input)` prepares the answer to one `zkp_req` credential query.
+2. The device key signs `presenter.dataToSign()` under ES256.
+3. `presenter.job(signature)` makes the proof job from the 64-byte signature.
+4. `provers.prove(job)` makes the proof.
+5. `presenter.assemble(output)` writes the presentation's CBOR.
+
+| `prepare` input member | Value |
+| --- | --- |
+| `query` | The verifier's `zkp_req` credential query, as JSON text. |
+| `clientMetadata` | The request's `client_metadata`, as JSON text. |
+| `credential` | The held nym_auth mdoc: the base64url of its `IssuerSigned`. |
+| `seed` | The 16-byte secret seed. |
+| `handover` | The CBOR of the request channel's OpenID4VP `Handover`. |
+| `verifierIdForm` | `x509_san_dns` or `semantic`. |
+| `verifierId` | The verifier's identifier, in that form. |
+| `system` | Optional. The system to prove with. Without it, the first system of the request that reads the credential's layout. |
+| `rulebook` | Optional. `config nym_auth` (the default) or `native nym_auth`. Both give the same presentation. |
+
+| Method | Effect |
+| --- | --- |
+| `ZkpPresenter.prepare(input)`, `ZkpPresenter.prepareComposed(input)` | Prepares the answer. The two names run the same steps. |
+| `system(): string` | The system that the statement proves with. `prove` needs this system's prover. |
+| `dataToSign(): Uint8Array` | The bytes that the device key signs. |
+| `job(signature: Uint8Array): JsProofJob` | The proof job. Throws for a signature that the statement refuses. |
+| `assemble(output: JsProofOutput): Uint8Array` | The presentation's CBOR, under the nym_auth rulebook's `ZkpPresentation`. |
+
+`JsProofOutput` answers `pseudonym()`, 32 bytes, and `zkProof()`, the proof's bytes.
+
+## `vpTokenJson(entries)`
+
+```ts
+declare function vpTokenJson(entries: { query_id: string; presentations: Uint8Array[] }[]): string;
+```
+
+Writes the `vp_token` of a JSON response mode. It reads each presentation in the draft-0.1 shape
+of the `zkp_req` format. `assemble` writes the nym_auth rulebook's shape, so a page that calls
+`assemble` writes its `vp_token` itself.
+
+## `credentialUsable(credential)`
+
+```ts
+declare function credentialUsable(credential: string): { usable: boolean; code: string };
+```
+
+Checks the form, the issuer signature and the validity of a held nym_auth mdoc, given as
+base64url, at the current time. `code` names the first failed check, or `credential_form` for an
+mdoc that does not parse.
+
+## `seedCommits(credential, seed)`
+
+```ts
+declare function seedCommits(credential: string, seed: Uint8Array): { commits: boolean };
+```
+
+Checks that `seed` opens the credential's commitment. Throws `seed_not_16` for a seed of another length than 16 bytes, and the parse
+code for a credential that is no mdoc.
