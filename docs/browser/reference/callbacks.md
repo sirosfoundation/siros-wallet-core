@@ -200,6 +200,10 @@ flow. The engine calls them in this order.
 - **Decline:** the flow fails.
 - **Error:** the flow fails.
 
+The engine asks `wallet` as soon as the flow starts. Answer once your credential store has loaded.
+An answer from a store that is still loading lists no credentials. The engine then treats the
+request as one that no held credential matches.
+
 A text that the wording lacks fails the step that shows it.
 
 ### `coreConsent(ask)`
@@ -324,11 +328,12 @@ An issuer is trusted when every evaluation trusts it. An untrusted issuer fails 
 
 ## `kv`
 
-A `kv` gives all three of `get`, `put` and `del`, or none. The engine writes three kinds of
+A `kv` gives all three of `get`, `put` and `del`, or none. The engine writes four kinds of
 entries:
 
 - each running flow's registration, for 600 seconds;
 - the stash of an authorization-code grant, for 600 seconds;
+- the grant's `state` index, for 600 seconds. It leads the authorization answer to its flow;
 - each WMP session's record, under `wmp:session:<id>`, for the session's lifetime.
 
 ### `get(key)`
@@ -357,7 +362,9 @@ entries:
 
 - A WMP session method rejects with `-32603`. The method's change stays in the engine's memory.
 - A flow's registration rejects its call with `-32603`.
-- The stash of an authorization-code grant fails the flow.
+- The stash or the `state` index of an authorization-code grant fails the flow.
+- The move of a waiting flow into the answering session rejects the `wmp.flow.action` call with
+  `-32603`.
 
 ## `onNotification`
 

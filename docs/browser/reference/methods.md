@@ -113,6 +113,10 @@ The engine checks `state`, and `iss` under RFC 9207. It requires `iss` when the 
 server advertises it, or under the policy `requireAuthorizationResponseIssuer`. The flow's
 `wmp.flow.complete` carries the issued credentials.
 
+The action may come from a new session of the same engine. When `state` names a flow that waits
+for this answer, the engine moves that flow into the action's session. Each `state` moves its flow
+once.
+
 ## `wmp.flow.cancel`
 
 | Parameter | Value |

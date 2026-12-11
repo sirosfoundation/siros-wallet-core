@@ -56,7 +56,9 @@ progress and its result as notifications.
 The session's record and the state of a waiting flow live in the page's `kv`. An
 authorization-code grant leaves the page for the authorization server's login. The page that
 returns builds a new engine over the same storage. It resumes the session, and the flow continues
-where it stopped.
+where it stopped. A session may have expired by then, and the page then opens a new one. The
+authorization answer's `state` names the waiting flow, and the engine moves the flow into the new
+session.
 
 ## Two presentation flows
 

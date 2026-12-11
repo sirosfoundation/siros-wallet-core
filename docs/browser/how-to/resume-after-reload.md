@@ -71,10 +71,15 @@ await engine.request("wmp.flow.start", {
 
 1. Build the engine over the same `kv`.
 2. Call `wmp.session.resume` with the saved session, and save the new `resumption_token`.
-3. Read `code`, `state` and `iss` from the page's address. Refuse an address with two `iss`
+3. If the resume rejects with `-31000` or `-31001`, create a new session.
+4. Read `code`, `state` and `iss` from the page's address. Refuse an address with two `iss`
    values.
-4. Call `wmp.flow.action` with the action `authorization_complete` and the response.
-5. Read the issued credentials from the flow's `wmp.flow.complete`.
+5. Call `wmp.flow.action` in the session of step 2 or 3, with the saved `flow_id`, the action
+   `authorization_complete` and the response.
+6. Read the issued credentials from the flow's `wmp.flow.complete`.
+
+The answer's `state` names the waiting flow. In a new session, the engine moves the flow into
+that session before it completes the grant.
 
 ```ts
 import type { WasmEngine } from "@sirosfoundation/siros-wallet-core";
@@ -86,18 +91,29 @@ const saved = JSON.parse(sessionStorage.getItem("pending-issuance") ?? "null") a
   | null;
 if (saved === null) throw new Error("no issuance waits for this page");
 
-const resumed = (await engine.request("wmp.session.resume", {
-  wmp: { version: "0.1" },
-  session_id: saved.sessionId,
-  resumption_token: saved.resumptionToken,
-})) as { resumed: boolean; resumption_token: string };
-sessionStorage.setItem("pending-issuance", JSON.stringify({ ...saved, resumptionToken: resumed.resumption_token }));
+let sessionId = saved.sessionId;
+try {
+  const resumed = (await engine.request("wmp.session.resume", {
+    wmp: { version: "0.1" },
+    session_id: saved.sessionId,
+    resumption_token: saved.resumptionToken,
+  })) as { resumed: boolean; resumption_token: string };
+  sessionStorage.setItem("pending-issuance", JSON.stringify({ ...saved, resumptionToken: resumed.resumption_token }));
+} catch (error) {
+  const code = (error as { code?: number }).code;
+  if (code !== -31000 && code !== -31001) throw error;
+  const created = (await engine.request("wmp.session.create", {
+    wmp: { version: "0.1" },
+    capabilities_offered: { flows: { max_concurrent: 1 } },
+  })) as { wmp: { session_id: string } };
+  sessionId = created.wmp.session_id;
+}
 
 const response = new URLSearchParams(location.search);
 const issuers = response.getAll("iss");
 if (issuers.length > 1) throw new Error("the authorization response carries two iss values");
 await engine.request("wmp.flow.action", {
-  wmp: { version: "0.1", session_id: saved.sessionId },
+  wmp: { version: "0.1", session_id: sessionId },
   flow_id: saved.flowId,
   action: "authorization_complete",
   params: {
