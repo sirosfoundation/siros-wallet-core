@@ -89,6 +89,14 @@ fn each_member_names_the_go_engines_values() {
                 ..base
             },
         ),
+        // The SDK's reading (`ConsentCheckMode::parse`): the Go config's unset value is warn.
+        (
+            serde_json::json!({"consentCheck": ""}),
+            Policy {
+                consent_check: ConsentCheckMode::Warn,
+                ..base
+            },
+        ),
         (
             serde_json::json!({"registrationPolicy": "off"}),
             Policy {

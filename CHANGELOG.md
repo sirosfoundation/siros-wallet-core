@@ -358,8 +358,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
     `SdkException.Cannot` when the engine cannot be built. The fallback engine, which answered
     every flow `-31005`, is gone. A Swift caller adds `try`.
   - An unknown `consent_check` fails the construction, as the Go engine refuses it at startup.
-    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for it, and
-    the page's `policy.consentCheck` reads through it.
+    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for an
+    unknown value. The SDK and the page's `policy.consentCheck` both read through it.
   - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
     response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
     `context`.

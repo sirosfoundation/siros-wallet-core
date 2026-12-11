@@ -45,8 +45,8 @@ export interface EnginePolicy {
   requireAuthorizationResponseIssuer?: boolean;
   /** The negation of `features.disable_opportunistic_request_encryption`; default `true`. */
   opportunisticRequestEncryption?: boolean;
-  /** `presentation.dcql_consent_check`; default `"warn"`. */
-  consentCheck?: "off" | "warn" | "enforce";
+  /** `presentation.dcql_consent_check`; default `"warn"`, which `""` names too. */
+  consentCheck?: "" | "off" | "warn" | "enforce";
   /** The backend proxy's registration policy; default `"notify"`. */
   registrationPolicy?: "off" | "notify" | "enforce";
   /** `server.engine_issuance_selection_policy`; default `"issue_all"`. */
