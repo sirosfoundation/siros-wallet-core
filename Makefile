@@ -39,7 +39,8 @@ clean:
 # ── engine-adapter-sdk bindings ──────────────────────────────────────────
 # The UniFFI bindings of the engine core, generated from the cdylib exactly
 # as siros-wscd-manager does. Committed bindings must match a fresh
-# generation; the CI job checks they are not empty.
+# generation. check-bindings fails when they do not, and CI runs it through
+# kotlin-smoke.
 
 .PHONY: bindings bindings-kotlin bindings-swift check-bindings
 
@@ -69,6 +70,10 @@ bindings-swift: target/debug/$(SDK_LIB)
 		generate --library target/debug/$(SDK_LIB) \
 		--language swift --out-dir bindings/swift
 
+# The library rule is phony, so cargo builds the library before each
+# generation. The bindgen's own cargo run leaves its cdylib in
+# target/debug/deps.
+.PHONY: target/debug/$(SDK_LIB)
 target/debug/$(SDK_LIB):
 	# --features mls: the bindgen reads THIS library file (the --features on
 	# the bindgen binary's cargo run governs only the binary, not the bytes
@@ -87,6 +92,16 @@ check-bindings: bindings
 		found=$$((found + 1)); \
 	done < <(find bindings \( -name '*.kt' -o -name '*.swift' \) -print0); \
 	test "$$found" -ge 2 || { echo "::error::expected Kotlin and Swift bindings, found $$found"; exit 1; }
+	@# The committed bindings must equal what `make bindings` generates. A
+	@# changed, deleted or new file under bindings/ is stale.
+	@stale=$$(git status --porcelain --untracked-files=all -- bindings/); \
+	test -z "$$stale" || { \
+		while IFS= read -r line; do \
+			echo "::error file=$${line:3}::$${line:3} differs from the output of make bindings. Commit the regenerated bindings."; \
+		done <<< "$$stale"; \
+		git diff --stat -- bindings/; \
+		exit 1; \
+	}
 
 # ── the mini-wallet page (the OIDF conformance harness) ──────────────────
 # wasm-pack builds the browser module; the page directory assembles the
