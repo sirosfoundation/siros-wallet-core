@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Ports;
 
@@ -100,6 +100,13 @@ impl FlowContext {
         self.session
             .as_ref()
             .map_or("", |session| session.id.as_str())
+    }
+
+    /// The owner key of the flow's session (`Session::owner`), empty when there is none.
+    pub fn session_owner(&self) -> &str {
+        self.session
+            .as_ref()
+            .map_or("", |session| session.owner.as_str())
     }
 
     /// Sends a `wmp.flow.progress` notification through the peer.
@@ -212,7 +219,8 @@ type InFlight = (Arc<dyn FlowHandler>, String);
 
 /// A flow's identity: its session and its id. wmp-core §6.2 scopes a
 /// `flow_id` to its session, so two sessions may run flows of one id.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// The authorization state index stores it as JSON.
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlowKey {
     /// The session's id, empty for a request that names no session.
     session: String,
@@ -238,18 +246,68 @@ impl FlowKey {
             flow_id,
         )
     }
+
+    /// The KeyValue key of this flow's record under `prefix`:
+    /// `<prefix>:<length of the session id>:<session id>:<flow id>`. The
+    /// length keeps two pairs from joining into one key.
+    pub(crate) fn scoped_key(&self, prefix: &str) -> String {
+        format!(
+            "{prefix}:{}:{}:{}",
+            self.session.len(),
+            self.session,
+            self.flow
+        )
+    }
 }
 
-/// The KeyValue key of a record that one flow of one session owns:
-/// `<prefix>:<length of the session id>:<session id>:<flow id>`. The
-/// length keeps two pairs from joining into one key.
-pub(crate) fn flow_scoped_key(prefix: &str, session: &str, flow_id: &str) -> String {
-    format!("{prefix}:{}:{session}:{flow_id}", session.len())
-}
+/// The time to live of each KeyValue record a waiting flow keeps: the
+/// registry record, the authorization-code stash and the state index.
+pub(crate) const FLOW_RECORD_TTL_SECS: u64 = 600;
 
 /// The KV key a flow's registry record lives under.
 fn flow_registry_key(key: &FlowKey) -> String {
-    flow_scoped_key("runtime:flow", &key.session, &key.flow)
+    key.scoped_key("runtime:flow")
+}
+
+/// The registry record of a flow of `flow_type`, as the KV stores it.
+fn registry_record(flow_type: &str) -> Result<engine_ports::KeyValueEntry, HandlerError> {
+    let value = serde_json::to_vec(&serde_json::json!({ "flow_type": flow_type }))
+        .map_err(|err| store_failed(format!("the flow registry record: {err}")))?;
+    Ok(engine_ports::KeyValueEntry {
+        value,
+        ttl_secs: Some(FLOW_RECORD_TTL_SECS),
+    })
+}
+
+/// A flow whose stash waits for one authorization answer: its key, its
+/// family and type, and its stash as the KV holds it.
+struct WaitingFlow {
+    key: FlowKey,
+    in_flight: InFlight,
+    stash: Vec<u8>,
+}
+
+/// A flow that one request moves to another session. Each other request
+/// leaves it alone until the guard drops.
+struct MoveGuard<'r> {
+    moving: &'r parking_lot::Mutex<FxHashSet<FlowKey>>,
+    key: FlowKey,
+}
+
+impl<'r> MoveGuard<'r> {
+    /// The guard of the flow `key`, or `None` while another request moves it.
+    fn take(moving: &'r parking_lot::Mutex<FxHashSet<FlowKey>>, key: &FlowKey) -> Option<Self> {
+        moving.lock().insert(key.clone()).then(|| Self {
+            moving,
+            key: key.clone(),
+        })
+    }
+}
+
+impl Drop for MoveGuard<'_> {
+    fn drop(&mut self) {
+        self.moving.lock().remove(&self.key);
+    }
 }
 
 /// The `-32603` of a store the runtime could not read or write: `reason` names the operation and
@@ -268,9 +326,12 @@ pub struct FlowRuntime {
     handlers: parking_lot::RwLock<FxHashMap<String, Arc<dyn FlowHandler>>>,
     /// The in-flight flows: each flow's session and id to the family that
     /// owns it and the flow's type. A start registers; a completion, an
-    /// error or a cancel unregisters. The authorization-code grant spans
-    /// two WMP calls on the strength of this map.
+    /// error or a cancel unregisters. A move re-keys a flow to another
+    /// session (`move_flow`). The authorization-code grant spans two WMP
+    /// calls on the strength of this map.
     flows: parking_lot::RwLock<FxHashMap<FlowKey, InFlight>>,
+    /// The flows that a request moves to another session (`claim_authorization`).
+    moving: parking_lot::Mutex<FxHashSet<FlowKey>>,
     ports: Arc<Ports>,
     /// The peer the flows send through. Swappable: the peer's handler
     /// dispatches to this runtime and the runtime sends through the
@@ -287,6 +348,7 @@ impl FlowRuntime {
         Self {
             handlers: parking_lot::RwLock::new(FxHashMap::default()),
             flows: parking_lot::RwLock::new(FxHashMap::default()),
+            moving: parking_lot::Mutex::new(FxHashSet::default()),
             ports,
             peer: parking_lot::RwLock::new(peer),
         }
@@ -411,16 +473,11 @@ impl FlowRuntime {
         // — the page reloaded between the handoff and the redirect — resolves the family from
         // the persisted flow type (the stateless resume). A store that fails refuses the start
         // before the family runs.
-        let record = serde_json::to_vec(&serde_json::json!({ "flow_type": params.flow_type }))
-            .map_err(|err| store_failed(format!("the flow registry record: {err}")))?;
         self.ports
             .kv
             .put(
                 &flow_registry_key(&key),
-                engine_ports::KeyValueEntry {
-                    value: record,
-                    ttl_secs: Some(600),
-                },
+                registry_record(&params.flow_type)?,
             )
             .await
             .map_err(|err| store_failed(format!("the flow registry's write: {err}")))?;
@@ -453,12 +510,7 @@ impl FlowRuntime {
         ctx: &RequestContext,
         params: &FlowActionParams,
     ) -> Result<FlowActionResult, HandlerError> {
-        // #105: an authorization answer may arrive on a flow that did
-        // not start the grant — the openid4vp login flow the consent
-        // opened, while the stash (the code verifier, the state) lives
-        // with the issuance flow that did. The answer's state
-        // correlates it to the owner; route the action there first.
-        let routed = self.route_to_authorization_owner(ctx, params).await?;
+        let routed = self.claim_authorization(ctx, params).await?;
         let params = routed.as_ref();
         let key = FlowKey::of(ctx, &params.flow_id);
         let flow_ctx = self.context_of(ctx, &key);
@@ -583,12 +635,26 @@ impl FlowRuntime {
         self.handlers.read().get(flow_type).cloned()
     }
 
-    /// #105: the authorization answer's state names the flow that
-    /// stashed the grant — route the action to that owner when the
-    /// answer arrives on another flow (the openid4vp login the consent
-    /// opened). Everything else passes through untouched: the target
-    /// family answers exactly as it did before.
-    async fn route_to_authorization_owner<'p>(
+    /// The flow that an authorization answer reaches (#105, wmp-core §6.2). The answer's `state`
+    /// names, through the state index, the flow that stashed the grant. The index lies under the
+    /// owner of the session that started the flow, and the answer reads it under the owner of
+    /// its own session. That binds the `state` to its owner's user agents (RFC 9700 §2.1,
+    /// §4.7.1). The flow takes the answer when its stash waits for exactly this `state`:
+    /// - a flow of the answer's session takes it in place;
+    /// - a flow of another session of the same owner moves to the answer's session first
+    ///   (`move_flow`).
+    ///
+    /// Each other action keeps its own target, and that target answers it. These are a plain
+    /// action, an answer without a state, a state the index lacks under the answer's owner, and a
+    /// state whose flow waits for another answer. An answer from another owner's session thus
+    /// gets the answer of an unknown `state`. A flow moves into an owned session only, and it
+    /// replaces no flow there.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails, when the index holds no flow key, when a stash holds no
+    /// state, or when the move fails.
+    async fn claim_authorization<'p>(
         &self,
         ctx: &RequestContext,
         params: &'p FlowActionParams,
@@ -614,33 +680,188 @@ impl FlowRuntime {
         else {
             return Ok(Cow::Borrowed(params));
         };
+        let answering_owner = ctx
+            .session
+            .as_ref()
+            .map_or("", |session| session.owner.as_str());
         let Some(entry) = self
             .ports
             .kv
-            .get(&crate::oid4vci::authorization_state_key(&state))
+            .get(&crate::oid4vci::authorization_state_key(
+                answering_owner,
+                &state,
+            ))
             .await
             .map_err(|err| store_failed(format!("the authorization state index's read: {err}")))?
         else {
             return Ok(Cow::Borrowed(params));
         };
-        let owner = String::from_utf8_lossy(&entry.value).trim().to_owned();
-        if owner.is_empty() || owner == params.flow_id {
+        let stashed: FlowKey = serde_json::from_slice(&entry.value).map_err(|err| {
+            store_failed(format!(
+                "the authorization state index holds no flow key: {err}"
+            ))
+        })?;
+        let answering = FlowKey::of(ctx, &params.flow_id);
+        if stashed == answering {
             return Ok(Cow::Borrowed(params));
         }
-        // The owner must resolve in the action's session — an index
-        // outliving its flow (the grant completed, errored or was
-        // cancelled elsewhere) or naming another session's flow is not a
-        // route; the action keeps its own target and its own answer.
-        if self
-            .handler_of_flow(&FlowKey::of(ctx, &owner))
-            .await?
-            .is_none()
-        {
+        let target = FlowKey::new(&answering.session, &stashed.flow);
+        let claimed = if stashed.session == target.session {
+            self.waiting_flow(&stashed, &state).await?.is_some()
+        } else {
+            // The index lies under the answering session's owner, so both sessions have that
+            // owner. An unowned session moves no flow: `Session::owned_by` matches no empty key.
+            !answering_owner.is_empty() && self.move_waiting_flow(&stashed, &target, &state).await?
+        };
+        if !claimed {
             return Ok(Cow::Borrowed(params));
         }
         let mut routed = params.clone();
-        routed.flow_id = owner;
+        routed.flow_id = stashed.flow;
         Ok(Cow::Owned(routed))
+    }
+
+    /// The flow `key` names when its stash waits for the answer of `state`: the flow is in
+    /// flight, and its authorization-code stash holds `state`. `None` for any other flow.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails, or when the stash holds no state.
+    async fn waiting_flow(
+        &self,
+        key: &FlowKey,
+        state: &str,
+    ) -> Result<Option<WaitingFlow>, HandlerError> {
+        let Some(in_flight) = self.in_flight(key).await? else {
+            return Ok(None);
+        };
+        let Some(stash) = self
+            .ports
+            .kv
+            .get(&crate::oid4vci::authorization_stash_key(key))
+            .await
+            .map_err(|err| store_failed(format!("the authorization stash's read: {err}")))?
+        else {
+            return Ok(None);
+        };
+        let stashed = crate::oid4vci::stash_state(&stash.value).map_err(|err| {
+            store_failed(format!("the authorization stash holds no state: {err}"))
+        })?;
+        if stashed != state {
+            return Ok(None);
+        }
+        Ok(Some(WaitingFlow {
+            key: key.clone(),
+            in_flight,
+            stash: stash.value,
+        }))
+    }
+
+    /// Moves the flow `from` to the key `to` when its stash waits for the answer of `state`.
+    /// `Ok(true)` when it moved the flow. `Ok(false)` leaves both keys as they were, for each of
+    /// these:
+    /// - another request moves a flow from or to either key;
+    /// - `from` waits for another answer, or for none;
+    /// - a flow is in flight under `to`.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails, or when the move fails.
+    async fn move_waiting_flow(
+        &self,
+        from: &FlowKey,
+        to: &FlowKey,
+        state: &str,
+    ) -> Result<bool, HandlerError> {
+        let Some(_moving_from) = MoveGuard::take(&self.moving, from) else {
+            return Ok(false);
+        };
+        let Some(_moving_to) = MoveGuard::take(&self.moving, to) else {
+            return Ok(false);
+        };
+        let Some(waiting) = self.waiting_flow(from, state).await? else {
+            return Ok(false);
+        };
+        if self.in_flight(to).await?.is_some() {
+            return Ok(false);
+        }
+        self.move_flow(waiting, to).await?;
+        Ok(true)
+    }
+
+    /// Moves the waiting flow to the key `to`. The move covers each record that the flow's
+    /// session and id key: the flow's entry in memory, its registry record and its
+    /// authorization-code stash. The KeyValue port holds no transaction, so the move runs in
+    /// this order:
+    /// 1. It copies the stash under `to`. The copy is inert while no registry record names it.
+    /// 2. It copies the registry record under `to`, and enters the flow in memory under `to`.
+    /// 3. It deletes the source's stash. The source then waits for no answer.
+    /// 4. It removes the source's memory entry and deletes its registry record.
+    ///
+    /// A failure at step 2 or 3 undoes the steps before it, so the flow stays under the source
+    /// alone. A failure at step 4 leaves the flow under `to` alone. The source's registry record
+    /// then names a flow without a stash until its TTL ends.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` that names the failed step. A failed undo also names each copy it left.
+    async fn move_flow(&self, waiting: WaitingFlow, to: &FlowKey) -> Result<(), HandlerError> {
+        let kv = &self.ports.kv;
+        let from = &waiting.key;
+        let (handler, flow_type) = waiting.in_flight;
+        let registry = registry_record(&flow_type)?;
+        let stash_copy = crate::oid4vci::authorization_stash_key(to);
+        let registry_copy = flow_registry_key(to);
+
+        kv.put(
+            &stash_copy,
+            engine_ports::KeyValueEntry {
+                value: waiting.stash,
+                ttl_secs: Some(FLOW_RECORD_TTL_SECS),
+            },
+        )
+        .await
+        .map_err(|err| store_failed(format!("the move's copy of the stash: {err}")))?;
+
+        if let Err(err) = kv.put(&registry_copy, registry).await {
+            let failure = format!("the move's copy of the registry record: {err}");
+            return Err(self.undo_copies(&[stash_copy], failure).await);
+        }
+        self.flows.write().insert(to.clone(), (handler, flow_type));
+
+        if let Err(err) = kv
+            .delete(&crate::oid4vci::authorization_stash_key(from))
+            .await
+        {
+            self.flows.write().remove(to);
+            let failure = format!("the move's removal of the source's stash: {err}");
+            return Err(self
+                .undo_copies(&[registry_copy, stash_copy], failure)
+                .await);
+        }
+
+        self.flows.write().remove(from);
+        kv.delete(&flow_registry_key(from)).await.map_err(|err| {
+            store_failed(format!(
+                "the move's removal of the source's registry record: {err}; the flow moved"
+            ))
+        })
+    }
+
+    /// Deletes the move's copies, in order, and answers the move's `failure`. The first delete
+    /// that fails ends the undo, and the answer names each copy left.
+    async fn undo_copies(&self, copies: &[String], failure: String) -> HandlerError {
+        let mut left = copies;
+        while let Some((copy, rest)) = left.split_first() {
+            if let Err(err) = self.ports.kv.delete(copy).await {
+                return store_failed(format!(
+                    "{failure}; the undo failed: {err}; it left {}",
+                    left.join(", ")
+                ));
+            }
+            left = rest;
+        }
+        store_failed(failure)
     }
 
     /// The family of the flow `key` names, in this runtime's memory or in
@@ -653,8 +874,18 @@ impl FlowRuntime {
         &self,
         key: &FlowKey,
     ) -> Result<Option<Arc<dyn FlowHandler>>, HandlerError> {
-        if let Some((handler, _)) = self.flows.read().get(key) {
-            return Ok(Some(handler.clone()));
+        Ok(self.in_flight(key).await?.map(|(handler, _)| handler))
+    }
+
+    /// The flow `key` names, with its family and its type, from this runtime's memory or from
+    /// the KV registry. `None` for a flow neither holds.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails, or holds a record that names no flow type.
+    async fn in_flight(&self, key: &FlowKey) -> Result<Option<InFlight>, HandlerError> {
+        if let Some(in_flight) = self.flows.read().get(key) {
+            return Ok(Some(in_flight.clone()));
         }
         // Not in this runtime's memory: the stateless resume — the flow
         // started on another instance (the page reloaded) and left its
@@ -674,7 +905,7 @@ impl FlowRuntime {
             .ok_or_else(|| {
                 store_failed("the flow registry holds a record of no flow type".to_owned())
             })?;
-        Ok(self.lookup(&flow_type))
+        Ok(self.lookup(&flow_type).map(|handler| (handler, flow_type)))
     }
 
     /// The context of the in-flight flow `key` names.

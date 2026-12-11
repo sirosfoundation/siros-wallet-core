@@ -1,12 +1,16 @@
 //! G12: an authorization-code flow resumes after a page reload. The page's `kv` outlives the
 //! engine: one engine starts the flow and hands the authorization URL over, a fresh engine over
 //! the same `kv` resumes the WMP session (core §4.5.2) and completes the flow.
+//!
+//! The page that the redirect loads may open a new session instead. Its authorization answer
+//! moves the flow that waits for the answer's `state` into that session (wmp-core §6.2). A
+//! session of another owner finds no such flow.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::{Arc, Mutex};
 
-use engine_adapter_wasm::dispatch::Dispatcher;
+use engine_adapter_wasm::dispatch::{DispatchError, Dispatcher};
 use engine_ports::{
     ConsentParams, ConsentResult, EvaluationRequest, EvaluationResponse, Host, HostError,
     HttpClient, HttpError, HttpRequest, HttpResponse, KeyValue, KeyValueEntry, MatchParams,
@@ -191,12 +195,24 @@ impl Notifications {
     }
 }
 
-/// One page load's engine over the page's `kv`.
-fn engine(kv: &Arc<PageKv>, host: &Arc<PageHost>, sink: &Arc<Notifications>) -> Dispatcher {
-    let ports = engine_core::Ports {
+/// The page's randomness: fresh bytes on every draw, as the browser's `crypto` gives. A restarted
+/// grant mints a new state.
+struct PageRng;
+
+impl engine_ports::Rng for PageRng {
+    fn fill(&self, buf: &mut [u8]) -> bool {
+        static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x5eed);
+        let draw = DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        engine_ports::Rng::fill(&engine_conformance::world::SeededRng::new(draw), buf)
+    }
+}
+
+/// The ports of one page load over the page's `kv`.
+fn page_ports(kv: &Arc<PageKv>, host: &Arc<PageHost>) -> engine_core::Ports {
+    engine_core::Ports {
         http: Arc::new(Issuer),
         clock: Arc::new(engine_conformance::world::FixedClock::new(NOW)),
-        rng: Arc::new(engine_conformance::world::SeededRng::new(0x5eed)),
+        rng: Arc::new(PageRng),
         host: host.clone(),
         pdp: Arc::new(Trusting),
         kv: kv.clone(),
@@ -210,7 +226,12 @@ fn engine(kv: &Arc<PageKv>, host: &Arc<PageHost>, sink: &Arc<Notifications>) -> 
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
         ),
-    };
+    }
+}
+
+/// One page load's engine over the page's `kv`.
+fn engine(kv: &Arc<PageKv>, host: &Arc<PageHost>, sink: &Arc<Notifications>) -> Dispatcher {
+    let ports = page_ports(kv, host);
     // Fresh bytes on every draw of every page load, as the browser's entropy gives: a rotation
     // refuses a token equal to the one it replaces.
     static DRAWS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -247,51 +268,79 @@ fn authorization_complete(session: &str, state: &str) -> Value {
     })
 }
 
+/// A new session on `page`: its id and its resumption token.
+async fn open_session(page: &Dispatcher) -> (String, String) {
+    let created = page
+        .request(
+            "wmp.session.create",
+            &json!({
+                "wmp": {"version": "0.1", "sender": "the page"},
+                "capabilities_offered": {"flows": {"max_concurrent": 3}},
+                "security": {"mode": "tls"}
+            }),
+        )
+        .await
+        .expect("the session creates");
+    let id = created["wmp"]["session_id"].as_str().expect("an id");
+    let token = created["resumption_token"]
+        .as_str()
+        .expect("a resumption token");
+    (id.to_owned(), token.to_owned())
+}
+
+/// Starts the flow on `session` up to the authorization redirect, and answers the `state` of the
+/// authorization URL that `host` opens.
+async fn hand_over(page: &Dispatcher, host: &PageHost, session: &str) -> String {
+    let opened_before = host.opened.lock().expect("opened").len();
+    page.request(
+        "wmp.flow.start",
+        &json!({
+            "wmp": {"session_id": session, "version": "0.1"},
+            "flow_id": FLOW, "flow_type": "oid4vci",
+            "params": {
+                "credential_issuer": ISSUER,
+                "credential_configuration_ids": ["Degree"],
+                "grants": {"authorization_code": {}},
+                "redirect_uri": REDIRECT
+            }
+        }),
+    )
+    .await
+    .expect("the flow hands the authorization over");
+    let opened = host.opened.lock().expect("opened").clone();
+    assert_eq!(
+        opened.len(),
+        opened_before + 1,
+        "one authorization URL: {opened:?}"
+    );
+    state_of(&opened[opened_before])
+}
+
+/// The code and the `data` of a refusal.
+fn refusal(err: &DispatchError) -> (i32, Option<String>) {
+    let rpc = err.to_rpc();
+    (rpc.code, rpc.data.map(|data| data.get().to_owned()))
+}
+
+/// The refusal of an action on a flow that the answering session does not hold.
+fn flow_not_found() -> (i32, Option<String>) {
+    (
+        wmp_core::error::ERR_FLOW_ERROR,
+        Some(format!(r#"{{"reason":"flow not found: {FLOW}"}}"#)),
+    )
+}
+
 #[tokio::test]
 async fn an_authorization_code_flow_resumes_after_a_page_reload() {
     let kv = Arc::new(PageKv::default());
 
     // The first page load: the session, then the flow up to the authorization redirect.
-    let before = Arc::new(PageHost::default());
     let (session, token, state) = {
-        let page = engine(&kv, &before, &Arc::new(Notifications::default()));
-        let created = page
-            .request(
-                "wmp.session.create",
-                &json!({
-                    "wmp": {"version": "0.1", "sender": "the page"},
-                    "capabilities_offered": {"flows": {"max_concurrent": 3}},
-                    "security": {"mode": "tls"}
-                }),
-            )
-            .await
-            .expect("the session creates");
-        let session = created["wmp"]["session_id"]
-            .as_str()
-            .expect("an id")
-            .to_owned();
-        let token = created["resumption_token"]
-            .as_str()
-            .expect("a resumption token")
-            .to_owned();
-        page.request(
-            "wmp.flow.start",
-            &json!({
-                "wmp": {"session_id": session, "version": "0.1"},
-                "flow_id": FLOW, "flow_type": "oid4vci",
-                "params": {
-                    "credential_issuer": ISSUER,
-                    "credential_configuration_ids": ["Degree"],
-                    "grants": {"authorization_code": {}},
-                    "redirect_uri": REDIRECT
-                }
-            }),
-        )
-        .await
-        .expect("the flow hands the authorization over");
-        let opened = before.opened.lock().expect("opened").clone();
-        assert_eq!(opened.len(), 1, "one authorization URL: {opened:?}");
-        (session, token, state_of(&opened[0]))
+        let host = Arc::new(PageHost::default());
+        let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+        let (session, token) = open_session(&page).await;
+        let state = hand_over(&page, &host, &session).await;
+        (session, token, state)
         // The page reloads: this engine and its memory end here.
     };
 
@@ -342,4 +391,215 @@ async fn an_authorization_code_flow_resumes_after_a_page_reload() {
         replay.to_rpc().data.map(|data| data.get().to_owned()),
         Some(r#"{"reason":"no authorization in progress for this flow"}"#.to_owned())
     );
+}
+
+/// Row 1: the page that the redirect loads opens a new session, and its answer completes the
+/// flow. The flow then belongs to the answering session.
+#[tokio::test]
+async fn an_authorization_answer_from_another_session_completes_the_flow() {
+    let kv = Arc::new(PageKv::default());
+    let (first, first_token, state) = {
+        let host = Arc::new(PageHost::default());
+        let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+        let (session, token) = open_session(&page).await;
+        let state = hand_over(&page, &host, &session).await;
+        (session, token, state)
+    };
+
+    let sink = Arc::new(Notifications::default());
+    let page = engine(&kv, &Arc::new(PageHost::default()), &sink);
+    let (second, _) = open_session(&page).await;
+    let answer = page
+        .request("wmp.flow.action", &authorization_complete(&second, &state))
+        .await
+        .expect("the answer from the new session completes the flow");
+    assert_eq!(answer["status"], json!("completed"));
+    let completions = sink.completions();
+    assert_eq!(completions.len(), 1, "one completion: {completions:?}");
+    assert_eq!(
+        completions[0]["credentials"][0]["credential"],
+        json!("credential-resumed")
+    );
+
+    // The answering session holds the flow, and the first session holds none.
+    let replay = page
+        .request("wmp.flow.action", &authorization_complete(&second, &state))
+        .await
+        .expect_err("the spent flow refuses a replay");
+    assert_eq!(
+        refusal(&replay),
+        (
+            wmp_core::error::ERR_FLOW_ERROR,
+            Some(r#"{"reason":"no authorization in progress for this flow"}"#.to_owned())
+        )
+    );
+    page.request(
+        "wmp.session.resume",
+        &json!({"wmp": {"version": "0.1"}, "session_id": first, "resumption_token": first_token}),
+    )
+    .await
+    .expect("the first session resumes");
+    let left = page
+        .request("wmp.flow.action", &authorization_complete(&first, &state))
+        .await
+        .expect_err("the first session no longer holds the flow");
+    assert_eq!(refusal(&left), flow_not_found());
+}
+
+/// Row 2: another session's answer moves no flow whose stash waits for another state. An unknown
+/// state and a spent one are each refused as a flow the answering session does not hold. The
+/// spent state is the first grant's, after the flow restarted its grant.
+#[tokio::test]
+async fn another_sessions_answer_with_an_unknown_or_spent_state_is_refused() {
+    let kv = Arc::new(PageKv::default());
+    let host = Arc::new(PageHost::default());
+    let sink = Arc::new(Notifications::default());
+    let page = engine(&kv, &host, &sink);
+    let (first, _) = open_session(&page).await;
+    let spent = hand_over(&page, &host, &first).await;
+    let current = hand_over(&page, &host, &first).await;
+    assert_ne!(spent, current, "the restart minted a new state");
+
+    let (second, _) = open_session(&page).await;
+    for state in ["a-state-no-grant-carries", spent.as_str()] {
+        let refused = page
+            .request("wmp.flow.action", &authorization_complete(&second, state))
+            .await
+            .expect_err("the answer reaches no flow");
+        assert_eq!(refusal(&refused), flow_not_found(), "the state {state}");
+    }
+
+    // The refused answers left the flow waiting in its own session.
+    let answer = page
+        .request("wmp.flow.action", &authorization_complete(&first, &current))
+        .await
+        .expect("the flow's own session completes it");
+    assert_eq!(answer["status"], json!("completed"));
+}
+
+/// The flow runtime over the page's ports, with the OpenID4VCI family. The page's dispatcher
+/// gives each session the one local owner, so a test of two owners calls the runtime itself.
+fn runtime(kv: &Arc<PageKv>, host: &Arc<PageHost>) -> engine_core::runtime::FlowRuntime {
+    let store = Arc::new(wmp_core::session::MemorySessionStore::new());
+    let service = wmp_core::sessionservice::SessionService::new(
+        wmp_core::sessionservice::SessionServiceConfig {
+            store: Some(store.clone()),
+            entropy: Some(Arc::new(|bytes: &mut [u8]| {
+                engine_ports::Rng::fill(&PageRng, bytes)
+            })),
+            ..wmp_core::sessionservice::SessionServiceConfig::default()
+        },
+    )
+    .expect("the session service builds");
+    let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
+        Arc::new(service),
+        Arc::new(|| NOW),
+    ));
+    let peer = wmp_core::peer::PeerBuilder::new(handler)
+        .session_store(store)
+        .build();
+    let runtime = engine_core::runtime::FlowRuntime::new(Arc::new(page_ports(kv, host)), peer);
+    runtime
+        .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
+        .expect("the family registers");
+    runtime
+}
+
+/// A request in the session `id` that the principal `owner` owns, with the flows capability.
+fn owned_request(id: &str, owner: &str) -> wmp_core::context::RequestContext {
+    wmp_core::context::RequestContext {
+        session: Some(wmp_core::session::Session {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            capabilities: serde_json::from_value(json!({"flows": {"max_concurrent": 3}}))
+                .expect("the capabilities parse"),
+            ..wmp_core::session::Session::default()
+        }),
+        ..wmp_core::context::RequestContext::default()
+    }
+}
+
+/// The typed form of [`authorization_complete`].
+fn typed_answer(session: &str, state: &str) -> wmp_core::methods::FlowActionParams {
+    serde_json::from_value(authorization_complete(session, state)).expect("the answer parses")
+}
+
+/// Row 4: a session of another owner presents a waiting flow's valid `state`. It gets the answer
+/// of an unknown `state`, byte for byte, so it learns nothing of the flow (RFC 9700 §2.1,
+/// §4.7.1). The flow then still completes from another session of its own owner.
+#[tokio::test]
+async fn another_owners_answer_gets_the_unknown_state_answer() {
+    let kv = Arc::new(PageKv::default());
+    let host = Arc::new(PageHost::default());
+    let runtime = runtime(&kv, &host);
+    let start = owned_request("ses-start", "/alice");
+    runtime
+        .start_flow(
+            &start,
+            &serde_json::from_value(json!({
+                "wmp": {"session_id": "ses-start", "version": "0.1"},
+                "flow_id": FLOW, "flow_type": "oid4vci",
+                "params": {
+                    "credential_issuer": ISSUER,
+                    "credential_configuration_ids": ["Degree"],
+                    "grants": {"authorization_code": {}},
+                    "redirect_uri": REDIRECT
+                }
+            }))
+            .expect("the start parses"),
+        )
+        .await
+        .expect("the flow hands the authorization over");
+    let opened = host.opened.lock().expect("opened").clone();
+    assert_eq!(opened.len(), 1, "one authorization URL: {opened:?}");
+    let state = state_of(&opened[0]);
+
+    let other = owned_request("ses-other", "/mallory");
+    let valid = runtime
+        .handle_action(&other, &typed_answer("ses-other", &state))
+        .await
+        .expect_err("another owner's session reaches no flow");
+    let unknown = runtime
+        .handle_action(
+            &other,
+            &typed_answer("ses-other", "a-state-no-grant-carries"),
+        )
+        .await
+        .expect_err("an unknown state reaches no flow");
+    let wire = |err: &wmp_core::handler::HandlerError| {
+        serde_json::to_string(&err.to_rpc()).expect("the error serializes")
+    };
+    assert_eq!(wire(&valid), wire(&unknown));
+
+    let returned = owned_request("ses-return", "/alice");
+    let answer = runtime
+        .handle_action(&returned, &typed_answer("ses-return", &state))
+        .await
+        .expect("a session of the flow's owner completes it");
+    assert_eq!(answer.status, "completed");
+}
+
+/// Row 3: a plain action that names a flow by its id reaches its own session's flows alone
+/// (wmp-core §6.2).
+#[tokio::test]
+async fn another_sessions_plain_action_is_refused() {
+    let kv = Arc::new(PageKv::default());
+    let host = Arc::new(PageHost::default());
+    let page = engine(&kv, &host, &Arc::new(Notifications::default()));
+    let (first, _) = open_session(&page).await;
+    hand_over(&page, &host, &first).await;
+
+    let (second, _) = open_session(&page).await;
+    let refused = page
+        .request(
+            "wmp.flow.action",
+            &json!({
+                "wmp": {"session_id": second, "version": "0.1"},
+                "flow_id": FLOW, "action": "authorization_complete",
+                "params": {"code": "code-1"}
+            }),
+        )
+        .await
+        .expect_err("the other session holds no such flow");
+    assert_eq!(refusal(&refused), flow_not_found());
 }

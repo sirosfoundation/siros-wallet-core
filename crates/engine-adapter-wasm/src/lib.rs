@@ -101,8 +101,10 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 /// - `kv` (optional): `{get, put, del}`, the flow stash and the WMP sessions' records.
 ///   `put(key, value, ttlSecs)` gives each entry's time to live. After a page reload,
 ///   `wmp.session.resume` with the session's id and resumption token restores the session, and an
-///   authorization-code flow of that session resumes with `wmp.flow.action`. Without `kv` both
-///   live in memory and end with the page.
+///   authorization-code flow of that session resumes with `wmp.flow.action`. A new session's
+///   `wmp.flow.action` completes the flow too: the answer's `state` moves the flow into that
+///   session. The page's sessions share one owner. Without `kv` both live in memory and end with
+///   the page.
 /// - `onNotification` (optional): `(message) -> void`, each `wmp.flow.progress` and
 ///   `wmp.flow.complete` as JSON-RPC text. The flows' progress reaches the page here alone.
 ///   Without it, the engine drops them. A failed flow rejects its `wmp.flow.start` or

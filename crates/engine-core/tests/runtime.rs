@@ -501,19 +501,36 @@ async fn an_authorization_answer_routes_to_the_flow_the_state_names() {
         .await
         .expect("start the vehicle");
 
-    // The stash's state index → the owner (#105's correlation).
-    runtime
-        .ports()
-        .kv
-        .put(
-            "oid4vci:auth-code-state:the-stashed-state",
+    // The owner's stash, which waits for the state, and the state index
+    // → the owner (#105's correlation). The request names no session, so
+    // the index lies under the empty owner key.
+    let kv = runtime.ports().kv.clone();
+    for (key, value) in [
+        (
+            "oid4vci:auth-code:0::owner-1",
+            serde_json::json!({
+                "code_verifier": "the-verifier",
+                "state": "the-stashed-state",
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "the-client",
+                "offer_params": {},
+            }),
+        ),
+        (
+            "oid4vci:auth-code-state:0::the-stashed-state",
+            serde_json::json!({ "session": "", "flow": "owner-1" }),
+        ),
+    ] {
+        kv.put(
+            key,
             engine_ports::KeyValueEntry {
-                value: b"owner-1".to_vec(),
+                value: value.to_string().into_bytes(),
                 ttl_secs: Some(600),
             },
         )
         .await
         .expect("the store holds it");
+    }
 
     // The client answers the LOGIN flow; the state names the owner.
     let result = runtime

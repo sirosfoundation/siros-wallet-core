@@ -94,7 +94,7 @@ agreement:
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
   (`engine-adapter-wasm/src/dispatch.rs:192-193`, `:197-199`, `:276`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
-  start of each request (`engine-adapter-wasm/src/lib.rs:212`; `dispatch.rs:172`). With the
+  start of each request (`engine-adapter-wasm/src/lib.rs:214`; `dispatch.rs:172`). With the
   page's `now`, the flows read that time too, for the whole request (`ports.rs`, `PageNow`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
@@ -135,17 +135,22 @@ agreement:
   (`engine-adapter-server/src/host_bridge.rs:363`, `:388`). A declined presentation ends with the
   second (`engine-oid4vp/src/flow.rs:1195`, `:1199`).
 - Should a failed flow send `wmp.flow.error`? `FlowContext::error` has no caller outside the tests
-  (`engine-core/src/runtime.rs:157`). A failed flow answers its `wmp.flow.start` or
+  (`engine-core/src/runtime.rs:164`). A failed flow answers its `wmp.flow.start` or
   `wmp.flow.action` call with the error, and engine-adapter-wasm's page receives that rejection.
 - Should an error answer on `signing_key` other than a rejection fail the issuance?
   engine-adapter-server reads every `wmp.flow.error` and `wmp.flow.cancel` of the ask as no key,
   as `main` did (`engine-adapter-server/src/ports.rs:283-290`). The proof then names no key.
 - May the `-31006` data carry a `code` member? A refused Credential Request puts `PSC_CONFLICT` or
-  `AUXILIARY_DATA_CONFLICT` there (`engine-core/src/oid4vci/mod.rs:1830`).
+  `AUXILIARY_DATA_CONFLICT` there (`engine-core/src/oid4vci/mod.rs:1850`).
 - Should the flow runtime answer `-32603` when its `kv` store fails
-  (`engine-core/src/runtime.rs:257`)? Should the session service's `Clock` stay infallible, as on
+  (`engine-core/src/runtime.rs:315`)? Should the session service's `Clock` stay infallible, as on
   `main` (`wmp-core/src/sessionservice.rs:712`)? The SDK's clock then reads 0 before the epoch
   (`engine-adapter-sdk/src/ports.rs:596`).
+- May a flow move to another session of the same owner that presents its `state`? The engine
+  moves a waiting authorization-code flow on its authorization answer
+  (`engine-core/src/runtime.rs`, `claim_authorization`). On engine-adapter-server, `main`'s
+  `FlowSessions` keeps the flow's first session for its asks
+  (`engine-adapter-server/src/host_bridge.rs:96`).
 
 #### Changes kept on top of `main`'s WMP code
 
@@ -180,6 +185,25 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
   On `main`, both hand the start to the runtime directly (`main`'s
   `engine-adapter-wasm/src/dispatch.rs:148-155` and `engine-adapter-sdk/src/engine.rs:380-390`).
   There, a start runs on an expired session, and a missing session answers `-31005`.
+- A flow id is scoped to its session (wmp-core §6.2; 6a3a153e). The engine runtime keys its
+  flows, its KV registry, the authorization-code stash and the notification contexts by the
+  session and the flow id. An action from another session answers `-31006` with the reason
+  `flow not found`. An authorization answer is the one exception: it moves its flow into the
+  answering session (`engine-core/src/runtime.rs`, `claim_authorization`).
+  - The answering session must have the owner of the session that started the flow. The state
+    index lies under that owner key, so the `state` binds to its owner (RFC 9700 §2.1, §4.7.1).
+  - The answer's `state` must name the flow, and the flow's stash must wait for exactly that
+    `state`.
+  - An answer from a session of another owner gets the answer of an unknown `state`.
+  - The move carries the flow's registry record and its stash. The old session then holds no
+    flow, and the `state` moves nothing again.
+  - The mini-wallet page returns from the authorization redirect in a new session. Its answer
+    completes the flow there. The wasm, SDK and headless engines give every session one owner.
+
+  `main` keys a flow by its id alone, so an action from any session reaches it.
+  `engine_ports::Host::for_session` answers the host that asks the client of one session.
+  `NotificationContexts::endpoint_for` takes the session. engine-adapter-server's `RemoteHost`
+  keeps `main`'s `host_bridge::FlowSessions`, and answers no `for_session`.
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
@@ -304,7 +328,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
-  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:372`).
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:434`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
   without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:355`).
 
@@ -1552,11 +1576,6 @@ These points wait for Leif Johansson, and this release changes no code for them:
   the request with `-32603`.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
-- A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
-  registry, the authorization-code stash and the notification contexts by the session and the flow
-  id. `engine_ports::Host::for_session` answers the host that asks the client of one session.
-  `NotificationContexts::endpoint_for` takes the session. engine-adapter-server's `RemoteHost`
-  keeps `main`'s `host_bridge::FlowSessions`, and answers no `for_session`.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form

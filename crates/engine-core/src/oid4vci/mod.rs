@@ -33,7 +33,7 @@ use wmp_core::methods::*;
 
 use trust::TrustError;
 
-use crate::runtime::{FlowContext, FlowHandler};
+use crate::runtime::{FlowContext, FlowHandler, FlowKey, FLOW_RECORD_TTL_SECS};
 
 /// The OID4VCI flow handler: the full S1+S2 issuance flow — parse the
 /// offer, resolve the issuer metadata, discover the AS, exchange the
@@ -734,18 +734,30 @@ struct AuthorizationStash {
     as_iss_supported: Option<bool>,
 }
 
-/// The KeyValue key the authorization-code flow `flow_id` of `session`
-/// stashes under. wmp-core §6.2 scopes a flow id to its session.
-fn stash_key(session: &str, flow_id: &str) -> String {
-    crate::runtime::flow_scoped_key("oid4vci:auth-code", session, flow_id)
+/// The KeyValue key the authorization-code flow `key` stashes under.
+/// wmp-core §6.2 scopes a flow id to its session.
+pub(crate) fn authorization_stash_key(key: &FlowKey) -> String {
+    key.scoped_key("oid4vci:auth-code")
 }
 
-/// The state→flow index of a stashed authorization-code grant (#105):
-/// the runtime's correlation of an answer that arrives on another flow
-/// than the one that started the grant. Written beside the stash, with
-/// the same TTL.
-pub(crate) fn authorization_state_key(state: &str) -> String {
-    format!("oid4vci:auth-code-state:{state}")
+/// The `state` of the authorization stash `value`.
+///
+/// # Errors
+///
+/// The stash does not parse.
+pub(crate) fn stash_state(value: &[u8]) -> Result<String, serde_json::Error> {
+    serde_json::from_slice::<AuthorizationStash>(value).map(|stash| stash.state)
+}
+
+/// The state index of a stashed authorization-code grant (#105), under
+/// the owner key of the session that started the flow:
+/// `oid4vci:auth-code-state:<length of the owner>:<owner>:<state>`. Its
+/// value is the flow's `FlowKey` as JSON. The runtime finds the flow that
+/// waits for an answer through it, from any flow and any session of that
+/// owner (RFC 9700 §2.1, §4.7.1). Written beside the stash, with the same
+/// TTL.
+pub(crate) fn authorization_state_key(owner: &str, state: &str) -> String {
+    format!("oid4vci:auth-code-state:{}:{owner}:{state}", owner.len())
 }
 
 impl AuthorizationStash {
@@ -959,12 +971,13 @@ async fn start_authorization_code(
     // A stash that cannot be written cannot resume: the handoff fails before the End-User leaves.
     let stashed = serde_json::to_vec(&stash)
         .map_err(|err| flow_error(format!("the authorization stash: {err}")))?;
+    let key = FlowKey::new(ctx.session_id(), flow_id);
     ctx.kv()
         .put(
-            &stash_key(ctx.session_id(), flow_id),
+            &authorization_stash_key(&key),
             engine_ports::KeyValueEntry {
                 value: stashed,
-                ttl_secs: Some(600),
+                ttl_secs: Some(FLOW_RECORD_TTL_SECS),
             },
         )
         .await
@@ -976,16 +989,22 @@ async fn start_authorization_code(
     // the issuance as ONE flow, so its resumeWithAuthCode always landed
     // on the stash's owner; the finer flow families here split them,
     // and the client legitimately answers the flow that opened the
-    // consent. The state — the CSRF token minted for THIS handoff —
-    // correlates the answer back to the owner: the runtime consults
-    // the index before routing an authorization_complete and re-points
-    // the action at the flow the state names. Same TTL as the stash.
+    // consent. The answer may also arrive in another session: the page
+    // that the redirect loads opens a new one. The state — the CSRF
+    // token minted for THIS handoff — correlates the answer back to the
+    // owner: the runtime consults the index before routing an
+    // authorization_complete, and re-points the action at the flow the
+    // state names. The index lies under the session's owner, so only a
+    // session of that owner finds it (RFC 9700 §2.1, §4.7.1). Same TTL
+    // as the stash.
+    let indexed = serde_json::to_vec(&key)
+        .map_err(|err| flow_error(format!("the authorization state index: {err}")))?;
     ctx.kv()
         .put(
-            &authorization_state_key(&stash.state),
+            &authorization_state_key(ctx.session_owner(), &stash.state),
             engine_ports::KeyValueEntry {
-                value: flow_id.as_bytes().to_vec(),
-                ttl_secs: Some(600),
+                value: indexed,
+                ttl_secs: Some(FLOW_RECORD_TTL_SECS),
             },
         )
         .await
@@ -1016,9 +1035,10 @@ async fn resume_authorization_code(
     };
 
     // Load the stash.
+    let stash_key = authorization_stash_key(&FlowKey::new(ctx.session_id(), &params.flow_id));
     let entry = ctx
         .kv()
-        .get(&stash_key(ctx.session_id(), &params.flow_id))
+        .get(&stash_key)
         .await
         .map_err(|err| flow_error(format!("the authorization stash's read: {err}")))?
         .ok_or_else(|| flow_error("no authorization in progress for this flow".to_owned()))?;
@@ -1239,11 +1259,11 @@ async fn resume_authorization_code(
     // The exchange spent the code: an authorization code is single use (RFC 6749 §4.1.2), so
     // the stash and its state index, the PKCE verifier included, go with it.
     ctx.kv()
-        .delete(&stash_key(ctx.session_id(), &params.flow_id))
+        .delete(&stash_key)
         .await
         .map_err(|err| flow_error(format!("the authorization stash's removal: {err}")))?;
     ctx.kv()
-        .delete(&authorization_state_key(&stash.state))
+        .delete(&authorization_state_key(ctx.session_owner(), &stash.state))
         .await
         .map_err(|err| flow_error(format!("the authorization state index's removal: {err}")))?;
     let token = exchanged.map_err(|err| flow_error(err.to_string()))?;

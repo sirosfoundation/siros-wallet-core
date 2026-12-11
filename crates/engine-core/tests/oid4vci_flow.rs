@@ -489,16 +489,23 @@ mod auth_code_flow_tests {
         // #105: the answer may arrive on ANOTHER flow than the one
         // that stashed the grant — the openid4vp login the consent
         // opened. The state correlates it back: the handoff indexes
-        // the state to the owning flow, beside the stash itself.
+        // the state to the owning flow and its session, beside the stash
+        // itself. The context names no session, so the index lies under
+        // the empty owner key.
         let state = stash_valid_state().await;
         let entry = ctx
             .ports
             .kv
-            .get(&format!("oid4vci:auth-code-state:{state}"))
+            .get(&format!("oid4vci:auth-code-state:0::{state}"))
             .await
             .expect("the store answers")
             .expect("the state index");
-        assert_eq!(entry.value, b"flow-1".to_vec());
+        let owner: serde_json::Value =
+            serde_json::from_slice(&entry.value).expect("the index holds JSON");
+        assert_eq!(
+            owner,
+            serde_json::json!({ "session": "", "flow": "flow-1" })
+        );
     }
 
     // ── The RFC 9207 `iss` gate (go-wallet-backend#551's rule, the FAPI2
