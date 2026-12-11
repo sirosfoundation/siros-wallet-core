@@ -21,8 +21,8 @@ use engine_ports::{
     Act, ActParams, ActResult, AttestationParams, AttestationResult, AuthenticationFactor,
     AuthenticationParams, AuthenticationResult, ConsentParams, ConsentResult, CoreConsentParams,
     CoreConsentResult, DpopProofParams, DpopProofResult, Host, HostError, KeyHolder, MatchParams,
-    MatchResult, RegisteredCredential, SignParams, SignResult, VpParams, VpResult, WalletParams,
-    WalletResult, Wording,
+    MatchResult, RegisteredCredential, SignParams, SignPurpose, SignResult, VpParams, VpResult,
+    WalletParams, WalletResult, Wording,
 };
 
 use wasm_bindgen::prelude::*;
@@ -920,8 +920,17 @@ impl Host for MiniHost {
     /// device key, the RFC 7523 client assertion's TBS (key id
     /// `client-auth`) with the registered client key — the same
     /// division the real SDK has, with the keystore replaced by the
-    /// mini host's pairs.
+    /// mini host's pairs. Each key signs only its purposes: a fresh key
+    /// the key proof, the client key the client assertion, and the
+    /// device key the key proof and the presentations of the PID and
+    /// the mDL it binds.
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        let refused = |key: &str| {
+            Err(HostError::Cannot(format!(
+                "the mini host's {key} key signs no {:?}",
+                params.purpose
+            )))
+        };
         // The key id routes: the engine asks for the registered kid
         // (or the conventional client-auth name) when the client
         // assertion needs the client key; a fresh batch key's kid
@@ -930,6 +939,9 @@ impl Host for MiniHost {
         if let Some(id) = params.key_id.as_deref() {
             if let Ok(table) = self.fresh_signers.lock() {
                 if let Some(signer) = table.get(id) {
+                    if params.purpose != SignPurpose::KeyProof {
+                        return refused("fresh");
+                    }
                     let signature =
                         kryptering::Signer::sign(signer, &params.to_sign).map_err(|e| {
                             HostError::Cannot(format!("the fresh key does not sign: {e}"))
@@ -946,12 +958,23 @@ impl Host for MiniHost {
                     Some(kid) => id == kid,
                     None => id == engine_core::oid4vci::token::CLIENT_AUTH_KEY_ID,
                 });
-        let signer = if use_client {
-            self.client_signer.as_ref().ok_or_else(|| {
-                HostError::Cannot("the mini host carries no client key".to_owned())
-            })?
-        } else {
-            &self.signer
+        let signer = match (use_client, params.purpose) {
+            (true, SignPurpose::ClientAssertion) => {
+                self.client_signer.as_ref().ok_or_else(|| {
+                    HostError::Cannot("the mini host carries no client key".to_owned())
+                })?
+            }
+            (true, _) => return refused("client"),
+            (
+                false,
+                SignPurpose::KeyProof
+                | SignPurpose::SdJwtKeyBinding
+                | SignPurpose::MdocDeviceAuthentication,
+            ) => &self.signer,
+            (
+                false,
+                SignPurpose::ClientAssertion | SignPurpose::DpopProof | SignPurpose::ZkpStatement,
+            ) => return refused("device"),
         };
         let signature = kryptering::Signer::sign(signer, &params.to_sign)
             .map_err(|err| HostError::Cannot(format!("the key refused: {err}")))?;
