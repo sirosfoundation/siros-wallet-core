@@ -363,6 +363,10 @@ These points wait for Leif Johansson, and this release changes no code for them:
   - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
     response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
     `context`.
+  - `SigningKeyResult`, `AvailableCredential`, `CredentialSelectionParams` and
+    `EvaluationResponse` convert to their engine-ports records through `TryFrom`, where `main` had
+    `From`. A JSON member that does not parse fails the conversion with its `serde_json::Error`.
+    `main`'s `From` read it as `null` or as absent.
   - An exception outside `SdkException` in an app's callback answers `SdkError::Cannot`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
