@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_adapter_server::{config::Config, EngineServer};
 use futures_util::StreamExt;
 use tower::ServiceExt;
@@ -233,7 +235,9 @@ async fn next_message(
 
 /// The drop-in engine serves a whole issuance, over its real surfaces, to
 /// a client that answers the wallet's asks as they stream — and forwards
-/// the notification the issuance's completion registered.
+/// the notification the issuance's completion registered. The client answers
+/// the signing-key ask with a plain error. On `main` any such error offers no
+/// key, and the issuance proceeds.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
     // ── The scripted world ────────────────────────────────────────────
@@ -442,6 +446,29 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
             .unwrap_or_default()
             .to_owned();
         match method {
+            // The signing-key ask: the client answers a plain error, which offers no key, as on
+            // `main`.
+            "wmp.flow.start" if flow_id.contains("::signing_key::") => {
+                let (status, reply) = post_wmp(
+                    &app,
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "wmp.flow.error",
+                        "params": {
+                            "wmp": { "session_id": session, "version": "0.1" },
+                            "flow_id": flow_id,
+                            "code": -31006,
+                            "message": "the wallet holds no named key"
+                        }
+                    })
+                    .to_string(),
+                )
+                .await;
+                assert!(
+                    status == StatusCode::NO_CONTENT && reply.is_null(),
+                    "the child error posted: {status} {reply}"
+                );
+            }
             // The engine's wallet ask: a child flow. The client answers
             // per the ask type — the DPoP proof's empty answer keeps the
             // engine-held key (the legacy mode), the sign answer is the
@@ -459,9 +486,6 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
                 } else if flow_id.contains("::attestation::") {
                     // No Wallet Instance Attestation: the flow proceeds
                     // without client attestation (the Go rule).
-                    serde_json::json!({})
-                } else if flow_id.contains("::signing_key::") {
-                    // No named key: the proofs sign without a kid.
                     serde_json::json!({})
                 } else {
                     panic!("an unexpected child ask streamed: {message}");
@@ -568,6 +592,16 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
     assert!(
         credential_request["proofs"].is_object(),
         "the credential proofs rode the request: {credential_request}"
+    );
+    let proof = credential_request["proofs"]["jwt"][0]
+        .as_str()
+        .expect("a jwt key proof");
+    let header = proof.split('.').next().expect("a JWS header");
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("base64url")).expect("JSON");
+    assert!(
+        header.get("kid").is_none() && header.get("jwk").is_none_or(serde_json::Value::is_null),
+        "the client's error offered no key, and the proof names none: {header}"
     );
 
     // ── The notification flow, over the same session ───────────────────

@@ -11,6 +11,7 @@ use engine_ports::{
 };
 
 use crate::config::Config;
+use crate::host_bridge::HostBridgeError;
 
 // ─── HttpClient: the server's HTTP client ─────────────────────────────────
 
@@ -267,6 +268,8 @@ impl Host for RemoteHost {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
         let session = self.session(&params.flow_id)?;
+        // Every error the client answers offers no key, as on `main`. A transport failure is no
+        // answer and fails the ask.
         let answer = bridge
             .request(
                 &ctx,
@@ -277,7 +280,15 @@ impl Host for RemoteHost {
                 crate::host_bridge::ask::MATCH,
             )
             .await
-            .map_err(|err| err.into_host_error())?;
+            .map_err(|err| match err {
+                HostBridgeError::Rejected
+                | HostBridgeError::Failed { .. }
+                | HostBridgeError::Cancelled => HostError::Declined,
+                HostBridgeError::Invalid(_)
+                | HostBridgeError::Send
+                | HostBridgeError::Timeout
+                | HostBridgeError::Unreadable => err.into_host_error(),
+            })?;
         serde_json::from_str(answer.get())
             .map_err(|_| HostError::Cannot("the signing-key answer does not parse".to_owned()))
     }

@@ -45,7 +45,9 @@ All notable changes to this workspace. The format follows
     `signingKey` callback answers it.
   - `HostError::Declined`: the holder offers no key. engine-adapter-sdk answers it when an app
     throws `SdkException.Cannot` or `SdkException.Declined`, as `main`'s SDK documents. A page
-    rejects with `{declined: true}`. engine-adapter-server reads a WMP client's rejection so.
+    rejects with `{declined: true}`. engine-adapter-server reads each error a WMP client answers
+    to `signing_key` so, as `main` did: a rejection, any other `wmp.flow.error`, and a
+    `wmp.flow.cancel`. A timeout or a lost connection fails the issuance.
 
   An SDK app's empty `jwk` sends the proof without a key too, as on `main`. Any other exception
   of an SDK app fails the issuance.
@@ -120,7 +122,7 @@ agreement:
   has it.
 - Which child flows, in which shapes, carry the issuance asks `request_key_attestation`,
   `request_holder_commitment` and `request_auxiliary_data` on engine-adapter-server? `RemoteHost`
-  answers each with engine-ports' default `Unsupported` (`engine-adapter-server/src/ports.rs:243`;
+  answers each with engine-ports' default `Unsupported` (`engine-adapter-server/src/ports.rs:244`;
   `engine-ports/src/lib.rs:1039`, `:1049`, `:1059`).
 - Which `wmp.flow.start` parameter carries the wallet's proof types? The engine reads
   `proof_types` (`engine-core/src/oid4vci/proof_type.rs:13`; `engine-adapter-wasm/src/lib.rs:76`).
@@ -131,6 +133,9 @@ agreement:
   `wmp.flow.complete` with `declined: true`? The host bridge reads the first from a child flow
   (`engine-adapter-server/src/host_bridge.rs:363`, `:388`). A declined presentation ends with the
   second (`engine-oid4vp/src/flow.rs:1195`, `:1199`).
+- Should an error answer on `signing_key` other than a rejection fail the issuance?
+  engine-adapter-server reads every `wmp.flow.error` and `wmp.flow.cancel` of the ask as no key,
+  as `main` did (`engine-adapter-server/src/ports.rs:283-290`). The proof then names no key.
 - May the `-31006` data carry a `code` member? A refused Credential Request puts `PSC_CONFLICT` or
   `AUXILIARY_DATA_CONFLICT` there (`engine-core/src/oid4vci/mod.rs:1830`).
 - Should the flow runtime answer `-32603` when its `kv` store fails
@@ -282,7 +287,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
   that acknowledges entries, then polls with `since`, loses as many unacknowledged entries.
 - Does a child flow's `wmp.flow.cancel` with `user_cancelled` mean a decline
   (`wmp-core/src/methods.rs:641`)? The host bridge reads every child cancel as a failure
-  (`engine-adapter-server/src/host_bridge.rs:375`, `:448`).
+  (`engine-adapter-server/src/host_bridge.rs:375`, `:448`). `signing_key` alone reads it as no
+  key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
   `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:332`).
