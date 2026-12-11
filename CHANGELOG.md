@@ -1921,6 +1921,32 @@ These points wait for Leif Johansson, and this release changes no code for them:
     configuration.
   - engine-core's `CredentialResponse` drops `format_specific`. It held a copy of the response's
     `format`, and no code read it.
+- engine-conformance leaves no vector out silently. `main` has each defect below.
+  - The loader stops at the first unexpected state and names its path and cause. `main` skipped an
+    unreadable `vectors` directory, an unreadable file and any entry that is no `.json` file.
+  - Each entry of `vectors` is a `.json` vector, except `PROVENANCE.txt`. A directory without a
+    vector fails the load.
+  - The schema validator applies each keyword beside its siblings (JSON Schema 2020-12 Core
+    §7.7.1.1). `main` returned after a `oneOf`, a `$ref` or an `enum`.
+  - Since engine-vectors bf27eaf, the schema's top level holds a `oneOf`. `main` then accepted a
+    vector without `id`, with an unknown member or with an invalid step.
+  - A `false` subschema refuses every value, and `const` and `uniqueItems` apply. A keyword the
+    validator does not implement refuses the document.
+  - A go-observed vector without a valid `review_by` fails. `main` let it gate. The sunset now
+    applies to a JSON-RPC vector too.
+  - `ENGINE_VECTORS_DIR` may name a non-UTF-8 path. An empty override is an error, and so is a
+    path that exists as no directory. Without a repository, its vectors still do not run, and
+    stderr says so.
+  - `run_all` returns the load error. `main` reported it as one skipped vector.
+  - `VectorFile` carries its kind as `VectorKind`: a script, or an RPC `input` and
+    `expected_error`. `load_from` loads the repository at a path, and `vectors_dir` is gone.
+- wmp-core's WMP vector harness reads `manifest.json`. `main` never read it, so a new vector file
+  would never run.
+  - A `.json` file that the manifest does not list fails the run. So does a kind without a harness.
+  - The structural checks cover each `rpc` and `interop` file that the manifest lists.
+  - stderr names the `transport-http` vectors as not run. This repository has no WMP HTTP/SSE
+    transport server.
+  - A vector file that cannot be read fails with its cause.
 
 ## [0.8.0] — 2026-12-02
 

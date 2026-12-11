@@ -40,34 +40,38 @@ pub struct VectorFile {
     /// time.
     #[serde(default)]
     pub setup: Option<serde_json::Value>,
-    /// The script of steps, in order — present on a transcript vector.
-    #[serde(default)]
-    pub script: Option<Vec<Step>>,
-    /// `input`: the JSON-RPC envelope the wallet host sends into the
-    /// engine, exactly as sent — present on a JSON-RPC vector (the
-    /// `rpc` kind the bundle shares with the `wmp` repository: one
-    /// request in, one refusal out; the runner contract's §The
-    /// JSON-RPC vectors).
-    #[serde(default)]
-    pub input: Option<serde_json::Value>,
-    /// `expected_error`: the JSON-RPC error response the engine MUST
-    /// answer `input` with — the same correlation `id`, the same
-    /// `code`, the `message` of the code, and the `data` members
-    /// compared by presence and value (extra members allowed).
-    #[serde(default)]
-    pub expected_error: Option<serde_json::Value>,
+    /// What the vector runs: a script, or one JSON-RPC request and its
+    /// refusal.
+    #[serde(flatten)]
+    pub kind: VectorKind,
     /// Free text carried forward with a run's report.
     #[serde(default)]
     pub notes: Option<String>,
 }
 
-impl VectorFile {
-    /// Whether this is a JSON-RPC vector (the `rpc` kind): `input` and
-    /// `expected_error` in place of a `script`.
-    #[must_use]
-    pub fn is_rpc(&self) -> bool {
-        self.input.is_some() && self.expected_error.is_some()
-    }
+/// The two kinds of vector, the branches of the schema's top-level
+/// `oneOf`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum VectorKind {
+    /// A JSON-RPC vector: the `rpc` kind the bundle shares with the `wmp`
+    /// repository, one request in and one refusal out (the runner
+    /// contract's §The JSON-RPC vectors).
+    Rpc {
+        /// The JSON-RPC envelope the wallet host sends into the engine,
+        /// exactly as sent.
+        input: serde_json::Value,
+        /// The JSON-RPC error response the engine MUST answer `input`
+        /// with: the same correlation `id`, the same `code`, the
+        /// `message` of the code, and the `data` members compared by
+        /// presence and value (extra members allowed).
+        expected_error: serde_json::Value,
+    },
+    /// A transcript vector: one engine instance runs the script.
+    Transcript {
+        /// The steps, in order.
+        script: Vec<Step>,
+    },
 }
 
 /// Where a vector was generated from, at which commit.

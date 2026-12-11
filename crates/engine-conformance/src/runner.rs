@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use crate::matchers::matches;
-use crate::script::{Step, VectorFile};
+use crate::script::{Step, VectorFile, VectorKind};
 use crate::world::{
     FixedClock, MemoryKv, NoTelemetry, ScriptedHost, ScriptedHttp, ScriptedPdp, SeededRng, World,
 };
@@ -94,13 +94,40 @@ impl Report {
 /// service configured to grant the `flows` capability, the runtime
 /// with both flow families registered, and the scripted world's ports.
 pub fn run_vector(vector: &VectorFile) -> Verdict {
+    // The go-observed sunset, for both kinds: a vector past its review
+    // date refuses to gate unless it carries a written reason. Every
+    // go-observed vector carries `review_by` (the vectors repository's
+    // README, provenance rule 3).
+    if vector.provenance == "go-observed" {
+        let Some(review_by) = &vector.review_by else {
+            return Verdict::Fail("a go-observed vector without review_by".to_owned());
+        };
+        let expiry = match days_since_epoch(review_by) {
+            Ok(expiry) => expiry,
+            Err(reason) => return Verdict::Fail(format!("review_by: {reason}")),
+        };
+        let today = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(since_epoch) => since_epoch.as_secs() / 86_400,
+            Err(err) => return Verdict::Fail(format!("the clock reads before the epoch: {err}")),
+        };
+        if expiry < today && vector.review_reason.is_none() {
+            return Verdict::Skip(format!(
+                "go-observed vector past its review_by {review_by} with no review_reason"
+            ));
+        }
+    }
+
     // The JSON-RPC vectors (the `rpc` kind the bundle shares with the
     // `wmp` repository: one request in, one refusal out) run their own
     // shape — no script, the whole envelope dispatched once, the error
     // response asserted (the runner contract, §The JSON-RPC vectors).
-    if vector.is_rpc() {
-        return run_rpc_vector(vector);
-    }
+    let script = match &vector.kind {
+        VectorKind::Rpc {
+            input,
+            expected_error,
+        } => return run_rpc_vector(vector, input, expected_error),
+        VectorKind::Transcript { script } => script,
+    };
     // The capability gate: a vector that requires what the runner does
     // not support is reported, never run and never passed. A vector
     // without `requires` always runs.
@@ -114,24 +141,6 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
         );
     }
 
-    // The go-observed sunset: a vector past its review date refuses to
-    // gate unless it carries a written reason.
-    if vector.provenance == "go-observed" {
-        if let Some(review_by) = &vector.review_by {
-            let today = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() / 86_400)
-                .unwrap_or_default();
-            if let Ok(expiry) = days_since_epoch(review_by) {
-                if expiry < today && vector.review_reason.is_none() {
-                    return Verdict::Skip(format!(
-                        "go-observed vector past its review_by {review_by} with no review_reason"
-                    ));
-                }
-            }
-        }
-    }
-
     let setup = vector.setup.clone().unwrap_or(Value::Null);
     let now_unix = setup
         .get("time")
@@ -142,7 +151,6 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
         .and_then(Value::as_u64)
         .unwrap_or(0x5eed);
 
-    let script = vector.script.clone().unwrap_or_default();
     let world = World::new(script.clone(), setup.clone(), now_unix);
 
     // The peer ↔ runtime cycle, broken with an interior-mutable slot:
@@ -456,42 +464,19 @@ fn truncate(value: &Value) -> String {
     }
 }
 
-/// Days since the epoch for a YYYY-MM-DD date (the civil-days
+/// Days since the epoch for an RFC 3339 `full-date` (the civil-days
 /// algorithm).
-fn days_since_epoch(date: &str) -> Result<u64, ()> {
-    let parts: Vec<&str> = date.split('-').collect();
-    if parts.len() != 3 {
-        return Err(());
-    }
-    let year: i64 = parts
-        .first()
-        .copied()
-        .unwrap_or_default()
-        .parse()
-        .map_err(|_| ())?;
-    let month: i64 = parts
-        .get(1)
-        .copied()
-        .unwrap_or_default()
-        .parse()
-        .map_err(|_| ())?;
-    let day: i64 = parts
-        .get(2)
-        .copied()
-        .unwrap_or_default()
-        .parse()
-        .map_err(|_| ())?;
+fn days_since_epoch(date: &str) -> Result<u64, String> {
+    let (year, month, day) =
+        crate::schema::full_date(date).ok_or_else(|| format!("{date:?} is not a date"))?;
+    let (month, day) = (i64::from(month), i64::from(day));
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
     let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    if days < 0 {
-        Err(())
-    } else {
-        Ok(days as u64)
-    }
+    u64::try_from(days).map_err(|_| format!("{date:?} precedes the epoch"))
 }
 
 // ─── The JSON-RPC vectors (the `rpc` kind) ──────────────────────────────────
@@ -505,7 +490,7 @@ fn days_since_epoch(date: &str) -> Result<u64, ()> {
 /// presence and value (extra members allowed). A setup naming a state
 /// this runner cannot build does not run the vector and reports what it
 /// lacks (the contract's own sentence).
-fn run_rpc_vector(vector: &VectorFile) -> Verdict {
+fn run_rpc_vector(vector: &VectorFile, input: &Value, expected: &Value) -> Verdict {
     let setup = vector.setup.clone().unwrap_or(Value::Null);
     let now_unix = setup
         .get("time")
@@ -778,8 +763,7 @@ fn run_rpc_vector(vector: &VectorFile) -> Verdict {
         },
         None => wmp_core::context::RequestContext::default(),
     };
-    let input = vector.input.clone().unwrap_or(Value::Null);
-    let Ok(bytes) = serde_json::to_vec(&input) else {
+    let Ok(bytes) = serde_json::to_vec(input) else {
         return Verdict::Fail("serialize the input".to_owned());
     };
     let response: Vec<u8> = match peer.handle_request_sync(&ctx, &bytes) {
@@ -787,7 +771,7 @@ fn run_rpc_vector(vector: &VectorFile) -> Verdict {
         Ok(None) => {
             return Verdict::Fail(format!(
                 "the engine answered no response to a request: {}",
-                truncate(&input)
+                truncate(input)
             ))
         }
         // The refusal rides the JSON-RPC error response the peer
@@ -804,7 +788,6 @@ fn run_rpc_vector(vector: &VectorFile) -> Verdict {
         }
     };
     let actual: Value = serde_json::from_slice(&response).unwrap_or(Value::Null);
-    let expected = vector.expected_error.clone().unwrap_or(Value::Null);
 
     // The correlation: the answer carries the request's own `id`.
     let actual_id = actual.get("id").cloned().unwrap_or(Value::Null);

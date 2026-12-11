@@ -3,8 +3,8 @@
 //! to end, with the world asserting every fetch and every host ask.
 
 use engine_conformance::runner::{run_vector, Verdict};
-use engine_conformance::script::{Capability, VectorFile};
-use engine_conformance::{load, schema_path};
+use engine_conformance::script::{Capability, VectorFile, VectorKind};
+use engine_conformance::{load_from, repository, repository_dir, schema_path};
 
 /// A minimal valid generator block (the schema requires the repo, the
 /// full commit and the date).
@@ -405,47 +405,59 @@ fn a_vector_requiring_only_supported_capabilities_runs() {
     assert_eq!(run(&vector), Verdict::Pass);
 }
 
+/// A go-observed vector gates only before its `review_by` (the vectors
+/// repository's README, provenance rule 3). Past the date without a
+/// `review_reason` it skips, and without a date it fails.
 #[test]
-fn a_go_observed_vector_past_its_review_refuses_to_gate() {
+fn a_go_observed_vector_gates_only_before_its_review_date() {
     let today = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 86_400)
-        .unwrap_or_default();
-    let past = (today - 1) * 86_400;
-    let date = unix_to_date(past as i64);
-    let setup = preauth_setup();
-    let mut document = serde_json::json!([]);
-    let _ = &mut document;
-
-    // A vector with the expired review_by and no reason.
-    let vector = VectorFile {
-        id: "selftest.sunset.001".to_owned(),
-        description: "the sunset".to_owned(),
-        provenance: "go-observed".to_owned(),
-        generator: generator(),
-        review_by: Some(date),
-        review_reason: None,
-        spec_refs: None,
-        known_divergence: None,
-        requires: vec![],
-        config: None,
-        setup: Some(setup),
-        script: Some(vec![]),
-        input: None,
-        expected_error: None,
-        notes: None,
+        .unwrap_or_else(|err| panic!("the clock reads before the epoch: {err}"))
+        .as_secs()
+        / 86_400;
+    let yesterday = unix_to_date(((today - 1) * 86_400) as i64);
+    type Reason = fn(&Verdict) -> Option<&String>;
+    let skip: Reason = |verdict| match verdict {
+        Verdict::Skip(reason) => Some(reason),
+        _ => None,
     };
+    let fail: Reason = |verdict| match verdict {
+        Verdict::Fail(reason) => Some(reason),
+        _ => None,
+    };
+    // The review date, the verdict, and what its reason names.
+    let rows: [(Option<String>, Reason, &str); 3] = [
+        (Some(yesterday), skip, "past its review_by"),
+        (None, fail, "without review_by"),
+        (Some("2026-02-30".to_owned()), fail, "is not a date"),
+    ];
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap_or_else(|err| panic!("build the tokio runtime: {err}"));
-    let verdict = runtime.block_on(async { run_vector(&vector) });
-    match verdict {
-        Verdict::Skip(reason) => assert!(
-            reason.contains("review_by"),
-            "the skip names the sunset: {reason}"
-        ),
-        other => panic!("the expired vector must skip, got {other:?}"),
+    for (review_by, reason_of, named) in rows {
+        let vector = VectorFile {
+            id: "selftest.sunset.001".to_owned(),
+            description: "the sunset".to_owned(),
+            provenance: "go-observed".to_owned(),
+            generator: generator(),
+            review_by: review_by.clone(),
+            review_reason: None,
+            spec_refs: None,
+            known_divergence: None,
+            requires: vec![],
+            config: None,
+            setup: Some(preauth_setup()),
+            kind: VectorKind::Transcript { script: vec![] },
+            notes: None,
+        };
+        let verdict = runtime.block_on(async { run_vector(&vector) });
+        let reason = reason_of(&verdict)
+            .unwrap_or_else(|| panic!("review_by {review_by:?}: the wrong verdict {verdict:?}"));
+        assert!(
+            reason.contains(named),
+            "review_by {review_by:?}: the reason names {named:?}: {reason}"
+        );
     }
 }
 
@@ -466,34 +478,71 @@ fn unix_to_date(timestamp: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-#[test]
-fn the_repository_loads_when_present() {
-    // The sibling checkout may be absent in some CI contexts; when it
-    // is present with only the schema, the load finds zero vectors and
-    // does not treat the schema as one.
-    if !engine_conformance::repository_dir().is_dir() {
-        return;
+/// The vectors repository, when it is present. Without one at
+/// [`repository_dir`] the repository's vectors do not run, and a line on
+/// stderr says so past the test harness's capture.
+fn present_repository() -> Option<std::path::PathBuf> {
+    use std::io::Write;
+    let located = repository().unwrap_or_else(|reason| panic!("locate the vectors: {reason}"));
+    if located.is_none() {
+        writeln!(
+            std::io::stderr(),
+            "engine-vectors: no repository at {}; its vectors do not run",
+            repository_dir().display()
+        )
+        .unwrap_or_else(|err| panic!("write to stderr: {err}"));
     }
-    match load() {
-        Ok(vectors) => {
-            assert!(
-                vectors.iter().all(|v| !v.id.is_empty()),
-                "every loaded vector has an id"
-            );
-        }
-        Err(reason) => panic!("the sibling vectors repository must load: {reason}"),
+    located
+}
+
+/// No vector is silently left out: each entry of the vectors directory
+/// that is no readable `.json` vector fails the load, and the error names
+/// the entry and its cause.
+#[test]
+fn an_entry_that_is_no_readable_vector_fails_the_load() {
+    type Make = fn(&std::path::Path) -> std::io::Result<()>;
+    // The entry, how the fixture makes it, and the cause the error names.
+    let rows: [(&str, Make, &str); 2] = [
+        (
+            "unreadable.json",
+            |path| std::fs::create_dir(path),
+            "os error",
+        ),
+        (
+            "notes.md",
+            |path| std::fs::write(path, "{}"),
+            "no .json vector",
+        ),
+    ];
+    for (index, (name, make, cause)) in rows.into_iter().enumerate() {
+        let repository = std::env::temp_dir().join(format!(
+            "engine-conformance-load-{}-{index}",
+            std::process::id()
+        ));
+        let vectors = repository.join("vectors");
+        std::fs::create_dir_all(&vectors).unwrap_or_else(|err| panic!("make the fixture: {err}"));
+        std::fs::write(repository.join("vector-schema.json"), "{}")
+            .unwrap_or_else(|err| panic!("write the fixture's schema: {err}"));
+        make(&vectors.join(name)).unwrap_or_else(|err| panic!("make the entry {name}: {err}"));
+        let loaded = load_from(&repository);
+        std::fs::remove_dir_all(&repository)
+            .unwrap_or_else(|err| panic!("remove the fixture: {err}"));
+        let reason = loaded.expect_err("the entry fails the load");
+        assert!(
+            reason.contains(name) && reason.contains(cause),
+            "the error names the entry {name} and the cause {cause:?}: {reason}"
+        );
     }
 }
 
 #[test]
 fn the_repository_vector_runs() {
-    // The repository's first scenario file, loaded and run through the
-    // same path CI uses.
-    let repo = engine_conformance::repository_dir();
-    if !repo.is_dir() {
+    // The repository's scenario files, loaded and run through the same
+    // path CI uses.
+    let Some(repository) = present_repository() else {
         return;
-    }
-    let vectors = match load() {
+    };
+    let vectors = match load_from(&repository) {
         Ok(vectors) => vectors,
         Err(reason) => panic!("the vectors repository must load: {reason}"),
     };
@@ -533,6 +582,7 @@ fn the_repository_vector_runs() {
     // every run (a failing one too) shows how many vectors did not run
     // and why.
     use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{}", report.summary());
+    writeln!(std::io::stderr(), "{}", report.summary())
+        .unwrap_or_else(|err| panic!("write the summary to stderr: {err}"));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
