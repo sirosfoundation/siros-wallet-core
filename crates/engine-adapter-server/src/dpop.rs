@@ -539,10 +539,11 @@ impl DpopVerifier {
         // anchor's entries (§8.2.2: an empty list vouches for nothing).
         let terminal = chain.last()?;
         let leaf = &parsed.first()?;
+        let identifiers = identifiers_of(leaf)?;
         for anchor in &self.anchors {
             let vouches = anchor.roots.iter().any(|root| root == terminal)
                 && !anchor.identifiers.0.is_empty()
-                && identifiers_of(leaf)
+                && identifiers
                     .iter()
                     .all(|identifier| anchor.identifiers.vouches_for(identifier));
             if vouches {
@@ -576,19 +577,17 @@ fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
 
 /// The WMP participant identifiers a certificate's subject alternative
 /// names spell (wmp-core §8.2.2 with §7.4's forms): DNS names as
-/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`.
-fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
+/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`. The extension is
+/// found by its OID (RFC 5280 §4.2.1.6), as [`leaf_san_uri`] finds it: an
+/// IssuerAltName (§4.2.1.7) spells the same `GeneralNames`, and names the
+/// issuer. `None` when the extensions do not decode.
+fn identifiers_of(leaf: &x509_cert::Certificate) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let san: Option<x509_cert::ext::pkix::SubjectAltName> = leaf
         .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|extensions| {
-            extensions.iter().find_map(|extension| {
-                use x509_cert::der::Decode;
-                x509_cert::ext::pkix::SubjectAltName::from_der(extension.extn_value.as_bytes()).ok()
-            })
-        });
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .ok()?
+        .map(|(_, san)| san);
     if let Some(san) = san {
         for name in san.0.iter() {
             match name {
@@ -602,7 +601,7 @@ fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Verifies one chain link: `certificate`'s signature under `issuer`'s

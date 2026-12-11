@@ -374,3 +374,70 @@ fn the_anchor_vouches_only_for_its_entries_leaf() {
         "a chain that terminates in no anchor's root vouches for nothing"
     );
 }
+
+/// A self-signed P-256 root CA: its certificate, its params and its key (the issuer form
+/// `signed_by` needs).
+fn root_ca() -> (rcgen::Certificate, rcgen::CertificateParams, rcgen::KeyPair) {
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("the CA params");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let key = rcgen::KeyPair::generate().expect("the CA key");
+    let root = params.self_signed(&key).expect("the root CA");
+    (root, params, key)
+}
+
+/// The DER of `GeneralNames` holding the one URI `uri` (RFC 5280 §4.2.1.6), the content of a
+/// SubjectAltName or an IssuerAltName extension.
+fn general_names(uri: &str) -> Vec<u8> {
+    use x509_cert::der::Encode;
+    let name = x509_cert::ext::pkix::name::GeneralName::UniformResourceIdentifier(
+        x509_cert::der::asn1::Ia5String::new(uri).expect("the URI is IA5"),
+    );
+    vec![name].to_der().expect("the GeneralNames encode")
+}
+
+/// The anchor rule reads the leaf's SubjectAltName by its OID (RFC 5280 §4.2.1.6). An
+/// IssuerAltName (§4.2.1.7) spells the same `GeneralNames` and names the issuer: one that comes
+/// first, inside the anchor's entries, vouches for nothing while the SAN names a URI outside them.
+#[test]
+fn the_anchor_reads_the_leafs_subject_alt_name_by_its_oid() {
+    let (root, ca_params, ca_key) = root_ca();
+    let inside = "ebcore:iso6523:0007:5595421940";
+    let outside = "ebcore:iso6523:0007:5595421941";
+    let mut leaf_params = rcgen::CertificateParams::new(Vec::new()).expect("the leaf params");
+    leaf_params.custom_extensions = vec![
+        // IssuerAltName, then SubjectAltName.
+        rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 18], general_names(inside)),
+        rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], general_names(outside)),
+    ];
+    let leaf_key = rcgen::KeyPair::generate().expect("the leaf key");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("the CA signs the leaf");
+    let mut key =
+        jose_rs::jwk::pem::jwk_from_pem(&leaf_key.serialize_pem()).expect("the key imports");
+    key.alg = Some("ES256".to_owned());
+    let chain = vec![leaf.der().to_vec(), root.der().to_vec()];
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        now(),
+        "jti-anchor-ian-1",
+    );
+    let jws = proof(&key, &chain, "wmp-proof+jwt", &payload);
+    let verifier = DpopVerifier::new().with_anchors(vec![Anchor {
+        roots: vec![root.der().to_vec()],
+        identifiers: IdentifierEntries(vec![format!("x509:san:uri:{inside}")]),
+    }]);
+    assert_eq!(
+        verifier
+            .verify_session_proof(
+                &jws,
+                &request(None),
+                wmp_core::principal::PrincipalMode::User
+            )
+            .unwrap_err(),
+        ProofError::UntrustedChain,
+        "the SAN names {outside}, outside the anchor's entries"
+    );
+}

@@ -97,6 +97,14 @@ agreement:
   leaves the old file (`wmp-core/src/invitation.rs:820`, `:916`; `main`'s `:822`, `:918`). Memory
   and file then differ until a restart. This change leaves them as `main` has them.
 
+#### Changes kept on top of `main`'s WMP code
+
+Each change has one correct form, and each needs Leif Johansson's agreement:
+- #362's DPoP anchor rule reads the leaf's SubjectAltName by its OID (RFC 5280 §4.2.1.6)
+  (`engine-adapter-server/src/dpop.rs`, `identifiers_of`). It took the first extension that
+  decoded as `GeneralNames`. An IssuerAltName placed first then scoped the leaf against the
+  anchor, while the principal came from the SAN outside the anchor's entries.
+
 #### The release candidate's WMP fixes that `main`'s code replaced
 
 The merge of `main` kept `main`'s WMP code. These fixes of the release candidate do not ship.
