@@ -424,11 +424,10 @@ impl Host for JsHost {
         &self,
         params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
+        // A page without the callback exposes no signing key.
         match &self.signing_key {
             Some(signing_key) => Self::call(signing_key, &params).await,
-            None => Err(HostError::Cannot(
-                "the page did not provide the signingKey host callback".to_owned(),
-            )),
+            None => Err(HostError::Unsupported),
         }
     }
 

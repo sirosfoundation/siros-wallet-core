@@ -445,6 +445,75 @@ async fn requests_a_credential_with_the_host_signed_proof() {
     assert!(response.credential.is_some());
 }
 
+/// A host whose keystore fails the signing-key ask.
+struct LockedKeystoreHost;
+
+#[async_trait::async_trait]
+impl Host for LockedKeystoreHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult {
+            signature: vec![0xde, 0xad, 0xbe, 0xef],
+        })
+    }
+    async fn request_signing_key(
+        &self,
+        _params: engine_ports::SigningKeyParams,
+    ) -> Result<engine_ports::SigningKeyResult, HostError> {
+        Err(HostError::Cannot("the keystore is locked".to_owned()))
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<engine_ports::MatchResult, HostError> {
+        Err(HostError::Cannot("no match in the test".to_owned()))
+    }
+    async fn request_consent(
+        &self,
+        _p: engine_ports::ConsentParams,
+    ) -> Result<engine_ports::ConsentResult, HostError> {
+        Err(HostError::Cannot("no consent in the test".to_owned()))
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Ok("1234".to_owned())
+    }
+    async fn open_authorization(&self, _f: &str, _u: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+}
+
+/// A host that exposes no signing key answers `Unsupported`, and the proof goes out without a
+/// `jwk` (`FakeHost`, above). Any other failure of the ask fails the issuance: a proof without the
+/// key the host meant to name would bind the credential to no key the issuer can read.
+#[tokio::test]
+async fn a_failed_signing_key_ask_fails_the_issuance() {
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"eyJhbGciOiJFUzI1NiJ9.payload.sig"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let refused = request_credential(
+        &http,
+        &LockedKeystoreHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(CredentialError::SigningKey(reason)) if reason.contains("locked")),
+        "{refused:?}"
+    );
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "no request left"
+    );
+}
+
 #[tokio::test]
 async fn a_deferred_credential_answer_names_the_transaction() {
     let http = FakeHttp {

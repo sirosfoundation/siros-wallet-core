@@ -111,6 +111,7 @@ export interface WalletHost {
   vp?(ask: VpParams): Promise<VpResult>;
   dpopProof?(ask: DpopProofParams): Promise<DpopProofResult>;
   attestation?(ask: AttestationParams): Promise<AttestationResult>;
+  /** The proof key's public JWK. Without it the proofs name no key. A rejection fails the issuance. */
   signingKey?(ask: SigningKeyParams): Promise<SigningKeyResult>;
   responseEncryptionKey?(ask: ResponseEncryptionKeyParams): Promise<ResponseEncryptionKeyResult>;
   decryptCredentialResponse?(

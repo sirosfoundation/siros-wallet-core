@@ -940,15 +940,14 @@ pub trait Host: Send + Sync {
     /// the engine can identify the key in the proof headers it builds
     /// (the OID4VCI JWT proof's `jwk` and its RFC 7638 thumbprint
     /// `kid`). Keys always live in the app; the engine only ever sees
-    /// the public JWK. The default refusal keeps older hosts working —
-    /// those flows send the proof header without key identification.
+    /// the public JWK. [`HostError::Unsupported`], the default, says the
+    /// host exposes no signing key: the proof header then carries no key
+    /// identification. Every other error fails the issuance.
     async fn request_signing_key(
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
-        Err(HostError::Cannot(
-            "the host does not expose its signing keys".to_owned(),
-        ))
+        Err(HostError::Unsupported)
     }
 
     /// Asks the host to match the wallet's credentials against the

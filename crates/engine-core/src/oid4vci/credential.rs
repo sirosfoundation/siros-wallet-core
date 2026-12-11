@@ -150,6 +150,9 @@ pub enum CredentialError {
     /// The host could not provide the proofs.
     #[error("oid4vci: key proofs failed: {0}")]
     Proofs(String),
+    /// The host's answer to the signing-key ask failed, for a host that exposes its keys.
+    #[error("oid4vci: the host's signing key: {0}")]
+    SigningKey(String),
     /// No proof type was agreed with the issuer (OpenID4VCI 1.0 Appendix F).
     #[error("oid4vci: the proof type: {0}")]
     ProofType(String),
@@ -439,7 +442,9 @@ pub async fn request_credential(
                 // answer names it; thread it into the sign ask so the host signs
                 // with the very key it handed over.
                 let mut answer_kid: Option<String> = None;
-                if let Ok(answer) = host
+                // A host that exposes no signing key answers `Unsupported`, and the proof header
+                // then names no key. Every other failure is the issuance's.
+                let answer = match host
                     .request_signing_key(engine_ports::SigningKeyParams {
                         flow_id: flow_id.to_owned(),
                         // go-wallet-backend#558's twin: the configuration this key
@@ -452,6 +457,11 @@ pub async fn request_credential(
                     })
                     .await
                 {
+                    Ok(answer) => Some(answer),
+                    Err(engine_ports::HostError::Unsupported) => None,
+                    Err(err) => return Err(CredentialError::SigningKey(err.to_string())),
+                };
+                if let Some(answer) = answer {
                     // The host answers a key of the asked algorithm, or none: a key of
                     // another would sign a proof its header misnames.
                     let named_key = answer.jwk.get("kty").is_some();
