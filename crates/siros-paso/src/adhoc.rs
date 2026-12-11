@@ -44,12 +44,12 @@ pub enum AdhocFailure {
     #[error("the signature does not verify")]
     #[explain(id = "adhoc.signature")]
     Signature,
-    /// Step 3, x5c-based keys: no `x5c` chain, a `kid`, or a chain without a path to the
-    /// wallet's trust store.
+    /// Step 3, x5c-based keys: no `x5c` chain, or a chain without a path to the wallet's trust
+    /// store.
     #[error("no x5c chain to the wallet's trust store")]
     #[explain(id = "adhoc.untrusted")]
     Untrusted,
-    /// Step 3, key-set keys: no `kid` of the credential issuer's key set, or a chain.
+    /// Step 3, key-set keys: no `kid` of the credential issuer's key set, or a chain (§5.2).
     #[error("signed by no key of the credential issuer's key set")]
     #[explain(id = "adhoc.unknown_key")]
     UnknownKey,
@@ -69,6 +69,10 @@ pub enum AdhocFailure {
     #[error("the chain's root or leaf subject is not the credential's")]
     #[explain(id = "adhoc.foreign_chain")]
     ForeignChain,
+    /// §5.2: no `iat` NumericDate, which the JWT holds, REQUIRED.
+    #[error("no iat")]
+    #[explain(id = "adhoc.iat")]
+    Iat,
     /// Step 7: `transaction_data_type`.
     #[error("transaction_data_type is not the entry's type")]
     #[explain(id = "adhoc.transaction_type")]
@@ -243,6 +247,7 @@ mod verify {
                 Step::Expired => Self::Expired,
                 Step::Binding => Self::Binding,
                 Step::ForeignChain => Self::ForeignChain,
+                Step::Iat => Self::Iat,
             }
         }
     }

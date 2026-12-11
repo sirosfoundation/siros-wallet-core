@@ -1394,6 +1394,10 @@ agreement:
 
 ### Fixed
 
+- siros-paso reads a metadata JWT's key and `iat` as `main`'s port did (Proof Metadata §4,
+  §5.2). With x5c-based keys, a `kid` beside the chain stays unread. A JWT without an `iat`
+  NumericDate fails. An `x5c` beside a key set's `kid` stays refused: §4 says "`x5c` SHALL NOT be
+  used".
 - siros-paso's scheme binding excludes a credential whose entries allow no hash algorithm in
   common (`BindExcluded::NoCommonAlgorithm`; OpenID4VP 1.0 B.3.3.1). Phase 2 faulted after the
   consent. engine-oid4vp registers SHA-256 alone, so no engine flow reached the fault.
