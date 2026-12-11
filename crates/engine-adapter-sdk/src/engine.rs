@@ -276,7 +276,8 @@ fn engine(
     .map_err(|err| SdkError::Cannot(format!("the session service: {err}")))?;
 
     let session_handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
-        service, clock,
+        service,
+        clock.clone(),
     ));
 
     // The notification channel: the peer's outbound messages (the flow
@@ -324,9 +325,13 @@ fn engine(
         session: session_handler,
         runtime: runtime.clone(),
         handle: handle.clone(),
+        clock: clock.clone(),
     });
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
+        // The peer's own flow-start gate reads this clock. The handler hands each start to the
+        // runtime, so `FlowRuntime::admit_start` applies the same gate.
+        .clock(clock)
         .max_message_size(config.max_message_size as usize)
         .transport(channel.clone())
         .build();
@@ -383,6 +388,8 @@ struct SdkHandler {
     session: Arc<wmp_core::sessionservice::SessionHandler>,
     runtime: Arc<FlowRuntime>,
     handle: tokio::runtime::Handle,
+    /// The session clock: the flow-start gate judges a session's expiry by it.
+    clock: wmp_core::sessionservice::Clock,
 }
 
 impl wmp_core::handler::Handler for SdkHandler {
@@ -419,6 +426,7 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowStartParams,
     ) -> Result<FlowStartResult, HandlerError> {
+        self.runtime.admit_start(ctx, params, (self.clock)())?;
         let runtime = self.runtime.clone();
         let ctx = ctx.clone();
         let params = params.clone();

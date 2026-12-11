@@ -708,3 +708,76 @@ fn the_issuance_host_answers_the_holder_commitment() {
         "{payload}"
     );
 }
+
+// ─── The session gate of a flow start ────────────────────────────────────
+
+/// An engine over the scripted issuer, and a session of it that lives `ttl` seconds.
+fn session_for(ttl: u64) -> (Arc<WmpEngine>, String) {
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(ScriptedHttp::degree()),
+        Box::new(ScriptedHost::new()),
+        Some(Box::new(TrustingPdp)),
+        None,
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+            "ttl": ttl,
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned();
+    (engine, session_id)
+}
+
+/// The JSON-RPC error of a `wmp.flow.start` that names `session`.
+fn refused_start(engine: &WmpEngine, session: &str) -> serde_json::Value {
+    let message = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "2",
+        "method": "wmp.flow.start",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session },
+            "flow_id": "flow-gate-1",
+            "flow_type": "oid4vci",
+            "params": {},
+        },
+    });
+    let answer = engine
+        .send(serde_json::to_vec(&message).expect("the message serializes"))
+        .expect("the engine answers")
+        .expect("a request answers a reply");
+    let answer: serde_json::Value =
+        serde_json::from_slice(&answer).expect("the answer is JSON-RPC");
+    answer["error"].clone()
+}
+
+/// Catches an in-process start that skips the peer's session gate (wmp-core's
+/// `Peer::dispatch_flow_start`; core §10.3, #48). A start that names a session the engine lacks
+/// answers `-31000`, the answer each SDK's session recovery keys on.
+#[test]
+fn a_start_that_names_a_missing_session_answers_31000() {
+    let (engine, _) = session_for(3600);
+    let error = refused_start(&engine, "no-such-session");
+    assert_eq!(error["code"], -31000, "{error}");
+}
+
+/// Catches an in-process start that runs on an expired session (core §10.3, #48): it answers
+/// `-31001`. The session's one second passes on the device's clock, so the test waits two.
+#[test]
+#[ignore = "waits two seconds for a one-second session to expire"]
+fn a_start_on_an_expired_session_answers_31001() {
+    let (engine, session) = session_for(1);
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    let error = refused_start(&engine, &session);
+    assert_eq!(error["code"], -31001, "{error}");
+}

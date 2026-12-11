@@ -171,14 +171,15 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
 - engine-adapter-server's `tests/valkey_stores.rs` builds under the `valkey` feature alone
   (`required-features`). It names that feature's stores, so a plain
   `cargo check --workspace --all-targets` failed.
-- engine-adapter-wasm's dispatcher applies the session half of the peer's flow-start gate
-  (core §10.3, #48; `engine-core/src/runtime.rs`, `FlowRuntime::admit_start`):
+- engine-adapter-wasm's dispatcher and engine-adapter-sdk's in-process handler apply the session
+  half of the peer's flow-start gate (core §10.3, #48; `engine-core/src/runtime.rs`,
+  `FlowRuntime::admit_start`):
   - a start on an expired session answers `-31001`;
   - a start that names a missing session answers `-31000`.
 
-  `main`'s wasm dispatcher hands the start to the runtime directly (`main`'s
-  `engine-adapter-wasm/src/dispatch.rs:148-155`). There, a start runs on an expired session, and
-  a missing session answers `-31005`.
+  On `main`, both hand the start to the runtime directly (`main`'s
+  `engine-adapter-wasm/src/dispatch.rs:148-155` and `engine-adapter-sdk/src/engine.rs:380-390`).
+  There, a start runs on an expired session, and a missing session answers `-31005`.
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
@@ -293,7 +294,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   28e688b9 had reverted another rewrite of the file, which a local suite run had made.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
   of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:232`;
-  `engine-adapter-sdk/src/engine.rs:429`).
+  `engine-adapter-sdk/src/engine.rs:437`).
 - `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
   list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
   that acknowledges entries, then polls with `since`, loses as many unacknowledged entries.
