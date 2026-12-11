@@ -92,9 +92,9 @@ agreement:
   client's to persist".
 - Should a failed write of a session's record to the page's `kv` roll back the session method's
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
-  (`engine-adapter-wasm/src/dispatch.rs:171-172`, `:176-178`, `:253`).
+  (`engine-adapter-wasm/src/dispatch.rs:169-170`, `:174-176`, `:251`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
-  start of each request (`engine-adapter-wasm/src/lib.rs:243`; `dispatch.rs:150`).
+  start of each request (`engine-adapter-wasm/src/lib.rs:243`; `dispatch.rs:148`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
 - An empty `sessions.json` stops the server's start, as a file that does not parse does. `main`
@@ -280,7 +280,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - #362's 5517f659 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s earlier
   28e688b9 had reverted another rewrite of the file, which a local suite run had made.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
-  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
+  of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:207`;
   `engine-adapter-sdk/src/engine.rs:429`).
 - `Mailbox::poll` finds `since`'s position in the whole box, then skips that many entries of the
   list without the acknowledged ones (`engine-adapter-server/src/mailbox.rs:125-143`). A client
@@ -293,7 +293,7 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
   `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:332`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
-  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:332`).
+  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:330`).
 
 ### Security
 
@@ -1676,6 +1676,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
 
 ### Fixed
 
+- engine-adapter-wasm drops each flow notification when the page gives no `onNotification`, as
+  the config states. The peer had no transport, so the core path's first notification failed the
+  presentation with `-32603`.
 - The engine verifies the host's signature under every holder key the formats register, where it
   verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
   one, ended with an error after the End-User's consent. The registration refuses a key the check

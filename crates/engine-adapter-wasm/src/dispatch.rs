@@ -63,8 +63,8 @@ impl Dispatcher {
     ///
     /// `outgoing` receives the engine's peer notifications — the
     /// `wmp.flow.progress`/`complete`/`error` messages — the wasm
-    /// side's JS forwarder; `None` drops them (the legacy behaviour,
-    /// and the host tests').
+    /// side's JS forwarder. With `None`, the peer's transport drops each
+    /// notification, so a flow that awaits its sends still runs.
     pub fn new(
         ports: Arc<engine_core::Ports>,
         page_clock: PageClock,
@@ -94,7 +94,7 @@ impl Dispatcher {
             service.clone(),
             clock.clone(),
         ));
-        let mut peer_builder = wmp_core::peer::PeerBuilder::new(session_handler.clone())
+        let peer = wmp_core::peer::PeerBuilder::new(session_handler.clone())
             .session_store(store.clone())
             // #48: the flow-start capability gate's session-expiry check —
             // a start naming an expired session answers -31001 instead of
@@ -105,11 +105,9 @@ impl Dispatcher {
             // refuses the JARM's own response at the last inch — found
             // live: the proof builds, the token assembles, the flow
             // reaches submitting_response, and the peer drops it.
-            .max_message_size(4 * 1024 * 1024);
-        if let Some(transport) = outgoing {
-            peer_builder = peer_builder.transport(transport);
-        }
-        let peer = peer_builder.build();
+            .max_message_size(4 * 1024 * 1024)
+            .transport(outgoing.unwrap_or_else(|| Arc::new(Dropped)))
+            .build();
 
         let kv = ports.kv.clone();
         let runtime = Arc::new(FlowRuntime::new(ports, peer));
@@ -372,6 +370,25 @@ impl DispatchError {
             ),
             Self::Handler(err) => err.to_rpc(),
         }
+    }
+}
+
+/// The peer's transport for a page without `onNotification`. It drops each notification the engine
+/// sends, as the config's contract states. The page's requests arrive through
+/// [`Dispatcher::request`], so the peer reads nothing through it.
+struct Dropped;
+
+impl wmp_core::transport::Transport for Dropped {
+    fn read_message(&self) -> Result<Vec<u8>, wmp_core::transport::TransportError> {
+        Err(wmp_core::transport::TransportError::Closed)
+    }
+
+    fn write_message(&self, _data: &[u8]) -> Result<(), wmp_core::transport::TransportError> {
+        Ok(())
+    }
+
+    fn close(&self) -> Result<(), wmp_core::transport::TransportError> {
+        Ok(())
     }
 }
 
