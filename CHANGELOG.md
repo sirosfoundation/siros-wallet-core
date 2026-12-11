@@ -13,6 +13,11 @@ All notable changes to this workspace. The format follows
   ran `prefer-signed` for an unknown name. `Config::from_env` answers a `Result`, and
   `Config::metadata_type` is a `MetadataType`. engine-adapter-wasm's refusal of a `policy` value
   names the accepted values too.
+- engine-adapter-server refuses to start when `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` or
+  `ENGINE_ALLOW_PLAINTEXT` names no yes-or-no value. Each accepts `true`, `yes`, `on`, `1`,
+  `false`, `no`, `off` and `0`, in any case, and the error names them. `main` read every other
+  value as `false`.
+- The three variables read their value without the surrounding whitespace.
 - A Credential Request or Deferred Credential Request whose response delivers a secret is always
   encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
   `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent

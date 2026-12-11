@@ -223,6 +223,8 @@ impl Config {
     ///   `off` or `0`, in any case. A misspelt `true` would run without the
     ///   RFC 9207 check, or a misspelt `false` would fetch over plain http.
     ///
+    /// Each of the three reads its value without the surrounding whitespace.
+    ///
     /// The WMP variables keep `main`'s rule, an unparseable value being the
     /// default, so a misconfigured scaler's pod still starts and serves its
     /// probes: `ENGINE_MAX_MESSAGE_SIZE`, `ENGINE_DEFAULT_SESSION_TTL_SECS`,
@@ -376,9 +378,11 @@ impl Config {
                 engine_core::setting::UnknownSetting::flag("ENGINE_ALLOW_PLAINTEXT", &value)?;
         }
         if let Some(value) = text("ENGINE_METADATA_TYPE") {
-            config.metadata_type = engine_core::oid4vci::types::MetadataType::parse(&value)
-                .map_err(|unknown| engine_core::setting::UnknownSetting {
+            let named = engine_core::oid4vci::types::MetadataType::parse(value.trim());
+            config.metadata_type =
+                named.map_err(|unknown| engine_core::setting::UnknownSetting {
                     setting: "ENGINE_METADATA_TYPE",
+                    value: value.clone(),
                     ..unknown
                 })?;
         }
