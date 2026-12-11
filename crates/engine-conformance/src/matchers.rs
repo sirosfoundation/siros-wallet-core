@@ -34,18 +34,53 @@ pub struct Mismatch {
     pub path: String,
     /// What the expectation wanted.
     pub expected: Value,
-    /// What the engine produced.
-    pub actual: Value,
+    /// What the engine produced, `None` when the member is absent.
+    pub actual: Option<Value>,
+    /// Why the values do not compare, when equality is not the reason.
+    pub cause: Option<String>,
+}
+
+impl Mismatch {
+    /// The engine's value differs from the expectation.
+    fn differs(path: &str, expected: &Value, actual: &Value) -> Self {
+        Self {
+            path: path.to_owned(),
+            expected: expected.clone(),
+            actual: Some(actual.clone()),
+            cause: None,
+        }
+    }
+
+    /// The engine's value fails the expectation for `cause`.
+    fn because(path: &str, expected: &Value, actual: Option<&Value>, cause: String) -> Self {
+        Self {
+            path: path.to_owned(),
+            expected: expected.clone(),
+            actual: actual.cloned(),
+            cause: Some(cause),
+        }
+    }
 }
 
 impl std::fmt::Display for Mismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}: expected {}, found {}",
-            self.path, self.expected, self.actual
-        )
+        write!(f, "{}: expected {}, ", self.path, self.expected)?;
+        match &self.actual {
+            Some(actual) => write!(f, "found {actual}")?,
+            None => f.write_str("found nothing")?,
+        }
+        match &self.cause {
+            Some(cause) => write!(f, " ({cause})"),
+            None => Ok(()),
+        }
     }
+}
+
+/// The binding path a `"$<path>"` reference names. A reference opens with `$.` or `$[`, as every
+/// binding path opens with a member or an element. Any other text is a literal.
+pub fn reference(text: &str) -> Option<&str> {
+    text.strip_prefix('$')
+        .filter(|path| path.starts_with('.') || path.starts_with('['))
 }
 
 /// Matches an expectation against an actual value: every member the
@@ -65,19 +100,19 @@ fn match_expectation(
 ) -> Result<(), Mismatch> {
     // A binding reference: "$<path>" asserts the value the earlier
     // wildcard captured.
-    if let Some(reference) = expect.as_str().and_then(|s| s.strip_prefix('$')) {
-        if let Some(bound) = bindings.get(reference) {
-            if bound == actual {
-                return Ok(());
-            }
-            return Err(Mismatch {
-                path: path.to_owned(),
-                expected: expect.clone(),
-                actual: actual.clone(),
-            });
+    if let Some(name) = expect.as_str().and_then(reference) {
+        let Some(bound) = bindings.get(name) else {
+            return Err(Mismatch::because(
+                path,
+                expect,
+                Some(actual),
+                "the expectation names a binding no earlier step captured".to_owned(),
+            ));
+        };
+        if bound == actual {
+            return Ok(());
         }
-        // Not a binding reference after all: fall through to the string
-        // comparison (a literal "$..." is legitimate).
+        return Err(Mismatch::differs(path, expect, actual));
     }
 
     // The JWE header form: an expectation object of one member
@@ -91,22 +126,11 @@ fn match_expectation(
         .filter(|_| expect.as_object().is_some_and(|o| o.len() == 1));
     if let Some((name, header_expect)) = single {
         if name == "$jwe_header" {
-            let Some(compact) = actual.as_str() else {
-                return Err(Mismatch {
-                    path: path.to_owned(),
-                    expected: expect.clone(),
-                    actual: actual.clone(),
-                });
-            };
-            let first = compact.split('.').next().unwrap_or_default();
-            let decoded = crate::world::decode_b64url(first);
-            let header: Value = serde_json::from_slice(&decoded).unwrap_or(Value::Null);
-            return match_expectation(
-                header_expect,
-                &header,
-                bindings,
-                &format!("{path}.jwe_header"),
-            );
+            let header_path = format!("{path}.jwe_header");
+            let header = protected_header(actual).map_err(|cause| {
+                Mismatch::because(&header_path, header_expect, Some(actual), cause)
+            })?;
+            return match_expectation(header_expect, &header, bindings, &header_path);
         }
     }
 
@@ -115,11 +139,12 @@ fn match_expectation(
             for (name, expected_member) in expect_obj {
                 let member_path = format!("{path}.{name}");
                 let Some(actual_member) = actual_obj.get(name) else {
-                    return Err(Mismatch {
-                        path: member_path,
-                        expected: expected_member.clone(),
-                        actual: Value::Null,
-                    });
+                    return Err(Mismatch::because(
+                        &member_path,
+                        expected_member,
+                        None,
+                        "the member is absent".to_owned(),
+                    ));
                 };
                 match_expectation(expected_member, actual_member, bindings, &member_path)?;
             }
@@ -130,12 +155,15 @@ fn match_expectation(
             // name fewer elements than the actual carries.
             for (index, expected_member) in expect_arr.iter().enumerate() {
                 let member_path = format!("{path}[{index}]");
-                match_expectation(
-                    expected_member,
-                    actual_arr.get(index).unwrap_or(&Value::Null),
-                    bindings,
-                    &member_path,
-                )?;
+                let Some(actual_member) = actual_arr.get(index) else {
+                    return Err(Mismatch::because(
+                        &member_path,
+                        expected_member,
+                        None,
+                        format!("the array holds {} elements", actual_arr.len()),
+                    ));
+                };
+                match_expectation(expected_member, actual_member, bindings, &member_path)?;
             }
             Ok(())
         }
@@ -146,14 +174,29 @@ fn match_expectation(
             if expect == actual {
                 Ok(())
             } else {
-                Err(Mismatch {
-                    path: path.to_owned(),
-                    expected: expect.clone(),
-                    actual: actual.clone(),
-                })
+                Err(Mismatch::differs(path, expect, actual))
             }
         }
     }
+}
+
+/// The protected header of a JWE compact serialization (RFC 7516 §7.1): the JSON of the first of
+/// its five base64url parts.
+fn protected_header(actual: &Value) -> Result<Value, String> {
+    let compact = actual
+        .as_str()
+        .ok_or_else(|| "a JWE compact serialization is a string".to_owned())?;
+    let parts: Vec<&str> = compact.split('.').collect();
+    let [header, _, _, _, _] = parts.as_slice() else {
+        return Err(format!(
+            "{} parts, and a JWE compact serialization holds 5",
+            parts.len()
+        ));
+    };
+    let decoded = jose_rs::base64url::decode(header)
+        .map_err(|err| format!("the protected header is no base64url: {err}"))?;
+    serde_json::from_slice(&decoded)
+        .map_err(|err| format!("the protected header is no JSON: {err}"))
 }
 
 /// The string rules: `*` matches anything (bound), `prefix-*` matches
@@ -175,20 +218,17 @@ fn match_wildcard(
                 return Ok(());
             }
         }
-        return Err(Mismatch {
-            path: path.to_owned(),
-            expected: Value::String(expected.to_owned()),
-            actual: actual.clone(),
-        });
+        return Err(Mismatch::differs(
+            path,
+            &Value::String(expected.to_owned()),
+            actual,
+        ));
     }
-    if Value::String(expected.to_owned()) == *actual {
+    let expected = Value::String(expected.to_owned());
+    if expected == *actual {
         Ok(())
     } else {
-        Err(Mismatch {
-            path: path.to_owned(),
-            expected: Value::String(expected.to_owned()),
-            actual: actual.clone(),
-        })
+        Err(Mismatch::differs(path, &expected, actual))
     }
 }
 
@@ -200,16 +240,23 @@ pub fn match_url(
     bindings: &mut Bindings,
     path: &str,
 ) -> Result<(), Mismatch> {
+    let expected_value = Value::String(expected.to_owned());
+    let actual_value = Value::String(actual.to_owned());
+    let compiled = |pattern: &str| {
+        regex::Regex::new(pattern).map_err(|err| {
+            Mismatch::because(
+                path,
+                &expected_value,
+                Some(&actual_value),
+                format!("the expectation is no regular expression: {err}"),
+            )
+        })
+    };
     if let Some(pattern) = expected.strip_prefix("re:") {
-        let matched = regex::Regex::new(pattern).map(|re| re.is_match(actual));
-        if matched.unwrap_or(false) {
+        if compiled(pattern)?.is_match(actual) {
             return Ok(());
         }
-        return Err(Mismatch {
-            path: path.to_owned(),
-            expected: Value::String(expected.to_owned()),
-            actual: Value::String(actual.to_owned()),
-        });
+        return Err(Mismatch::differs(path, &expected_value, &actual_value));
     }
     if expected == actual {
         return Ok(());
@@ -217,26 +264,27 @@ pub fn match_url(
     // Segment wildcards: https://*.example/x matches any single host.
     if expected.contains('*') {
         let re_pattern = format!("^{}$", regex::escape(expected).replace("\\*", "[^/]*"));
-        let matched = regex::Regex::new(&re_pattern).map(|re| re.is_match(actual));
-        if matched.unwrap_or(false) {
-            bindings.bind(path, Value::String(actual.to_owned()));
+        if compiled(&re_pattern)?.is_match(actual) {
+            bindings.bind(path, actual_value);
             return Ok(());
         }
     }
-    Err(Mismatch {
-        path: path.to_owned(),
-        expected: Value::String(expected.to_owned()),
-        actual: Value::String(actual.to_owned()),
-    })
+    Err(Mismatch::differs(path, &expected_value, &actual_value))
 }
 
 /// Parses a form body into a JSON object: `a=1&b=2` to
-/// `{"a":"1","b":"2"}`, with percent-decoding.
+/// `{"a":"1","b":"2"}`, with percent-decoding. The WHATWG URL Standard's
+/// `application/x-www-form-urlencoded` parser (§5.1) skips an empty
+/// sequence and reads a sequence without `=` as a name with the empty
+/// value.
 pub fn parse_form(body: &[u8]) -> Value {
     let text = String::from_utf8_lossy(body);
     let mut object = serde_json::Map::new();
-    for pair in text.split('&') {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    for pair in text.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
         object.insert(percent_decode(name), Value::String(percent_decode(value)));
     }
     Value::Object(object)

@@ -29,11 +29,10 @@ use wmp_core::version::Version;
 
 /// Where the vectors live: the override, else the sibling checkout.
 fn vectors_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("WMP_VECTORS_DIR") {
-        return PathBuf::from(dir);
+    match std::env::var_os("WMP_VECTORS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../wmp/vectors"),
     }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("../../../wmp/vectors")
 }
 
 /// One vector of the spec's `vector-schema.json`.

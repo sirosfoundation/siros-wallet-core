@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod handover;
+mod wmp;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

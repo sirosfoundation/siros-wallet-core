@@ -8,6 +8,10 @@
 //! `review_by` refuses to gate unless it carries a `review_reason`
 //! (the provenance sunset, the runner contract).
 //!
+//! The world holds only what the vector names. A missing or malformed
+//! member fails the vector, and so does a response that is no JSON. A
+//! member the runner does not build stops the vector from running.
+//!
 //! `ENGINE_VECTORS_DIR` overrides the search; the local default is the
 //! sibling checkout `../../../engine-vectors` (three levels up from
 //! `crates/engine-conformance`).

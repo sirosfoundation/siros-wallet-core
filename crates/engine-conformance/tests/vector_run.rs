@@ -16,15 +16,24 @@ fn generator() -> engine_conformance::script::Generator {
     }
 }
 
-/// Builds a vector from its JSON document, validated against the real
-/// schema first — the same gate load() applies to the files.
+/// The transcript vector over `setup` and `script` ([`parsed`]).
 fn vector(
     id: &str,
     provenance: &str,
     setup: serde_json::Value,
     script: serde_json::Value,
 ) -> VectorFile {
-    let document = serde_json::json!({
+    parsed(transcript_document(id, provenance, setup, script))
+}
+
+/// A transcript vector document over `setup` and `script`.
+fn transcript_document(
+    id: &str,
+    provenance: &str,
+    setup: serde_json::Value,
+    script: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
         "id": id,
         "description": "the runner self-test",
         "provenance": provenance,
@@ -36,8 +45,12 @@ fn vector(
         "spec_refs": ["the runner self-test"],
         "setup": setup,
         "script": script,
-    });
+    })
+}
 
+/// The vector of a JSON document, validated against the real schema
+/// first — the same gate load() applies to the files.
+fn parsed(document: serde_json::Value) -> VectorFile {
     // The real schema must accept the document before it runs: the
     // self-test validates the validator too.
     let schema_text = std::fs::read_to_string(schema_path())
@@ -403,6 +416,281 @@ fn a_vector_requiring_only_supported_capabilities_runs() {
     );
     vector.requires = capabilities(&["alg:ES256", "alg:ESP256", "crv:P-256"]);
     assert_eq!(run(&vector), Verdict::Pass);
+}
+
+/// How the runner refuses a tampered vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The vector fails.
+    Fail,
+    /// The vector names a state the runner does not build, so it does not run.
+    NotRun,
+}
+
+/// A JSON-RPC vector document: `setup`, the request `input` and the `expected_error` response.
+fn rpc_document(
+    id: &str,
+    setup: serde_json::Value,
+    input: serde_json::Value,
+    expected_error: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "description": "the runner self-test",
+        "provenance": "spec",
+        "generator": {
+            "repo": "sirosfoundation/wmp",
+            "commit": "0000000000000000000000000000000000000000",
+            "date": "2026-11-03"
+        },
+        "setup": setup,
+        "input": input,
+        "expected_error": expected_error,
+    })
+}
+
+/// The vectors repository's `error-invitation-consumed`: a create that names a consumed nonce
+/// is refused as consumed.
+fn invitation_document() -> serde_json::Value {
+    rpc_document(
+        "selftest.rpc.invitation",
+        serde_json::json!({
+            "time": 1_700_000_000,
+            "invitation_store": {
+                "inv-7f3a9b2c4e5d6f1a": {"state": "consumed", "expires_at": 1_700_003_600}
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "msg-inv-001",
+            "method": "wmp.session.create",
+            "params": {
+                "wmp": {"version": "0.1", "sender": "did:key:z6MkpTHR8VNs5zAqHJirMbFdV"},
+                "participants": ["did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"],
+                "invitation_nonce": "inv-7f3a9b2c4e5d6f1a",
+                "security": {"mode": "tls"}
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "msg-inv-001",
+            "error": {
+                "code": -31002,
+                "message": "Not authorized",
+                "data": {"reason": "invitation_consumed"}
+            }
+        }),
+    )
+}
+
+/// The vectors repository's `error-deliver-sender-not-principal`: a deliver whose sender is not
+/// the session's principal is refused.
+fn session_document() -> serde_json::Value {
+    rpc_document(
+        "selftest.rpc.session",
+        serde_json::json!({
+            "time": 1_700_000_000,
+            "session": {
+                "ses-a1b2c3d4": {
+                    "version": "0.1",
+                    "security": {"mode": "tls"},
+                    "principal": "x509:san:dns:alice.example.com",
+                    "participants": [
+                        "x509:san:dns:alice.example.com",
+                        "x509:san:dns:bob.example.com"
+                    ],
+                    "capabilities_negotiated": ["messaging"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "msg-snd-001",
+            "method": "wmp.message.deliver",
+            "params": {
+                "wmp": {
+                    "version": "0.1",
+                    "session_id": "ses-a1b2c3d4",
+                    "sender": "x509:san:dns:mallory.example.com"
+                },
+                "to": ["x509:san:dns:bob.example.com"],
+                "content_type": "text/plain",
+                "body": "Hello"
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "msg-snd-001",
+            "error": {"code": -31002, "message": "Not authorized"}
+        }),
+    )
+}
+
+/// The passing pre-authorized transcript as a vector document.
+fn preauth_document() -> serde_json::Value {
+    transcript_document(
+        "selftest.vci.preauth.malformed",
+        "spec",
+        preauth_setup(),
+        preauth_script(),
+    )
+}
+
+/// The JSON object under `pointer` in a document.
+fn object<'d>(
+    document: &'d mut serde_json::Value,
+    pointer: &str,
+) -> &'d mut serde_json::Map<String, serde_json::Value> {
+    document
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap_or_else(|| panic!("the document holds no object at {pointer}"))
+}
+
+/// A malformed vector cannot pass. Each row tampers a passing vector, and the runner refuses it
+/// for the row's cause.
+#[test]
+fn a_malformed_vector_cannot_pass() {
+    type Base = fn() -> serde_json::Value;
+    type Tamper = fn(&mut serde_json::Value);
+    for base in [invitation_document as Base, session_document] {
+        assert_eq!(run(&parsed(base())), Verdict::Pass, "the untampered base");
+    }
+    let rows: [(&str, Base, Tamper, Refusal, &str); 13] = [
+        (
+            "setup.time absent",
+            preauth_document,
+            |document| {
+                object(document, "/setup").remove("time");
+            },
+            Refusal::Fail,
+            "setup.time is absent",
+        ),
+        (
+            "setup.entropy_seed no integer",
+            preauth_document,
+            |document| document["setup"]["entropy_seed"] = serde_json::json!("42"),
+            Refusal::Fail,
+            "setup.entropy_seed is \"42\"",
+        ),
+        (
+            "setup.pdp absent",
+            preauth_document,
+            |document| {
+                object(document, "/setup").remove("pdp");
+            },
+            Refusal::Fail,
+            "setup.pdp is absent",
+        ),
+        (
+            "a setup member the runner does not build",
+            preauth_document,
+            |document| document["setup"]["flows"] = serde_json::json!({}),
+            Refusal::NotRun,
+            "setup.flows: the runner does not build it",
+        ),
+        (
+            "a header the request lacks, expected by a wildcard",
+            preauth_document,
+            |document| {
+                document["script"][1]["http_out"]["expect"]["headers"] =
+                    serde_json::json!({"x-absent": "*"})
+            },
+            Refusal::Fail,
+            ".x-absent: expected \"*\", found nothing (the member is absent)",
+        ),
+        (
+            "an error_code without must_refuse",
+            preauth_document,
+            |document| document["script"][6]["wmp_out"]["error_code"] = serde_json::json!(-31006),
+            Refusal::Fail,
+            "step 6 (wmp_out): error_code -31006 without must_refuse",
+        ),
+        (
+            "a reference to a binding no step captured",
+            preauth_document,
+            |document| {
+                document["script"][0]["wmp_in"]["params"]["params"]["tx_code"] =
+                    serde_json::json!("$.never.bound")
+            },
+            Refusal::Fail,
+            "step 0 (wmp_in): params name the binding $.never.bound",
+        ),
+        (
+            "a signature byte out of range",
+            preauth_document,
+            |document| {
+                document["script"][4]["host_ask"]["answer"]["value"] =
+                    serde_json::json!({"signature": [1, 2, 300]})
+            },
+            Refusal::Fail,
+            "the scripted sign answer is not its shape",
+        ),
+        (
+            "a sign ask the script does not answer",
+            preauth_document,
+            |document| {
+                document["script"]
+                    .as_array_mut()
+                    .unwrap_or_else(|| panic!("the transcript holds a script"))
+                    .remove(4);
+            },
+            Refusal::Fail,
+            "step 4 was not satisfied before the next wmp step: the engine never made the request",
+        ),
+        (
+            "an invitation record without expires_at",
+            invitation_document,
+            |document| {
+                object(document, "/setup/invitation_store/inv-7f3a9b2c4e5d6f1a")
+                    .remove("expires_at");
+            },
+            Refusal::Fail,
+            "setup.invitation_store.inv-7f3a9b2c4e5d6f1a: missing field `expires_at`",
+        ),
+        (
+            "a client certificate that is a number",
+            invitation_document,
+            |document| {
+                document["setup"]["transport"] = serde_json::json!({"client_certificate": 5})
+            },
+            Refusal::Fail,
+            "setup.transport.client_certificate is 5, neither a principal nor null",
+        ),
+        (
+            "a session participant that is a number",
+            session_document,
+            |document| {
+                document["setup"]["session"]["ses-a1b2c3d4"]["participants"] =
+                    serde_json::json!(["x509:san:dns:alice.example.com", 7])
+            },
+            Refusal::Fail,
+            "setup.session.ses-a1b2c3d4: invalid type: number, expected a string",
+        ),
+        (
+            "a session of a version the engine does not speak",
+            session_document,
+            |document| {
+                document["setup"]["session"]["ses-a1b2c3d4"]["version"] = serde_json::json!("0.2")
+            },
+            Refusal::NotRun,
+            "setup.session.ses-a1b2c3d4.version 0.2: the engine speaks 0.1",
+        ),
+    ];
+    for (name, base, tamper, refusal, cause) in rows {
+        let mut document = base();
+        tamper(&mut document);
+        let (actual, reason) = match run(&parsed(document)) {
+            Verdict::Fail(reason) => (Refusal::Fail, reason),
+            Verdict::Unsupported(missing) => (Refusal::NotRun, missing.join("; ")),
+            other => panic!("{name}: the runner gave {other:?}"),
+        };
+        assert_eq!(actual, refusal, "{name}: {reason}");
+        assert!(
+            reason.contains(cause),
+            "{name}: {reason:?} names no {cause:?}"
+        );
+    }
 }
 
 /// A go-observed vector gates only before its `review_by` (the vectors

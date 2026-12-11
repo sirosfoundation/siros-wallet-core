@@ -20,7 +20,7 @@ fn dispatcher(script: serde_json::Value) -> Dispatcher {
 /// The dispatcher whose page clock reads `now`.
 fn dispatcher_at(script: serde_json::Value, now: Arc<AtomicI64>) -> Dispatcher {
     let world = World::new(
-        serde_json::from_value(script).unwrap_or_default(),
+        serde_json::from_value(script).expect("the script parses"),
         serde_json::json!({}),
         1_700_000_000,
     );
@@ -30,7 +30,10 @@ fn dispatcher_at(script: serde_json::Value, now: Arc<AtomicI64>) -> Dispatcher {
             clock: Arc::new(FixedClock::new(1_700_000_000)),
             rng: Arc::new(SeededRng::new(0x5eed)),
             host: Arc::new(ScriptedHost::new(world)),
-            pdp: Arc::new(ScriptedPdp::new(&serde_json::json!({}))),
+            pdp: Arc::new(
+                ScriptedPdp::new(&serde_json::json!({"pdp": {"trusted": true}}))
+                    .expect("the trusting PDP"),
+            ),
             kv: Arc::new(MemoryKv::new()),
             telemetry: Arc::new(NoTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,

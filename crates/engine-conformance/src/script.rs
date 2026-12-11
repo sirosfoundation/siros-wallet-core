@@ -162,9 +162,9 @@ pub struct HttpExpect {
     /// The redirect policy the engine declared.
     #[serde(default)]
     pub redirects: Option<String>,
-    /// The engine must NOT make this request.
+    /// The engine must NOT make this request. The flag is off when absent.
     #[serde(default)]
-    pub must_refuse: Option<bool>,
+    pub must_refuse: bool,
     /// The issuer's private JWK that opens the request body: a compact JWE the engine encrypted
     /// to the issuer's `credential_request_encryption` key (OpenID4VCI 1.0 §8.2). `json`
     /// matches the plaintext, and the reply's encrypt-to-offer form reads the offer from it.
@@ -211,9 +211,9 @@ pub struct HostExpect {
     /// Selected members of the ask that must match.
     #[serde(default)]
     pub inputs: Option<serde_json::Value>,
-    /// The engine must not ask at all.
+    /// The engine must not ask at all. The flag is off when absent.
     #[serde(default)]
-    pub no_ask: Option<bool>,
+    pub no_ask: bool,
 }
 
 /// The host's answer.
@@ -223,6 +223,10 @@ pub struct HostAnswer {
     /// selection, the attestation pair.
     #[serde(default)]
     pub value: Option<serde_json::Value>,
+    /// Signatures over the inputs the engine asked for. The runner builds no such answer, so a
+    /// vector that names them does not run.
+    #[serde(default)]
+    pub signatures: Option<serde_json::Value>,
 }
 
 /// `wmp_out`: the engine's message, asserted.
@@ -230,9 +234,10 @@ pub struct HostAnswer {
 pub struct WmpOut {
     /// What the message must look like.
     pub expect: WmpOutExpect,
-    /// The engine must answer with the WMP error named in `error_code`.
+    /// The engine must answer with the WMP error named in `error_code`. The flag is off when
+    /// absent.
     #[serde(default)]
-    pub must_refuse: Option<bool>,
+    pub must_refuse: bool,
     /// The error code the refusal carries.
     #[serde(default)]
     pub error_code: Option<i64>,

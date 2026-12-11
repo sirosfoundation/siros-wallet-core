@@ -184,7 +184,9 @@ async fn a_core_path_presentation_without_notifications_completes() {
             clock: Arc::new(FixedClock::new(NOW)),
             rng: Arc::new(SeededRng::new(0x5eed)),
             host: Arc::new(Wallet { pid }),
-            pdp: Arc::new(ScriptedPdp::new(&json!({}))),
+            pdp: Arc::new(
+                ScriptedPdp::new(&json!({"pdp": {"trusted": true}})).expect("the trusting PDP"),
+            ),
             kv: Arc::new(MemoryKv::new()),
             telemetry: Arc::new(NoTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,

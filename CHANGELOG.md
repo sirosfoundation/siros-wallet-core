@@ -1980,6 +1980,37 @@ These points wait for Leif Johansson, and this release changes no code for them:
   - stderr names the `transport-http` vectors as not run. This repository has no WMP HTTP/SSE
     transport server.
   - A vector file that cannot be read fails with its cause.
+- engine-conformance runs no vector on a value that it invents. `main` has each defect below.
+  - A transcript's `setup` names `time`, an integer `entropy_seed` and `pdp`. A missing one fails
+    the vector. `main` defaulted the clock and the seed, and it trusted every issuer.
+  - A `setup` or step member that the runner does not build stops the vector, and the report names
+    it. `main` ignored such a member, for example a session record's `version`.
+  - A JSON-RPC vector's invitation and session records parse whole. `main` defaulted an absent
+    member and dropped a member of the wrong type.
+  - A response or a message that is no JSON fails the step with its cause. `main` compared it as
+    `null`.
+  - A host answer of another shape fails the vector. An ask that no step answers is refused.
+    `main` answered empty values, and it wrapped a signature byte above 255.
+  - An expected header or array element that the engine leaves out fails, under `*` too. On
+    `main`, a vector that expects `"DPoP": "*"` passed a request without a `DPoP` header.
+  - A `$.` reference to a binding that no step captured fails. `main` used it as text.
+  - A `wmp_out` step names `error_code` exactly when it names `must_refuse`. `main` ignored a lone
+    `error_code`.
+  - An `encrypt_to_offer` reply reads the offer's `jwk`, `alg` and `enc`. `main` defaulted the
+    algorithms, and a failed encryption gave an empty body.
+  - A failure that a JSON-RPC vector's world records fails the vector. `main` never read it.
+  - A JSON-RPC vector holds no PDP, so a trust evaluation fails it. `main` trusted every issuer.
+  - Of several session records, the record that the input's envelope names gives the principal.
+    `main` sent the request without a principal.
+  - A `null` client certificate sends the request without a principal. `main` used the session
+    record's principal.
+  - A reply status outside 100..599 fails (RFC 9110 §15). `main` truncated it to 16 bits.
+  - A long failure text is cut between characters. `main` could panic inside a multibyte character.
+- siros-openid4vp runs every case of the WMP repository's
+  `vectors/openid4x/transaction-data-hashes.json` from `WMP_VECTORS_DIR`. `main` ran a vendored copy
+  of an older revision, and this branch had lost that test.
+- The WMP vector harnesses read a non-UTF-8 `WMP_VECTORS_DIR`. `main` fell back to the sibling
+  checkout.
 
 ## [0.8.0] — 2026-12-02
 

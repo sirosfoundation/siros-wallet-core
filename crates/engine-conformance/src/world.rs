@@ -12,8 +12,10 @@
 //! `must_refuse` / `no_ask` step fails the vector the moment the engine
 //! makes the request it forbids.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::matchers::{match_url, matches, parse_form, Bindings};
@@ -27,7 +29,7 @@ pub struct World {
     bindings: Mutex<Bindings>,
     /// The first failure, when there is one: the vector id-less
     /// reason text.
-    failure: Mutex<Option<String>>,
+    failure: OnceLock<String>,
     /// The setup the vector declared.
     setup: Value,
     /// The fixed time.
@@ -40,7 +42,7 @@ impl World {
         Arc::new(Self {
             steps: Mutex::new(script.into_iter().map(|step| (step, false)).collect()),
             bindings: Mutex::new(Bindings::default()),
-            failure: Mutex::new(None),
+            failure: OnceLock::new(),
             setup,
             now_unix,
         })
@@ -59,29 +61,32 @@ impl World {
     /// Records the first failure; later failures keep the first (a
     /// vector is triaged, never retried into green).
     pub fn fail(&self, reason: String) {
-        let mut failure = self.failure.lock().unwrap_or_else(|p| p.into_inner());
-        failure.get_or_insert(reason);
+        self.failure.get_or_init(|| reason);
     }
 
     /// The first failure, when there is one.
     pub fn failure(&self) -> Option<String> {
-        self.failure
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.failure.get().cloned()
     }
 
-    /// The bindings, for the runner's later steps.
-    pub fn bindings(&self) -> &Mutex<Bindings> {
-        &self.bindings
+    /// Runs `f` over the bindings, for the runner's later steps.
+    ///
+    /// # Errors
+    ///
+    /// The bindings lock is poisoned.
+    pub fn with_bindings<R>(&self, f: impl FnOnce(&mut Bindings) -> R) -> Result<R, String> {
+        let mut bindings = lock(&self.bindings, "bindings")?;
+        Ok(f(&mut bindings))
     }
 
     /// Marks the step at script index consumed.
-    pub fn consume(&self, index: usize) {
-        let mut steps = self.steps.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = steps.get_mut(index) {
-            state.1 = true;
-        }
+    ///
+    /// # Errors
+    ///
+    /// The steps lock is poisoned, or the script holds no step at `index`.
+    pub fn consume(&self, index: usize) -> Result<(), String> {
+        let mut steps = lock(&self.steps, "steps")?;
+        mark_consumed(&mut steps, index)
     }
 
     /// Whether every `http_out` and `host_ask` step before the given
@@ -89,7 +94,7 @@ impl World {
     /// advances past a `wmp_in`/`wmp_out` step (a step that expects an
     /// event and does not see it before the next `wmp_in` fails).
     pub fn assert_interleaved_consumed(&self, before: usize) -> Result<(), String> {
-        let steps = self.steps.lock().unwrap_or_else(|p| p.into_inner());
+        let steps = lock(&self.steps, "steps")?;
         for (index, (step, consumed)) in steps.iter().enumerate() {
             if index >= before {
                 return Ok(());
@@ -100,16 +105,14 @@ impl World {
                     // engine never making the forbidden request IS the
                     // expectation (a violation failed the run the
                     // moment it happened).
-                    if !consumed && !http_out.expect.must_refuse.unwrap_or(false) {
+                    if !consumed && !http_out.expect.must_refuse {
                         return Err(format!(
                             "step {index} was not satisfied before the next wmp step: the engine \
                                  never made the request it expects"
                         ));
                     }
                 }
-                Step::HostAsk { host_ask }
-                    if !consumed && !host_ask.expect.no_ask.unwrap_or(false) =>
-                {
+                Step::HostAsk { host_ask } if !consumed && !host_ask.expect.no_ask => {
                     return Err(format!(
                         "step {index} was not satisfied before the next wmp step: the engine \
                                  never made the ask it expects"
@@ -125,7 +128,7 @@ impl World {
     /// `must_refuse` step counts as satisfied when it was never
     /// violated (a violation failed the run the moment it happened).
     pub fn assert_all_consumed(&self) -> Result<(), String> {
-        let steps = self.steps.lock().unwrap_or_else(|p| p.into_inner());
+        let steps = lock(&self.steps, "steps")?;
         for (index, (step, consumed)) in steps.iter().enumerate() {
             match step {
                 Step::HttpOut { http_out } => {
@@ -133,12 +136,12 @@ impl World {
                     // engine never making the forbidden request IS the
                     // expectation (a violation failed the run the
                     // moment it happened).
-                    if !consumed && !http_out.expect.must_refuse.unwrap_or(false) {
+                    if !consumed && !http_out.expect.must_refuse {
                         return Err(format!("step {index} was never satisfied"));
                     }
                 }
                 Step::HostAsk { host_ask } => {
-                    if !consumed && !host_ask.expect.no_ask.unwrap_or(false) {
+                    if !consumed && !host_ask.expect.no_ask {
                         return Err(format!("step {index} was never satisfied"));
                     }
                 }
@@ -176,8 +179,8 @@ impl World {
         &self,
         request: &engine_ports::HttpRequest,
     ) -> Result<engine_ports::HttpResponse, String> {
-        let mut steps = self.steps.lock().unwrap_or_else(|p| p.into_inner());
-        let mut bindings = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+        let mut steps = lock(&self.steps, "steps")?;
+        let mut bindings = lock(&self.bindings, "bindings")?;
 
         // The first unconsumed http_out step, in script order.
         let candidate = steps
@@ -199,7 +202,7 @@ impl World {
         let consumed_index = index;
 
         // must_refuse: the engine made a request the vector forbids.
-        if http_out.expect.must_refuse.unwrap_or(false) {
+        if http_out.expect.must_refuse {
             return Err(format!(
                 "the engine made a forbidden request: {} {}",
                 request.method, request.url
@@ -223,7 +226,14 @@ impl World {
             ));
         }
         if let Some(expected_bytes) = http_out.expect.max_response_bytes {
-            if expected_bytes != request.max_response_bytes as i64 {
+            let declared = i64::try_from(request.max_response_bytes).map_err(|_| {
+                format!(
+                    "http_out step {consumed_index}: the declared max_response_bytes {} \
+                     exceeds a vector's integer",
+                    request.max_response_bytes
+                )
+            })?;
+            if expected_bytes != declared {
                 return Err(format!(
                     "http_out step {consumed_index}: expected max_response_bytes \
                      {expected_bytes}, found {}",
@@ -233,7 +243,7 @@ impl World {
         }
         if let Some(expected_redirects) = &http_out.expect.redirects {
             let actual = format!("{:?}", request.redirects);
-            if !actual.contains(expected_redirects.trim_matches('"')) {
+            if actual != *expected_redirects {
                 return Err(format!(
                     "http_out step {consumed_index}: expected redirects \
                      {expected_redirects}, found {actual}"
@@ -241,18 +251,23 @@ impl World {
             }
         }
         if let Some(headers) = &http_out.expect.headers {
-            let mut object = serde_json::Map::new();
-            if let Some(expected) = headers.as_object() {
-                for name in expected.keys() {
-                    let actual = request
+            let Some(expected) = headers.as_object() else {
+                return Err(format!(
+                    "http_out step {consumed_index}: headers is {headers}, no object of header names"
+                ));
+            };
+            // The request's value of each expected header. An absent header stays absent, so
+            // the expectation fails on it, a `*` expectation too.
+            let object: serde_json::Map<String, Value> = expected
+                .keys()
+                .filter_map(|name| {
+                    request
                         .headers
                         .iter()
                         .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                        .map(|(_, v)| Value::String(v.clone()))
-                        .unwrap_or(Value::Null);
-                    object.insert(name.clone(), actual);
-                }
-            }
+                        .map(|(_, v)| (name.clone(), Value::String(v.clone())))
+                })
+                .collect();
             let actual_headers = Value::Object(object);
             if let Err(mismatch) = matches(headers, &actual_headers, &mut bindings) {
                 return Err(format!("http_out step {consumed_index}: {mismatch}"));
@@ -274,7 +289,9 @@ impl World {
             None => request.body.clone(),
         };
         if let Some(expected_json) = &http_out.expect.json {
-            let actual: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let actual: Value = serde_json::from_slice(&body).map_err(|err| {
+                format!("http_out step {consumed_index}: json needs a JSON body: {err}")
+            })?;
             if let Err(mismatch) = matches(expected_json, &actual, &mut bindings) {
                 return Err(format!("http_out step {consumed_index}: {mismatch}"));
             }
@@ -295,43 +312,23 @@ impl World {
             }
         }
 
-        // Consume and answer. The request's JSON body feeds the
-        // encrypt-to-offer reply form.
-        if let Some(state) = steps.get_mut(consumed_index) {
-            state.1 = true;
-        }
-        let request_json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let body = reply_body(&http_out, &request_json);
-        let mut headers = Vec::new();
-        if let Some(content_type) = &http_out.reply.content_type {
-            headers.push(("content-type".to_owned(), content_type.clone()));
-        }
-        // The scripted response headers — e.g. the `DPoP-Nonce` of a
-        // use_dpop_nonce demand (RFC 9449 §8): the engine captures
-        // them for the retried proof.
-        if let Some(scripted) = &http_out.reply.headers {
-            for (name, value) in scripted {
-                if let Some(text) = value.as_str() {
-                    headers.push((name.clone(), text.to_owned()));
-                }
-            }
-        }
-        Ok(engine_ports::HttpResponse {
-            status: http_out.reply.status as u16,
-            headers,
-            body,
-        })
+        // The answer, then the step consumed. The request's JSON body
+        // feeds the encrypt-to-offer reply form.
+        let reply = reply(&http_out, &body)
+            .map_err(|reason| format!("http_out step {consumed_index}: {reason}"))?;
+        mark_consumed(&mut steps, consumed_index)?;
+        Ok(reply)
     }
 
     /// The engine's host ask: matched against the next expected
-    /// `host_ask` step, answered by its answer. With no pending step of
-    /// the kind, the host answers the best-effort refusal — the flow
-    /// proceeds without, exactly as a host without the capability does
-    /// (the Go rule) — unless a pending `no_ask` step forbids the ask,
-    /// which fails the vector.
-    pub fn host_ask(&self, kind: &str, ask: Value) -> Result<Value, String> {
-        let mut steps = self.steps.lock().unwrap_or_else(|p| p.into_inner());
-        let mut bindings = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+    /// `host_ask` step, answered by its answer value. `None` is the
+    /// best-effort refusal: no step of the kind is pending, or the step
+    /// carries no answer value. The flow then proceeds without, exactly
+    /// as a host without the capability does (the Go rule). A pending
+    /// `no_ask` step of the kind fails the vector instead.
+    pub fn host_ask(&self, kind: &str, ask: Value) -> Result<Option<Value>, String> {
+        let mut steps = lock(&self.steps, "steps")?;
+        let mut bindings = lock(&self.bindings, "bindings")?;
 
         let candidate = steps.iter().position(|(step, consumed)| {
             matches!(step, Step::HostAsk { host_ask } if !consumed
@@ -343,12 +340,12 @@ impl World {
             if steps.iter().any(|(step, consumed)| {
                 matches!(step, Step::HostAsk { host_ask } if !consumed
                     && host_ask.expect.kind == kind
-                    && host_ask.expect.no_ask.unwrap_or(false))
+                    && host_ask.expect.no_ask)
             }) {
                 return Err(format!("the engine made a forbidden host ask: {kind}"));
             }
             // No pending step, no prohibition: the best-effort refusal.
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let Some(step) = steps.get(index) else {
             return Err("internal: the step index is out of range".to_owned());
@@ -366,7 +363,7 @@ impl World {
             ));
         }
         // no_ask: the engine asked what the vector forbids.
-        if host_ask.expect.no_ask.unwrap_or(false) {
+        if host_ask.expect.no_ask {
             return Err(format!("the engine made a forbidden host ask: {kind}"));
         }
         // The inputs.
@@ -376,15 +373,27 @@ impl World {
             }
         }
 
-        if let Some(state) = steps.get_mut(index) {
-            state.1 = true;
-        }
-        Ok(host_ask
-            .answer
-            .as_ref()
-            .and_then(|answer| answer.value.clone())
-            .unwrap_or(Value::Null))
+        mark_consumed(&mut steps, index)?;
+        // A step without an answer value is the host's refusal.
+        Ok(host_ask.answer.and_then(|answer| answer.value))
     }
+}
+
+/// The guard of a world lock. A poisoned lock fails the vector: a step
+/// panicked while it held the lock, so the state it guards is unknown.
+fn lock<'m, T>(mutex: &'m Mutex<T>, what: &str) -> Result<MutexGuard<'m, T>, String> {
+    mutex
+        .lock()
+        .map_err(|_| format!("the world's {what} lock is poisoned by a panic"))
+}
+
+/// Marks the step at script index consumed.
+fn mark_consumed(steps: &mut [(Step, bool)], index: usize) -> Result<(), String> {
+    let state = steps
+        .get_mut(index)
+        .ok_or_else(|| format!("internal: the script holds no step {index}"))?;
+    state.1 = true;
+    Ok(())
 }
 
 /// The plaintext of a request body the engine encrypted to the issuer: a compact JWE that the
@@ -402,67 +411,121 @@ fn opened(key: &Value, body: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("the request body does not open under jwe_key: {err}"))
 }
 
-/// The reply body: a string is raw bytes, a plain JSON value is its
-/// serialization, and the **encrypt-to-offer** form builds a JWE the
-/// engine can actually decrypt — the offer's JWK comes from the
-/// request the step just matched, so an encrypted answer cannot be
-/// pre-baked:
+/// The response a matched `http_out` step answers with: its status, its
+/// content type and scripted headers, and its body.
+///
+/// # Errors
+///
+/// The reason: the status is no HTTP status, a scripted header is no
+/// string, or the body does not build ([`reply_body`]).
+fn reply(http_out: &HttpOut, request_body: &[u8]) -> Result<engine_ports::HttpResponse, String> {
+    // RFC 9110 §15: "Values outside the range 100..599 are invalid."
+    let status = u16::try_from(http_out.reply.status)
+        .ok()
+        .filter(|status| (100..=599).contains(status))
+        .ok_or_else(|| format!("reply.status {} is no HTTP status", http_out.reply.status))?;
+    let mut headers = Vec::new();
+    if let Some(content_type) = &http_out.reply.content_type {
+        headers.push(("content-type".to_owned(), content_type.clone()));
+    }
+    // The scripted response headers — e.g. the `DPoP-Nonce` of a
+    // use_dpop_nonce demand (RFC 9449 §8): the engine captures
+    // them for the retried proof.
+    if let Some(scripted) = &http_out.reply.headers {
+        for (name, value) in scripted {
+            let Some(text) = value.as_str() else {
+                return Err(format!("reply.headers.{name} is {value}, no string"));
+            };
+            headers.push((name.clone(), text.to_owned()));
+        }
+    }
+    Ok(engine_ports::HttpResponse {
+        status,
+        headers,
+        body: reply_body(http_out, request_body)?,
+    })
+}
+
+/// The reply body: none when the step names none, a string as raw bytes,
+/// a plain JSON value as its serialization, and the **encrypt-to-offer**
+/// form as a JWE the engine can actually decrypt. The offer's JWK comes
+/// from the request the step just matched, so an encrypted answer cannot
+/// be pre-baked:
 ///
 /// ```json
 /// "body": {"encrypt_to_offer": true, "plaintext": {"credential": "..."}}
 /// ```
 ///
-/// The alg and enc are the request's `credential_response_encryption`
-/// members; the JWK is its `jwk`.
-fn reply_body(http_out: &HttpOut, request_json: &Value) -> Vec<u8> {
+/// The alg, the enc and the JWK are the request's
+/// `credential_response_encryption` members.
+///
+/// # Errors
+///
+/// The reason: `encrypt_to_offer` is not `true`, the form carries no
+/// `plaintext`, the request offers no complete key, or the encryption
+/// fails.
+fn reply_body(http_out: &HttpOut, request_body: &[u8]) -> Result<Vec<u8>, String> {
     let Some(value) = &http_out.reply.body else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    if value.get("encrypt_to_offer").and_then(Value::as_bool) == Some(true) {
-        let offer = request_json.get("credential_response_encryption");
-        let jwk = offer
-            .and_then(|offer| offer.get("jwk"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let alg = offer
-            .and_then(|offer| offer.get("alg"))
-            .and_then(Value::as_str)
-            .unwrap_or("ECDH-ES");
-        let enc = offer
-            .and_then(|offer| offer.get("enc"))
-            .and_then(Value::as_str)
-            .unwrap_or("A256GCM");
+    if let Some(form) = value.get("encrypt_to_offer") {
+        if form != &Value::Bool(true) {
+            return Err(format!(
+                "reply.body.encrypt_to_offer is {form}, and the form takes true"
+            ));
+        }
         let plaintext = value
             .get("plaintext")
-            .cloned()
-            .unwrap_or(Value::Null)
-            .to_string();
-        return encrypt_to_offer(&plaintext, &jwk, alg, enc).into_bytes();
+            .ok_or_else(|| "reply.body names encrypt_to_offer without a plaintext".to_owned())?;
+        let request: Value = serde_json::from_slice(request_body)
+            .map_err(|err| format!("encrypt_to_offer needs a JSON request body: {err}"))?;
+        let offer = request
+            .get("credential_response_encryption")
+            .ok_or_else(|| "the request offers no credential_response_encryption".to_owned())?;
+        let member = |name: &str| {
+            offer
+                .get(name)
+                .ok_or_else(|| format!("credential_response_encryption carries no {name}"))
+        };
+        let text = |name: &str| {
+            member(name)?
+                .as_str()
+                .ok_or_else(|| format!("credential_response_encryption.{name} is no string"))
+        };
+        return encrypt_to_offer(
+            &plaintext.to_string(),
+            member("jwk")?,
+            text("alg")?,
+            text("enc")?,
+        )
+        .map(String::into_bytes);
     }
-    match value {
+    Ok(match value {
         Value::String(text) => text.clone().into_bytes(),
         value => value.to_string().into_bytes(),
-    }
+    })
 }
 
-/// The JWE an issuer would send: ECDH-ES key agreement to the wallet's
-/// offered public JWK, the declared content encryption, the plaintext
-/// as the JWE's payload.
-fn encrypt_to_offer(plaintext: &str, jwk: &Value, alg: &str, enc: &str) -> String {
-    let Ok(jwk) = serde_json::from_value::<jose_rs::jwk::Jwk>(jwk.clone()) else {
-        return String::new();
-    };
-    let Ok(alg) = jose_rs::algorithm::JweAlgorithm::from_str(alg) else {
-        return String::new();
-    };
-    let Ok(enc) = jose_rs::algorithm::JweEncryption::from_str(enc) else {
-        return String::new();
-    };
+/// The JWE an issuer would send: the declared key agreement to the
+/// wallet's offered public JWK, the declared content encryption, the
+/// plaintext as the JWE's payload.
+///
+/// # Errors
+///
+/// The reason the offer does not name a key and algorithms jose-rs
+/// encrypts to, or the encryption's failure.
+fn encrypt_to_offer(plaintext: &str, jwk: &Value, alg: &str, enc: &str) -> Result<String, String> {
+    let jwk = serde_json::from_value::<jose_rs::jwk::Jwk>(jwk.clone())
+        .map_err(|err| format!("the offered jwk is no JWK: {err}"))?;
+    let alg = jose_rs::algorithm::JweAlgorithm::from_str(alg)
+        .map_err(|err| format!("the offered alg {alg:?}: {err}"))?;
+    let enc = jose_rs::algorithm::JweEncryption::from_str(enc)
+        .map_err(|err| format!("the offered enc {enc:?}: {err}"))?;
     let mut recipient = jwk.clone();
     recipient.alg = Some(alg.as_str().to_owned());
     let header = jose_rs::header::JoseHeader::for_jwe(alg, enc);
     jose_rs::jwe::compact::encrypt_with_jwk_header(&recipient, header, plaintext.as_bytes(), enc)
-        .unwrap_or_default()
+        .map_err(|err| format!("the reply does not encrypt to the offer: {err}"))
 }
 
 // ─── The scripted ports ──────────────────────────────────────────────────
@@ -500,20 +563,15 @@ impl ScriptedHost {
         Self { world }
     }
 
-    /// Interprets a host answer per the ask kind.
-    fn tx_code_answer(&self, value: &Value) -> Result<String, engine_ports::HostError> {
-        Ok(value.as_str().unwrap_or_default().to_owned())
-    }
-
-    /// A presentation core ask the script's `kind` step answers, in engine-ports' serde shape.
-    /// A script without such a step describes a host without the port: the ask is `Unsupported`,
-    /// and the legacy flow sends a held error at once, as `main` does. An answer of another shape
-    /// fails the vector.
-    fn scripted<T: serde::de::DeserializeOwned>(
+    /// The scripted answer to the ask `kind`, read as `T`: `None` when no
+    /// step answers it, the best-effort refusal. An ask that serializes to
+    /// no JSON, a failing step, or an answer of another shape fails the
+    /// vector.
+    fn answered<T: DeserializeOwned>(
         &self,
         kind: &str,
         params: &impl serde::Serialize,
-    ) -> Result<T, engine_ports::HostError> {
+    ) -> Result<Option<T>, engine_ports::HostError> {
         let refused =
             || engine_ports::HostError::Cannot(format!("the scripted host refused {kind}"));
         let ask = serde_json::to_value(params).map_err(|err| {
@@ -521,20 +579,108 @@ impl ScriptedHost {
                 .fail(format!("the {kind} ask serializes to no JSON: {err}"));
             refused()
         })?;
-        let value = self.world.host_ask(kind, ask).map_err(|reason| {
+        let answer = self.world.host_ask(kind, ask).map_err(|reason| {
             self.world.fail(reason);
             refused()
         })?;
-        if value.is_null() {
-            return Err(engine_ports::HostError::Unsupported);
-        }
-        serde_json::from_value(value).map_err(|err| {
-            self.world.fail(format!(
-                "the scripted {kind} answer is not the engine's shape: {err}"
-            ));
-            refused()
-        })
+        answer
+            .map(|value| {
+                serde_json::from_value(value).map_err(|err| {
+                    self.world.fail(format!(
+                        "the scripted {kind} answer is not its shape: {err}"
+                    ));
+                    refused()
+                })
+            })
+            .transpose()
     }
+
+    /// The answer to the ask `kind`, read as `T`. A script without such a
+    /// step describes a host without the port: the ask is `Unsupported`.
+    /// For a presentation core ask, the legacy flow then sends a held
+    /// error at once, as `main` does.
+    fn scripted<T: DeserializeOwned>(
+        &self,
+        kind: &str,
+        params: &impl serde::Serialize,
+    ) -> Result<T, engine_ports::HostError> {
+        self.answered(kind, params)?
+            .ok_or(engine_ports::HostError::Unsupported)
+    }
+}
+
+/// A `signing_key` answer: the public JWK.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SigningKeyAnswer {
+    jwk: serde_json::Map<String, Value>,
+}
+
+/// A `sign` answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignAnswer {
+    signature: SignatureAnswer,
+}
+
+/// A signature: its byte values, or the bytes of a text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SignatureAnswer {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+/// A `match` answer: the selections.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatchAnswer {
+    selections: Vec<SelectionAnswer>,
+}
+
+/// One selection. Without `disclosed_claims`, it discloses none, as
+/// engine-ports' `VpSelection` reads the member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionAnswer {
+    credential_query_id: String,
+    credential_id: String,
+    #[serde(default)]
+    disclosed_claims: Vec<String>,
+}
+
+/// A `consent` answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsentAnswer {
+    consented: bool,
+}
+
+/// An `open_authorization` answer, which carries nothing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenedAnswer {}
+
+/// A `presentation` answer: the VP token.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresentationAnswer {
+    vp_token: String,
+}
+
+/// A `dpop` answer: the proof.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DpopAnswer {
+    proof: String,
+}
+
+/// An `attestation` answer: the (WIA, PoP) pair.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttestationAnswer {
+    wia: String,
+    pop: String,
 }
 
 #[async_trait::async_trait]
@@ -546,140 +692,55 @@ impl engine_ports::Host for ScriptedHost {
         &self,
         params: engine_ports::SigningKeyParams,
     ) -> Result<engine_ports::SigningKeyResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("signing_key", ask) {
-            Ok(value) => {
-                // The refusal shape: no jwk, or a Null answer. The host then exposes no key.
-                let jwk = value.get("jwk").cloned().unwrap_or(Value::Null);
-                if jwk.is_null() {
-                    return Err(engine_ports::HostError::Unsupported);
-                }
-                Ok(engine_ports::SigningKeyResult { jwk })
-            }
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: SigningKeyAnswer = self.scripted("signing_key", &params)?;
+        Ok(engine_ports::SigningKeyResult {
+            jwk: Value::Object(answer.jwk),
+        })
     }
 
     async fn request_sign(
         &self,
         params: engine_ports::SignParams,
     ) -> Result<engine_ports::SignResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("sign", ask) {
-            Ok(value) => {
-                // The signature: an array of byte values, else the raw
-                // bytes of the string.
-                let signature =
-                    if let Some(array) = value.get("signature").and_then(Value::as_array) {
-                        array
-                            .iter()
-                            .filter_map(|v| v.as_i64().map(|b| b as u8))
-                            .collect()
-                    } else {
-                        value
-                            .get("signature")
-                            .and_then(Value::as_str)
-                            .map(|text| text.as_bytes().to_vec())
-                            .unwrap_or_default()
-                    };
-                Ok(engine_ports::SignResult { signature })
-            }
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: SignAnswer = self.scripted("sign", &params)?;
+        Ok(engine_ports::SignResult {
+            signature: match answer.signature {
+                SignatureAnswer::Bytes(bytes) => bytes,
+                SignatureAnswer::Text(text) => text.into_bytes(),
+            },
+        })
     }
 
     async fn request_match(
         &self,
         params: engine_ports::MatchParams,
     ) -> Result<engine_ports::MatchResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("match", ask) {
-            Ok(value) => {
-                let selections = value
-                    .get("selections")
-                    .and_then(Value::as_array)
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .map(|entry| engine_ports::VpSelection {
-                                credential_query_id: entry
-                                    .get("credential_query_id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                credential_id: entry
-                                    .get("credential_id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                disclosed_claims: entry
-                                    .get("disclosed_claims")
-                                    .and_then(Value::as_array)
-                                    .map(|claims| {
-                                        claims
-                                            .iter()
-                                            .filter_map(Value::as_str)
-                                            .map(str::to_owned)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(engine_ports::MatchResult { selections })
-            }
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: MatchAnswer = self.scripted("match", &params)?;
+        Ok(engine_ports::MatchResult {
+            selections: answer
+                .selections
+                .into_iter()
+                .map(|selection| engine_ports::VpSelection {
+                    credential_query_id: selection.credential_query_id,
+                    credential_id: selection.credential_id,
+                    disclosed_claims: selection.disclosed_claims,
+                })
+                .collect(),
+        })
     }
 
     async fn request_consent(
         &self,
         params: engine_ports::ConsentParams,
     ) -> Result<engine_ports::ConsentResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("consent", ask) {
-            Ok(value) => Ok(engine_ports::ConsentResult {
-                consented: value
-                    .get("consented")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            }),
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: ConsentAnswer = self.scripted("consent", &params)?;
+        Ok(engine_ports::ConsentResult {
+            consented: answer.consented,
+        })
     }
 
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, engine_ports::HostError> {
-        let ask = json!({ "flow_id": flow_id });
-        match self.world.host_ask("tx_code", ask) {
-            Ok(value) => self.tx_code_answer(&value),
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        self.scripted("tx_code", &json!({ "flow_id": flow_id }))
     }
 
     async fn open_authorization(
@@ -687,99 +748,56 @@ impl engine_ports::Host for ScriptedHost {
         flow_id: &str,
         url: &str,
     ) -> Result<(), engine_ports::HostError> {
-        let ask = json!({ "flow_id": flow_id, "url": url });
-        match self.world.host_ask("open_authorization", ask) {
-            Ok(_) => Ok(()),
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let OpenedAnswer {} = self.scripted(
+            "open_authorization",
+            &json!({ "flow_id": flow_id, "url": url }),
+        )?;
+        Ok(())
     }
 
+    /// No scripted answer is the refusal: an empty VP token submitted to a
+    /// verifier would be worse.
     async fn request_vp(
         &self,
         params: engine_ports::VpParams,
     ) -> Result<engine_ports::VpResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("presentation", ask) {
-            Ok(value) => {
-                // No scripted answer is the refusal: an empty VP token
-                // submitted to a verifier would be worse.
-                let token = value
-                    .get("vp_token")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                if token.is_empty() {
-                    return Err(engine_ports::HostError::Cannot(
-                        "the scripted host refuses to present".to_owned(),
-                    ));
-                }
-                Ok(engine_ports::VpResult {
-                    vp_token: token,
-                    refusal: None,
-                })
-            }
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
+        let Some(PresentationAnswer { vp_token }) = self.answered("presentation", &params)? else {
+            return Err(engine_ports::HostError::Cannot(
+                "the scripted host refuses to present".to_owned(),
+            ));
+        };
+        if vp_token.is_empty() {
+            self.world
+                .fail("the scripted presentation answer holds an empty vp_token".to_owned());
+            return Err(engine_ports::HostError::Cannot(
+                "the scripted host refused presentation".to_owned(),
+            ));
         }
+        Ok(engine_ports::VpResult {
+            vp_token,
+            refusal: None,
+        })
     }
 
     async fn request_dpop_proof(
         &self,
         params: engine_ports::DpopProofParams,
     ) -> Result<engine_ports::DpopProofResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("dpop", ask) {
-            Ok(value) => {
-                let proof = value
-                    .get("proof")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                Ok(engine_ports::DpopProofResult { proof })
-            }
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: DpopAnswer = self.scripted("dpop", &params)?;
+        Ok(engine_ports::DpopProofResult {
+            proof: answer.proof,
+        })
     }
 
     async fn request_attestation(
         &self,
         params: engine_ports::AttestationParams,
     ) -> Result<engine_ports::AttestationResult, engine_ports::HostError> {
-        let ask = serde_json::to_value(&params).unwrap_or(Value::Null);
-        match self.world.host_ask("attestation", ask) {
-            Ok(value) => Ok(engine_ports::AttestationResult {
-                wia: value
-                    .get("wia")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                pop: value
-                    .get("pop")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            }),
-            Err(reason) => {
-                self.world.fail(reason);
-                Err(engine_ports::HostError::Cannot(
-                    "the scripted host refused".to_owned(),
-                ))
-            }
-        }
+        let answer: AttestationAnswer = self.scripted("attestation", &params)?;
+        Ok(engine_ports::AttestationResult {
+            wia: answer.wia,
+            pop: answer.pop,
+        })
     }
 
     /// The wallet `setup.wallet` holds, in engine-ports' serde shape. A vector without one gives no
@@ -825,28 +843,26 @@ impl engine_ports::Host for ScriptedHost {
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
 }
 
-/// The scripted Pdp: `setup.pdp` decides — `trusted` with an optional
-/// `decision`; the default trusts (a vector that tests a trust
-/// refusal sets `trusted: false`).
+/// The scripted PDP: `setup.pdp` decides by `trusted`, with its
+/// `decision` text when present.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScriptedPdp {
     trusted: bool,
     decision: Option<String>,
 }
 
 impl ScriptedPdp {
-    /// The PDP from the setup document.
-    pub fn new(setup: &Value) -> Self {
-        let pdp = setup.get("pdp");
-        Self {
-            trusted: pdp
-                .and_then(|p| p.get("trusted"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            decision: pdp
-                .and_then(|p| p.get("decision"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        }
+    /// The PDP `setup.pdp` describes.
+    ///
+    /// # Errors
+    ///
+    /// `setup.pdp` is absent, or no object of `trusted` and `decision`.
+    pub fn new(setup: &Value) -> Result<Self, String> {
+        let pdp = setup
+            .get("pdp")
+            .ok_or_else(|| "setup.pdp is absent: the world holds no trust decision".to_owned())?;
+        serde_json::from_value(pdp.clone()).map_err(|err| format!("setup.pdp: {err}"))
     }
 }
 
@@ -861,6 +877,39 @@ impl engine_ports::Pdp for ScriptedPdp {
             decision: self.decision.clone(),
             context: None,
         })
+    }
+
+    async fn resolve(
+        &self,
+        _request: engine_ports::ResolveRequest,
+    ) -> Result<engine_ports::ResolveResponse, engine_ports::PdpError> {
+        Err(engine_ports::PdpError::NotImplemented)
+    }
+}
+
+/// The PDP of a world whose setup holds none, the JSON-RPC vectors'
+/// (the runner contract names no PDP in their setup). An evaluation
+/// fails the vector, as the vector does not model the trust decision.
+pub struct AbsentPdp {
+    world: Arc<World>,
+}
+
+impl AbsentPdp {
+    /// The absent PDP of the given world.
+    pub fn new(world: Arc<World>) -> Self {
+        Self { world }
+    }
+}
+
+#[async_trait::async_trait]
+impl engine_ports::Pdp for AbsentPdp {
+    async fn evaluate(
+        &self,
+        _request: engine_ports::EvaluationRequest,
+    ) -> Result<engine_ports::EvaluationResponse, engine_ports::PdpError> {
+        let reason = "the engine asked the PDP, and the world holds none".to_owned();
+        self.world.fail(reason.clone());
+        Err(engine_ports::PdpError::Error(reason))
     }
 
     async fn resolve(
@@ -983,32 +1032,4 @@ pub struct NoTelemetry;
 
 impl engine_ports::Telemetry for NoTelemetry {
     fn event(&self, _event: engine_ports::TelemetryEvent) {}
-}
-
-/// Minimal base64url decoding, for the JWE header matcher.
-pub fn decode_b64url(encoded: &str) -> Vec<u8> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = encoded.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in bytes {
-        let Some(v) = value(b) else { continue };
-        buffer = (buffer << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
-        }
-    }
-    out
 }
