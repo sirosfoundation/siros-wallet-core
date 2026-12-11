@@ -147,7 +147,7 @@ use crate::outcome::{NotCompatible, Outcome, Unsupported};
 use crate::render::{ItemBound, TransactionView, Typed, laid_out};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
-use crate::rules::BindExcluded;
+use crate::rules::{BindExcluded, Outcomes};
 use crate::value::Kinds;
 use siros_openid4vp::wallet_metadata;
 
@@ -590,11 +590,13 @@ pub(crate) fn view<'r>(
 type Rendering = Result<Result<(TransactionView, Attested), Outcome>, Fault>;
 
 /// Core §7.4.2 steps 2-3 over a binding's entries: the first in array order that `render` renders,
-/// bound with what it attests; a locale failure excludes the credential (View §4).
+/// bound with what it attests; a locale failure excludes the credential (View §4). When none
+/// renders, the exclusion carries each entry's outcome.
 pub(crate) fn first_match(
     binding: &Binding<'_>,
     render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
 ) -> Result<Bound, NoCandidate> {
+    let mut outcomes = Vec::with_capacity(binding.entries.len());
     for index in binding.entries {
         let entry = binding
             .request
@@ -609,10 +611,20 @@ pub(crate) fn first_match(
             Err(Outcome::Excluded(excluded)) => {
                 return Err(Exclude::new(excluded).into());
             }
-            Err(Outcome::Unsupported(_) | Outcome::NotCompatible(_)) => {}
+            Err(outcome @ (Outcome::Unsupported(_) | Outcome::NotCompatible(_))) => {
+                outcomes.push(outcome);
+            }
         }
     }
-    Err(Exclude::new(BindExcluded::NoEntry).into())
+    Err(Exclude::new(BindExcluded::NoEntry {
+        outcomes: unrendered(outcomes)?,
+    })
+    .into())
+}
+
+/// The outcomes of the entries that do not render; a binding of no entry is a fault.
+fn unrendered(outcomes: Vec<Outcome>) -> Result<Outcomes, Fault> {
+    Outcomes::new(outcomes).ok_or_else(|| fault(detail!("a binding offered no entry")))
 }
 
 /// OpenID4VP 1.0 §8.4 over a scheme's entries: "The Wallet that received the transaction_data
@@ -622,32 +634,53 @@ pub(crate) fn first_match(
 /// PaSO-targeted entries (Core §5.2), so Core §7.4.2's first match does not apply to them.
 ///
 /// An entry that does not render excludes the credential, which could not represent it:
-/// [`BindExcluded::NoEntry`] when none renders, [`BindExcluded::UnboundEntry`] when another does.
-/// The consent shows one transaction per credential: several entries bind when at most one of them
-/// displays a row or a payment header, and the bound transaction is that entry's, else the
-/// first's. A locale failure excludes the credential (View §4).
+/// [`BindExcluded::NoEntry`] when none renders, [`BindExcluded::UnboundEntry`] when another does;
+/// each carries the outcomes of the entries that do not render. The entries allow a hash
+/// algorithm in common, which B.3.3.1's one `transaction_data_hashes_alg` names
+/// ([`BindExcluded::NoCommonAlgorithm`]). The consent shows one transaction per credential:
+/// several entries bind when at most one of them displays a row or a payment header, and the
+/// bound transaction is that entry's, else the first's. A locale failure excludes the credential
+/// (View §4).
 #[cfg(feature = "scheme")]
 pub(crate) fn every_match(
     binding: &Binding<'_>,
     render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
 ) -> Result<Bound, NoCandidate> {
     let mut rendered = Vec::with_capacity(binding.entries.len());
-    let mut unbound = false;
+    let mut unbound = Vec::new();
+    let mut entries = Vec::with_capacity(binding.entries.len());
     for index in binding.entries {
         let entry = binding
             .request
             .entry(*index)
             .ok_or_else(|| fault(detail!("an offered entry the request lacks")))?;
+        entries.push(entry);
         match render(entry)? {
             Ok((view, attested)) => rendered.push((entry.kind().as_str(), view, attested)),
             Err(Outcome::Excluded(excluded)) => return Err(Exclude::new(excluded).into()),
-            Err(Outcome::Unsupported(_) | Outcome::NotCompatible(_)) => unbound = true,
+            Err(outcome @ (Outcome::Unsupported(_) | Outcome::NotCompatible(_))) => {
+                unbound.push(outcome);
+            }
         }
     }
-    match (rendered.is_empty(), unbound) {
-        (true, _) => return Err(Exclude::new(BindExcluded::NoEntry).into()),
-        (false, true) => return Err(Exclude::new(BindExcluded::UnboundEntry).into()),
-        (false, false) => {}
+    match (rendered.is_empty(), unbound.is_empty()) {
+        (true, _) => {
+            let outcomes = unrendered(unbound)?;
+            return Err(Exclude::new(BindExcluded::NoEntry { outcomes }).into());
+        }
+        (false, false) => {
+            let outcomes = unrendered(unbound)?;
+            return Err(Exclude::new(BindExcluded::UnboundEntry { outcomes }).into());
+        }
+        (false, true) => {}
+    }
+    // Phase 1's hash rule refuses an entry whose list breaks its form, so a refusal here is the
+    // wallet's fault.
+    if siros_openid4vp::hash::algorithm(&entries, binding.request.envelope().hashes())
+        .map_err(|rule| caused(detail!("a bound entry's transaction_data_hashes_alg"), rule))?
+        .is_none()
+    {
+        return Err(Exclude::new(BindExcluded::NoCommonAlgorithm).into());
     }
     let displays = |view: &TransactionView| !view.rows.is_empty() || view.payment.is_some();
     let mut displaying = rendered.iter().filter(|(_, view, _)| displays(view));

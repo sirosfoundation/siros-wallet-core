@@ -1394,6 +1394,11 @@ agreement:
 
 ### Fixed
 
+- siros-paso's scheme binding excludes a credential whose entries allow no hash algorithm in
+  common (`BindExcluded::NoCommonAlgorithm`; OpenID4VP 1.0 B.3.3.1). Phase 2 faulted after the
+  consent. engine-oid4vp registers SHA-256 alone, so no engine flow reached the fault.
+- `BindExcluded::NoEntry` and `BindExcluded::UnboundEntry` carry the `Outcome` of each entry that
+  does not render, such as TS12's `NotCompatible::Required`. The exclusion named no reason.
 - A7 leaves ES256K out: jose-rs 0.13 verifies no ES256K, so `main`'s path refused such a
   Request Object after the restart. The core path's refusal of it is final.
 - `direct_post.cwt` seals to the first key of HAIP §5's shape: `kty` `EC`, with 32-octet `x` and

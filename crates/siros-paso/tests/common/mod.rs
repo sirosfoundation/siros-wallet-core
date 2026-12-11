@@ -39,6 +39,8 @@ pub enum ExcludedBy {
     UnboundEntry,
     /// A scheme's entries display more than one transaction.
     SeveralDisplayed,
+    /// B.3.3.1: a scheme's entries allow no hash algorithm in common.
+    NoCommonAlgorithm,
 }
 
 impl ExcludedBy {
@@ -50,9 +52,10 @@ impl ExcludedBy {
         }
         match rule.downcast_ref::<BindExcluded>() {
             Some(BindExcluded::Carriage) => Self::Carriage,
-            Some(BindExcluded::NoEntry) => Self::NoEntry,
-            Some(BindExcluded::UnboundEntry) => Self::UnboundEntry,
+            Some(BindExcluded::NoEntry { .. }) => Self::NoEntry,
+            Some(BindExcluded::UnboundEntry { .. }) => Self::UnboundEntry,
             Some(BindExcluded::SeveralDisplayed) => Self::SeveralDisplayed,
+            Some(BindExcluded::NoCommonAlgorithm) => Self::NoCommonAlgorithm,
             None => panic!("no exclusion of PaSO's: {exclude}"),
         }
     }
