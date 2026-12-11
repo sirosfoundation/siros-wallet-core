@@ -80,9 +80,6 @@ agreement:
   - a JWK Set gives its `keys`, each a JWK of the resource's `key` array.
 - `FileInvitationStore::consume` keeps a consumed nonce's tombstone in memory when the rename put
   it in the file and the directory sync then failed (#231's durable write).
-- `wmp.session.close` reports each store read that fails as the dispatch's error. The notification
-  still answers nothing, and the fail-safe holds: no hook runs, and the record stays. A close sent
-  as a request with an id answers `-32603` in that case, where it answered `{}`.
 - `main`'s `FileInvitationStore::put` and `cleanup` keep a changed record in memory when the write
   leaves the old file (`wmp-core/src/invitation.rs:820`, `:916`; `main`'s `:822`, `:918`). Memory
   and file then differ until a restart. This change leaves them as `main` has them.
@@ -130,6 +127,14 @@ Each one waits for Leif Johansson:
   (`wmp-core/src/proof.rs:67`).
 - engine-adapter-server's `Host::for_session` (6a3a153e). `main`'s `host_bridge::FlowSessions` keys
   a flow's session by the flow id alone (`engine-adapter-server/src/host_bridge.rs:96`).
+
+#### Defects and open points in `main`'s WMP code
+
+These points wait for Leif Johansson, and this release changes no code for them:
+- V14: a store read that fails in `wmp.session.close` runs no close hook and reports nothing
+  (`wmp-core/src/peer.rs:1605-1613`; `main`'s `:1594`). The review's scenario: "the first read
+  fails transiently; `session_close` removes the session; the second read answers `Ok(None)`;
+  flows are forgotten and no close hook runs".
 
 ### Security
 
