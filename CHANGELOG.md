@@ -1394,6 +1394,8 @@ agreement:
 
 ### Fixed
 
+- A7 leaves ES256K out: jose-rs 0.13 verifies no ES256K, so `main`'s path refused such a
+  Request Object after the restart. The core path's refusal of it is final.
 - `direct_post.cwt` seals to the first key of HAIP §5's shape: `kty` `EC`, with 32-octet `x` and
   `y` (zkp_req §6.2; OpenID4VP 1.0 §8.3). It took a key of another shape, and the engine faulted
   after the consent and the proof. siros-openid4vp's `modes::p256_shaped` states the shape once.
