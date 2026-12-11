@@ -431,6 +431,15 @@ pub fn decrypt_encrypted_response(
     jwe_string: &str,
     key: &EphemeralResponseKey,
 ) -> Result<CredentialResponse, EncryptionError> {
+    decrypted(jwe_string, key)
+}
+
+/// The plaintext of a JWE-encrypted credential response, read as `T`, as
+/// [`decrypt_encrypted_response`] opens it.
+pub(crate) fn decrypted<T: serde::de::DeserializeOwned>(
+    jwe_string: &str,
+    key: &EphemeralResponseKey,
+) -> Result<T, EncryptionError> {
     // The JWE compact serialization: header.encrypted_key.iv.ciphertext.tag.
     // The encrypted_key part may be empty — ECDH-ES agrees on the CEK
     // directly and wraps nothing (RFC 7516 §5.2), as does `dir`.
@@ -482,9 +491,7 @@ pub fn decrypt_encrypted_response(
         .map_err(|err| EncryptionError::Decrypt(err.to_string()))?;
 
     // The decrypted plaintext is the credential response.
-    let response: CredentialResponse =
-        serde_json::from_slice(&plaintext).map_err(|_| EncryptionError::NotJson)?;
-    Ok(response)
+    serde_json::from_slice(&plaintext).map_err(|_| EncryptionError::NotJson)
 }
 
 /// Minimal base64url decoding.

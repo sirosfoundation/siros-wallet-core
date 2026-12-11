@@ -49,7 +49,8 @@ All notable changes to this workspace. The format follows
 - A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
   202 opens under the offered key. A plain 202 after an offered key is refused as
   `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
-  passed.
+  passed. An opened 202 that carries `c_nonce` or `invalid_nonce` retries with a fresh nonce, as
+  on `main`.
 - engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.

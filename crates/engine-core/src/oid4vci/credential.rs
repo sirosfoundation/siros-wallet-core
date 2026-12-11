@@ -723,33 +723,46 @@ pub async fn request_credential(
     // OpenID4VCI 1.0 §8.3: a Credential Response answers 200 with the credentials, or 202 when the
     // issuer defers them. Any other status is a Credential Error Response (§8.3.1).
     if response.status != 200 && response.status != 202 {
-        // The P0.6-verified rule: an error body carrying `invalid_nonce` —
-        // or any refreshed `c_nonce` — is retryable; everything else is
-        // terminal. The flow error is the caller's to send (the Go engine
-        // deliberately does not send one from the request helper).
+        // The flow error is the caller's to send (the Go engine deliberately does not send one
+        // from the request helper).
         if let Some(conflict) = conflict(&response) {
             return Err(conflict);
         }
         let body: serde_json::Value =
             serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
-        let c_nonce = body
-            .get("c_nonce")
-            .and_then(|v| v.as_str())
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned);
-        let is_invalid_nonce = body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .map(|e| e == "invalid_nonce")
-            .unwrap_or(false);
-        if is_invalid_nonce || c_nonce.is_some() {
-            return Err(CredentialError::InvalidNonce { c_nonce });
+        if let Some(retry) = nonce_retry(&body) {
+            return Err(retry);
         }
         return Err(CredentialError::Status(response.status));
     }
 
     let was_encrypted = super::encryption::is_encrypted_response("", &response.body);
-    let mut credential_response = opened(
+    // The deferred acceptance (OpenID4VCI 1.0 §8.3): 202 with a `transaction_id`, which the caller
+    // polls the deferred credential endpoint with. The opened body takes `main`'s nonce rule
+    // first, so a 202 that refreshes `c_nonce` retries. A 202 without a `transaction_id` stays an
+    // error.
+    if response.status == 202 {
+        let body: Value = opened(
+            host,
+            flow_id,
+            configuration_id,
+            offered,
+            &response.body,
+            was_encrypted,
+        )
+        .await?;
+        if let Some(retry) = nonce_retry(&body) {
+            return Err(retry);
+        }
+        let mut deferred: CredentialResponse =
+            serde_json::from_value(body).map_err(|_| CredentialError::NotJson)?;
+        deferred.encrypted = was_encrypted;
+        return match deferred.transaction_id {
+            Some(_) => Ok(deferred),
+            None => Err(CredentialError::Status(response.status)),
+        };
+    }
+    let mut credential_response: CredentialResponse = opened(
         host,
         flow_id,
         configuration_id,
@@ -761,15 +774,6 @@ pub async fn request_credential(
     // The encrypted-arrival flag (issue #59): the completion's
     // per-result `credential_response_encrypted` reads it.
     credential_response.encrypted = was_encrypted;
-
-    // The deferred acceptance (OpenID4VCI 1.0 §8.3): 202 with a `transaction_id`, which the caller
-    // polls the deferred credential endpoint with. A 202 without one stays an error.
-    if response.status == 202 {
-        return match credential_response.transaction_id {
-            Some(_) => Ok(credential_response),
-            None => Err(CredentialError::Status(response.status)),
-        };
-    }
 
     settled(
         credential_response,
@@ -1156,8 +1160,20 @@ fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
     Ok(base64url(thumbprint.as_bytes()))
 }
 
-/// A Credential Response's body, 200 or 202, as the response the request asked for. A JWE opens
-/// under the key the sent request offered. A plain body after an offered key is refused: once the
+/// The P0.6-verified rule, `main`'s: a body that carries `error` `invalid_nonce`, or any refreshed
+/// `c_nonce`, asks the caller to retry with a fresh nonce. `None` for another body.
+fn nonce_retry(body: &Value) -> Option<CredentialError> {
+    let c_nonce = body
+        .get("c_nonce")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    let is_invalid_nonce = body.get("error").and_then(Value::as_str) == Some("invalid_nonce");
+    (is_invalid_nonce || c_nonce.is_some()).then_some(CredentialError::InvalidNonce { c_nonce })
+}
+
+/// A Credential Response's body, 200 or 202, read as `T`. A JWE opens under the key the sent
+/// request offered. A plain body after an offered key is refused: once the
 /// request offers a key, the issuer encrypts the Credential Response, immediate or deferred
 /// (OpenID4VCI 1.0 §8.3).
 ///
@@ -1167,14 +1183,14 @@ fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
 /// [`CredentialError::PlainAfterKeyOffered`] for a plain body after one,
 /// [`CredentialError::Decrypt`] for a JWE that does not open, and [`CredentialError::NotJson`]
 /// for a body that is no credential response.
-async fn opened(
+async fn opened<T: serde::de::DeserializeOwned>(
     host: &dyn Host,
     flow_id: &str,
     configuration_id: &str,
     offered: Option<&super::encryption::NegotiatedResponseEncryption>,
     body: &[u8],
     encrypted: bool,
-) -> Result<CredentialResponse, CredentialError> {
+) -> Result<T, CredentialError> {
     if !encrypted {
         if offered.is_some() {
             return Err(CredentialError::PlainAfterKeyOffered);
@@ -1213,7 +1229,7 @@ async fn opened(
         // The legacy engine-held key: the in-process decrypt.
         let key = engine_encryption_key(&encryption.key)
             .map_err(|err| CredentialError::Decrypt(err.to_string()))?;
-        super::encryption::decrypt_encrypted_response(&jwe, key)
+        super::encryption::decrypted(&jwe, key)
             .map_err(|err| CredentialError::Decrypt(err.to_string()))
     }
 }

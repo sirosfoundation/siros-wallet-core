@@ -1103,6 +1103,31 @@ async fn a_c_nonce_carrying_error_body_triggers_the_retry_without_a_nonce_endpoi
     assert_eq!(http.calls("credential"), 2);
 }
 
+/// A 202 whose body refreshes `c_nonce` retries with that nonce, as `main` read it, before the
+/// `transaction_id` defers the credential.
+#[tokio::test]
+async fn a_deferred_acceptance_that_refreshes_the_nonce_retries() {
+    let http = RetryHttp {
+        error_body: br#"{"transaction_id":"tx-1","c_nonce":"fresh-1"}"#.to_vec(),
+        error_status: 202,
+        ..RetryHttp::fail_once()
+    };
+    let response = request_credential_with_retry(
+        &http,
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the retry issues");
+    assert_eq!(response.credential.as_deref(), Some("jwt-1"));
+    assert_eq!(http.calls("credential"), 2);
+}
+
 struct TestRng;
 impl engine_ports::Rng for TestRng {
     fn fill(&self, buf: &mut [u8]) -> bool {
