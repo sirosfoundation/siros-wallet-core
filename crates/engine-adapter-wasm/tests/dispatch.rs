@@ -5,6 +5,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use engine_adapter_wasm::dispatch::Dispatcher;
@@ -13,6 +14,11 @@ use engine_conformance::world::{
 };
 
 fn dispatcher(script: serde_json::Value) -> Dispatcher {
+    dispatcher_at(script, Arc::new(AtomicI64::new(1_700_000_000)))
+}
+
+/// The dispatcher whose page clock reads `now`.
+fn dispatcher_at(script: serde_json::Value, now: Arc<AtomicI64>) -> Dispatcher {
     let world = World::new(
         serde_json::from_value(script).unwrap_or_default(),
         serde_json::json!({}),
@@ -38,7 +44,7 @@ fn dispatcher(script: serde_json::Value) -> Dispatcher {
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
         }),
-        Arc::new(|| Ok(1_700_000_000)),
+        Arc::new(move || Ok(now.load(Ordering::SeqCst))),
         Arc::new(|bytes: &mut [u8]| {
             for (i, b) in bytes.iter_mut().enumerate() {
                 *b = i as u8;
@@ -409,6 +415,51 @@ async fn a_flow_without_a_negotiated_capability_refuses_31005() {
         "the data: {:?}",
         err.to_rpc().data
     );
+}
+
+/// Catches a start that skips the peer's session gate (wmp-core's `Peer::dispatch_flow_start`;
+/// core §10.3, #48). A start on an expired session answers `-31001`, and a start that names a
+/// session the store lacks answers `-31000`. Each client's session recovery keys on these answers.
+#[tokio::test]
+async fn a_start_on_a_lost_session_answers_the_sessions_error() {
+    let now = Arc::new(AtomicI64::new(1_700_000_000));
+    let dispatcher = dispatcher_at(serde_json::json!([]), Arc::clone(&now));
+    let create = dispatcher
+        .request(
+            "wmp.session.create",
+            &serde_json::json!({
+                "wmp": {"version": "0.1", "sender": "wasm-test"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"},
+                "ttl": 60
+            }),
+        )
+        .await
+        .expect("the session creates");
+    let session_id = create["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned();
+    // The session's 60 seconds have passed.
+    now.store(1_700_000_061, Ordering::SeqCst);
+    for (session, code) in [(session_id.as_str(), -31001), ("no-such-session", -31000)] {
+        let err = dispatcher
+            .request(
+                "wmp.flow.start",
+                &serde_json::json!({
+                    "wmp": {"version": "0.1", "session_id": session},
+                    "flow_id": format!("flow-gate{code}"), "flow_type": "oid4vci", "params": {}
+                }),
+            )
+            .await
+            .expect_err("the gate refuses");
+        assert_eq!(
+            err.to_rpc().code,
+            code,
+            "{session}: {:?}",
+            err.to_rpc().data
+        );
+    }
 }
 
 #[tokio::test]

@@ -96,9 +96,8 @@ impl Dispatcher {
         ));
         let peer = wmp_core::peer::PeerBuilder::new(session_handler.clone())
             .session_store(store.clone())
-            // #48: the flow-start capability gate's session-expiry check —
-            // a start naming an expired session answers -31001 instead of
-            // running against a dead record.
+            // The peer's own flow-start gate reads this clock. The dispatcher hands each start
+            // to the runtime, so `Dispatcher::admit_start` applies the same gate.
             .clock(clock.clone())
             // The Longfellow zkp proofs are ~620KB; the JWE-wrapped
             // presentation is ~1.1MB. The default 1MB peer message cap
@@ -198,6 +197,7 @@ impl Dispatcher {
             }
             ("wmp.flow.start", _) => {
                 let params: FlowStartParams = Self::typed(params)?;
+                self.admit_start(&ctx, &params)?;
                 self.runtime
                     .start_flow(&ctx, &params)
                     .await
@@ -307,6 +307,46 @@ impl Dispatcher {
         }
         self.store.create(session).map_err(|_| internal())?;
         Ok(())
+    }
+
+    /// The session half of the peer's flow-start gate (wmp-core's `Peer::dispatch_flow_start`;
+    /// core §10.3, #48), for a start of a type whose family needs a capability:
+    /// - a start on an expired session answers `-31001`;
+    /// - a start that names a session the store lacks answers `-31000`.
+    ///
+    /// The runtime then applies the capability half. It answers `-31005` for a type no family
+    /// registers, for a start that names no session, and for a session without the capability.
+    ///
+    /// # Errors
+    ///
+    /// `-31001` or `-31000`, each with the start's `session_id` and the `capability` in `data`.
+    fn admit_start(
+        &self,
+        ctx: &RequestContext,
+        params: &FlowStartParams,
+    ) -> Result<(), DispatchError> {
+        let Some(need) = self
+            .runtime
+            .required_capability(&params.flow_type)
+            .filter(|need| !need.is_empty())
+        else {
+            return Ok(());
+        };
+        let code = match &ctx.session {
+            Some(session) if session.is_expired(self.now.load(Ordering::SeqCst)) => {
+                wmp_core::error::ERR_SESSION_EXPIRED
+            }
+            None if !params.wmp.session_id.is_empty() => wmp_core::error::ERR_SESSION_NOT_FOUND,
+            _ => return Ok(()),
+        };
+        Err(HandlerError::Rpc(RpcError::new(
+            code,
+            Some(serde_json::json!({
+                "session_id": params.wmp.session_id,
+                "capability": need,
+            })),
+        ))
+        .into())
     }
 
     /// Deserializes the typed params, refusing malformed input the way

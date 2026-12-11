@@ -327,6 +327,13 @@ impl FlowRuntime {
         Ok(())
     }
 
+    /// The capability a start of `flow_type` needs (core §6.5 item 2, §10.3): empty when its
+    /// family needs none. `None` when no family registers the type.
+    pub fn required_capability(&self, flow_type: &str) -> Option<String> {
+        self.lookup(flow_type)
+            .map(|handler| handler.required_capability(flow_type))
+    }
+
     /// Handles a `wmp.flow.start`: finds the family, checks the capability
     /// gate, and runs the start.
     pub async fn start_flow(

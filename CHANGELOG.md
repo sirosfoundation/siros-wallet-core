@@ -92,9 +92,9 @@ agreement:
   client's to persist".
 - Should a failed write of a session's record to the page's `kv` roll back the session method's
   change? The method changes the memory store first. It then answers `-32603` and keeps the change
-  (`engine-adapter-wasm/src/dispatch.rs:169-170`, `:174-176`, `:251`).
+  (`engine-adapter-wasm/src/dispatch.rs:168-169`, `:173-175`, `:251`).
 - Is one read of the page's clock per request the right grain? The wasm engine reads it at the
-  start of each request (`engine-adapter-wasm/src/lib.rs:243`; `dispatch.rs:148`).
+  start of each request (`engine-adapter-wasm/src/lib.rs:243`; `dispatch.rs:147`).
 - #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
   replay decision O1.
 - An empty `sessions.json` stops the server's start, as a file that does not parse does. `main`
@@ -167,6 +167,14 @@ Each change has one correct form, and each needs Leif Johansson's agreement:
 - engine-adapter-server's `tests/valkey_stores.rs` builds under the `valkey` feature alone
   (`required-features`). It names that feature's stores, so a plain
   `cargo check --workspace --all-targets` failed.
+- engine-adapter-wasm's dispatcher applies the session half of the peer's flow-start gate
+  (core §10.3, #48; `engine-adapter-wasm/src/dispatch.rs`, `admit_start`):
+  - a start on an expired session answers `-31001`;
+  - a start that names a missing session answers `-31000`.
+
+  `main`'s wasm dispatcher hands the start to the runtime directly (`main`'s
+  `engine-adapter-wasm/src/dispatch.rs:148-155`). There, a start runs on an expired session, and
+  a missing session answers `-31005`.
 
 #### The release candidate's WMP fixes that `main`'s code replaced
 
@@ -291,9 +299,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   key, as `main` did.
 - What should a `wmp.flow.start` answer's `wmp.version` carry? Each flow family answers
   `Metadata::default()`, so the version is "" (`engine-core/src/oid4vci/mod.rs:615`, `:646`;
-  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:332`).
+  `engine-oid4vp/src/flow.rs:128`). The runtime passes it on (`engine-core/src/runtime.rs:339`).
 - Does one constant principal fit WMP's model? The page drives the WMP methods as `wasm-wallet`,
-  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:330`).
+  without TAC (`engine-adapter-wasm/src/dispatch.rs:26`, `:370`).
 
 ### Security
 
