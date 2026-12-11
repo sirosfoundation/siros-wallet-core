@@ -534,6 +534,10 @@ These points wait for Leif Johansson, and this release changes no code for them:
 
 ### Added
 
+- siros-zkp-req-wasm's `reviewZkpReqRequest` reviews a `zkp_req` credential query before the
+  host holds a credential (#225). It answers the options, or the first rule the query breaks and
+  where. siros-zkp-req's `review_request` and the `zkp_req` plug-in read each request with one
+  function, `read_request`.
 - siros-brainpool verifies ECDSA on brainpoolP320r1 and brainpoolP512r1 (RFC 5639 §3.5, §3.7).
   ISO/IEC 18013-5 lists both curves for an mdoc's device key, and no RustCrypto crate implements
   either.

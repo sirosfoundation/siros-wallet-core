@@ -13,6 +13,10 @@ pub(crate) trait Json: Sized {
     fn elements(&self) -> Option<&[Self]>;
     /// The text, when the value is a string.
     fn text(&self) -> Option<&str>;
+    /// Whether the value is an object.
+    fn is_object(&self) -> bool;
+    /// The member `name`, when the value is an object that holds it.
+    fn member(&self, name: &str) -> Option<&Self>;
 }
 
 impl Json for Value {
@@ -23,6 +27,14 @@ impl Json for Value {
     fn text(&self) -> Option<&str> {
         self.as_str()
     }
+
+    fn is_object(&self) -> bool {
+        Value::is_object(self)
+    }
+
+    fn member(&self, name: &str) -> Option<&Self> {
+        self.as_object().and_then(|object| object.get(name))
+    }
 }
 
 impl Json for Node<'_> {
@@ -32,6 +44,14 @@ impl Json for Node<'_> {
 
     fn text(&self) -> Option<&str> {
         self.as_str()
+    }
+
+    fn is_object(&self) -> bool {
+        self.as_object().is_some()
+    }
+
+    fn member(&self, name: &str) -> Option<&Self> {
+        self.as_object().and_then(|object| object.get(name))
     }
 }
 

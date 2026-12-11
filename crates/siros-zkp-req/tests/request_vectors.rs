@@ -12,11 +12,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use serde_json::value::RawValue;
-use serde_json::{json, Value};
-use siros_openid4vp::refusal::Refusal;
-use siros_openid4vp::request::Query;
-use siros_zkp_req::{ReqSets, RequestRule, ZkpFormats, ZkpReqQuery};
+use serde_json::Value;
+use siros_zkp_req::review_request;
 
 /// A JSON member, or the JSON a text member holds; text that is not JSON reads as `null`.
 fn member(vector: &Value, value_key: &str, text_key: &str) -> Value {
@@ -27,51 +24,11 @@ fn member(vector: &Value, value_key: &str, text_key: &str) -> Value {
     }
 }
 
-fn rule_json(rule: RequestRule) -> Value {
-    let mut out = json!({"error": rule.code()});
-    match rule {
-        RequestRule::ItemNotObject { item }
-        | RequestRule::ItemMemberUnknown { item }
-        | RequestRule::FnIdInvalid { item, .. }
-        | RequestRule::ParamsNotObject { item }
-        | RequestRule::ReturnInvalid { item, .. }
-        | RequestRule::ReturnRepeated { item } => out["item"] = item.value().into(),
-        RequestRule::OptionInvalid { option, .. } => out["option"] = option.value().into(),
-        _ => {}
-    }
-    out
-}
-
-/// The vectors' code of a rule of the core's DCQL reader (OpenID4VP 1.0, Section 6).
-fn dcql_code(refusal: &Refusal) -> &'static str {
-    match refusal.rule().id() {
-        "err.openid4vp.dcql.query_id" => "query_id_empty",
-        _ => "dcql_malformed",
-    }
-}
-
+/// The library's review of a vector's request, in the vectors' shape.
 fn verdict(vector: &Value) -> Value {
     let query = member(vector, "query", "query_text");
     let metadata = member(vector, "client_metadata", "client_metadata_text");
-    let dcql = RawValue::from_string(json!({ "credentials": [query] }).to_string()).unwrap();
-    let query = match Query::read_all(&dcql) {
-        Ok(queries) => queries.into_iter().next().unwrap(),
-        Err(refusal) => return json!({"error": dcql_code(&refusal)}),
-    };
-    let parsed = match ZkpReqQuery::parse(&query) {
-        Ok(parsed) => parsed,
-        Err(rule) => return rule_json(rule),
-    };
-    if let Err(rule) = ZkpFormats::from_client_metadata(&metadata) {
-        return rule_json(rule);
-    }
-    let options: Vec<Vec<usize>> = parsed
-        .options()
-        .iter()
-        .map(|o| o.items().iter().map(|i| i.value()).collect())
-        .collect();
-    let req_sets = parsed.req_sets() == ReqSets::Present;
-    json!({"valid": {"options": options, "req_sets": req_sets}})
+    review_request(&query, &metadata).to_json()
 }
 
 #[test]

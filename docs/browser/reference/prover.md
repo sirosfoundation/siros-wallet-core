@@ -18,6 +18,7 @@ Bytes cross the module boundary as `Uint8Array`.
 | `ZkpPresenter` | class | The presentation steps, for a page that builds the `zkp_req` presentation itself. |
 | `JsProofJob`, `JsProofOutput` | classes | A proof job and a proof, between the presenter's steps. |
 | `vpTokenJson` | function | Writes a `vp_token` of `zkp_req` presentations. |
+| `reviewZkpReqRequest` | function | Reviews a `zkp_req` credential query before the page looks for a credential. |
 | `credentialUsable` | function | Checks whether a held nym_auth mdoc can present now. |
 | `seedCommits` | function | Checks a delivered seed against the credential's commitment. |
 
@@ -185,6 +186,59 @@ It throws with `kind` `host` and one of these codes:
 - `query_id_repeated` for a `query_id` that appears twice;
 - `presentation_not_cbor` for bytes that are not one CBOR item;
 - `presentation_member` for a presentation with a missing, unknown or mistyped member.
+
+## `reviewZkpReqRequest(query, clientMetadata)`
+
+```ts
+declare function reviewZkpReqRequest(
+  query: object | null | undefined,
+  clientMetadata: object | null | undefined,
+):
+  | { valid: { options: number[][]; req_sets: boolean } }
+  | { error: string; item?: number; option?: number };
+```
+
+Reviews one `zkp_req` credential query of a request, with the request's `client_metadata`. A page
+calls it before it looks for a credential, so it needs no credential, seed or key. `null` and
+`undefined` stand for an absent argument.
+
+It answers in one of two forms:
+
+- `{valid: {options, req_sets}}` for a request that follows the rules. `options` lists each
+  option's `_req` indexes, in the verifier's order of preference. A query without `_req_sets`
+  offers one option, which holds every item. `req_sets` tells whether the query has `_req_sets`.
+- `{error, item?, option?}` for a refused request. `error` names the first rule that the request
+  breaks. `item` is the index of the `_req` item that the rule names, and `option` the index of
+  the `_req_sets` option.
+
+A refused request returns its answer. The answer's `error` is one of these codes:
+
+| `error` | Position | Cause |
+| --- | --- | --- |
+| `dcql_malformed` | | The query is no object, or it breaks a DCQL rule of OpenID4VP 1.0, Section 6. |
+| `query_id_empty` | | The query's `id` is no DCQL identifier. |
+| `claim_sets_without_claims` | | The query has `claim_sets` without `claims`. |
+| `format_not_zkp_req` | | The query's `format` is not `zkp_req`. |
+| `claims_present` | | The query has `claims`. |
+| `source_format_invalid` | | `meta.source_format` is absent, empty or no string. |
+| `type_value_invalid` | | The `meta` member of the source format breaks its rule, such as `doctype_value`. |
+| `req_invalid` | | `_req` is absent, empty or no array. |
+| `item_not_object` | `item` | The item is no object. |
+| `item_member_unknown` | `item` | The item has a member other than `fn_id`, `params` and `return`. |
+| `fn_id_invalid` | `item` | `fn_id` is absent, or no function identifier. |
+| `params_not_object` | `item` | `params` is no object. |
+| `return_invalid` | `item` | `return` is no non-empty string of ASCII letters, digits, `_` and `-`. |
+| `return_repeated` | `item` | `return` repeats the handle of an earlier item. |
+| `req_sets_invalid` | | `_req_sets` is no non-empty array. |
+| `option_invalid` | `option` | The option is no non-empty array of `_req` indexes, each at most once. |
+| `formats_missing` | | `clientMetadata` has no object at `vp_formats_supported.zkp_req`. |
+| `proof_backend_values_invalid` | | `proof_backend_values` is no non-empty array of strings. |
+| `system_id_values_invalid` | | `system_id_values` is no non-empty array of strings. |
+
+It throws with `kind` `host` and one of these codes:
+- `query_not_json` or `client_metadata_not_json` for an argument that does not read as JSON, such
+  as a function;
+- `answer_not_serialized` for an answer that does not serialize.
 
 ## `credentialUsable(credential)`
 

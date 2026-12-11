@@ -7,7 +7,8 @@
 //! - nym_auth 0.7's decoy-digest layout: the rulebook's vector,
 //!   `expected.pseudonyms_aes128.known-offender-matching-ssc`.
 //!
-//! The refusal table holds one fixture per rule the plug-in adds.
+//! The refusal table holds one fixture per rule the plug-in adds. The standard flow and
+//! `review_request` give each request vector of siros-zkp-req one verdict.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,6 +20,8 @@
 mod support;
 
 use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -55,6 +58,7 @@ use siros_zkp_catalogues::testing::v07::{client_metadata07, query07, vectors};
 use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
 use siros_zkp_catalogues::wire::ProofAnswer;
+use siros_zkp_req::{review_request, RequestReview, RulePosition};
 use support::*;
 
 siros_testkit::test_host! {
@@ -736,5 +740,135 @@ fn semantic_without_fact(holding: &Holding) {
     assert_eq!(
         result(&bytes, "nym").as_bytes().unwrap().as_slice(),
         expected_pseudonym(&SEED, &format!("semantic_id:{identifier}"))
+    );
+}
+
+/// What the core's flows answer for a request, read at the protocol layer.
+#[derive(Debug)]
+enum Phase1 {
+    /// The DCQL reader or the plug-in refuses it under a rule of DCQL or of `zkp_req`.
+    Refused(RequestReview),
+    /// Phase 1 accepts it, with these options of its one query.
+    Accepted(Vec<Vec<usize>>),
+    /// The plug-in refuses it under a later rule: of the core's numbering, of the catalogue or of
+    /// nym_auth's policy.
+    Later,
+}
+
+/// A JSON member of a request vector, or the JSON its text member holds. Text that is not JSON
+/// reads as `null`, as the vectors' README states.
+fn vector_member(vector: &Value, value_key: &str, text_key: &str) -> Value {
+    match (vector.get(value_key), vector.get(text_key)) {
+        (Some(value), _) => value.clone(),
+        (None, Some(Value::String(text))) => serde_json::from_str(text).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// The request vectors' `client_metadata`, with the response key that `direct_post.jwt` needs.
+/// `null` states no metadata.
+fn with_response_key(metadata: &Value) -> Value {
+    let mut stated = match metadata {
+        Value::Object(_) => metadata.clone(),
+        Value::Null => json!({}),
+        other => panic!("a vector's client_metadata is an object or null: {other}"),
+    };
+    stated["jwks"] = json!({"keys": [encryption_jwk()]});
+    stated
+}
+
+/// Phase 1 of the core's flows for the signed request of `query` and `metadata`. The request
+/// carries `state`, which a request by URI needs when a query waives holder binding (P7).
+fn phase1(query: &Value, metadata: &Value, registry: &Registry<Wallet>, host: &Wallet) -> Phase1 {
+    let mut object = request_object(query, NONCE);
+    object["client_metadata"] = with_response_key(metadata);
+    object["state"] = json!("review");
+    signed_object(&object).authenticated_in(registry, host, None, |authenticated| {
+        let request = match Request::authenticated(authenticated) {
+            Ok(request) => request,
+            Err(refused) => {
+                let [refusal] = refused.refusals() else {
+                    panic!("one refusal: {refused:?}");
+                };
+                let Err(read) = read_query(query, |_| ()) else {
+                    panic!("the DCQL reader reads the query: {refusal}");
+                };
+                assert_eq!(refusal.id(), read.id(), "the DCQL reader's rule");
+                return Phase1::Refused(RequestReview::dcql(refusal));
+            }
+        };
+        let refused = match Accepted::new(&request, registry) {
+            Ok(accepted) => {
+                return Phase1::Accepted(
+                    accepted
+                        .options(QueryIndex::new(0).unwrap())
+                        .iter()
+                        .map(|option| option.items().iter().map(|item| item.get()).collect())
+                        .collect(),
+                )
+            }
+            Err(refused) => refused,
+        };
+        let [refusal] = refused.refusals() else {
+            panic!("one refusal: {refused:?}");
+        };
+        if let Some(rule) = cause::<siros_zkp_req::RequestRule>(refusal) {
+            return Phase1::Refused(RequestReview::rule(rule));
+        }
+        let later = refusal.id() == QueryRule::Items.id()
+            || cause::<CatalogueRule>(refusal).is_some()
+            || cause::<RequestRefusal>(refusal).is_some();
+        assert!(later, "a refusal of no rule of the plug-in: {refusal}");
+        Phase1::Later
+    })
+}
+
+/// The standard flow and `reviewZkpReqRequest` judge a request with one reading, `read_request`.
+/// Each request vector of siros-zkp-req gets one verdict from both: the same refusal, or no
+/// refusal and the same options. The core routes a query by its `format`, so the plug-in reads no
+/// query of another format, and that vector is left out.
+#[test]
+fn the_flow_and_the_review_give_one_verdict() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../siros-zkp-req/tests/vectors/request");
+    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    paths.sort();
+    let registry = registry(VerifierIdForm::X509SanDns);
+    let host = host(NOW, &[]);
+    let other_format = RequestReview::Refused {
+        code: "format_not_zkp_req",
+        at: RulePosition::Query,
+    };
+    let mut judged = 0;
+    for path in &paths {
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let vector: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let query = vector_member(&vector, "query", "query_text");
+        let metadata = vector_member(&vector, "client_metadata", "client_metadata_text");
+        let review = review_request(&query, &metadata);
+        if review == other_format {
+            continue;
+        }
+        match (phase1(&query, &metadata, &registry, &host), &review) {
+            (Phase1::Refused(flow), review) => assert_eq!(&flow, review, "{name}"),
+            (Phase1::Accepted(flow), RequestReview::Valid { options, .. }) => {
+                assert_eq!(&flow, options, "{name}");
+            }
+            (Phase1::Later, RequestReview::Valid { .. }) => {}
+            (flow, review) => panic!("{name}: the flow gives {flow:?}, the review {review:?}"),
+        }
+        judged += 1;
+    }
+    assert_eq!(
+        judged + 1,
+        paths.len(),
+        "each vector but the one of another format"
     );
 }

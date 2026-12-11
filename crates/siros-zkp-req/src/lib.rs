@@ -16,6 +16,7 @@
 //! | [`structure`] | The Verifier's checks of a presentation, steps 1 to 5 | Section 4.1 |
 //! | `vp_token` (feature `vp-token`) | The presentations of a query in a JSON `vp_token` | Section 6.1 |
 //! | [`outcome`] | The error codes and the request rules | Section 5 |
+//! | [`review`] | A request read in one step, its verdict a code and a position | Sections 1.1 to 2.1, 5 |
 //! | `cwt` (feature `direct-post-cwt`) | The Response Mode `direct_post.cwt`, a mode plug-in | Section 6.2 |
 //!
 //! The wallet core, `siros-openid4vp`, reads DCQL, CBOR and JSON for it. A function catalogue,
@@ -53,6 +54,7 @@ pub mod member;
 pub mod outcome;
 pub mod presentation;
 pub mod query;
+pub mod review;
 pub mod select;
 pub mod structure;
 #[cfg(feature = "vp-token")]
@@ -72,6 +74,7 @@ pub use presentation::{
     Member, ProofContent, ProofEnvelope, Unsupported, ZkProof, ZkpPresentation, MAX_DEPTH,
 };
 pub use query::{CredentialType, QueryOption, ReqItem, ReqSets, ZkpReqQuery};
+pub use review::{read_request, review_request, RequestReview, RulePosition};
 pub use select::{usable_backend, PairRefusal, System};
 /// The mdoc document type a query names in `meta.doctype_value` (OpenID4VP 1.0, B.2.3):
 /// siros-mdoc's.

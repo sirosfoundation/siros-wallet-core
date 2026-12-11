@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use siros_zkp_catalogues::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
 use siros_zkp_catalogues::testing::read_query;
-use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
+use siros_zkp_req::{RequestReview, ZkpFormats, ZkpReqQuery};
 
 fn member(vector: &Value, value_key: &str, text_key: &str) -> Value {
     match (vector.get(value_key), vector.get(text_key)) {
@@ -52,13 +52,7 @@ fn verdict(vector: &Value) -> Value {
     let parsed = match read_query(&query, ZkpReqQuery::parse) {
         Ok(parsed) => parsed,
         // A rule of the core's DCQL reader (OpenID4VP 1.0, Section 6).
-        Err(refusal) => {
-            let code = match refusal.rule().id() {
-                "err.openid4vp.dcql.query_id" => "query_id_empty",
-                _ => "dcql_malformed",
-            };
-            return json!({ "error": code });
-        }
+        Err(refusal) => return RequestReview::dcql(&refusal).to_json(),
     };
     let parsed = match parsed {
         Ok(parsed) => parsed,

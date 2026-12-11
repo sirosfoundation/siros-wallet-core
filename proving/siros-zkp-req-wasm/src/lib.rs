@@ -1,6 +1,7 @@
 //! The `zkp_req` parts of the browser presenter, with the Longfellow and Vega provers, built
 //! with `wasm-pack build --target web` and run in a Web Worker. It proves on one thread.
 //!
+//! `reviewZkpReqRequest` reads a request before the host holds a credential.
 //! `obtainProver` obtains a system's circuit artifact from the page's Cache Storage and mirrors,
 //! and loads its prover (`circuits`). `ZkpProvers` holds the loaded systems: the v1 Longfellow
 //! and Vega systems, and nym_auth 0.7's decoy-digest and item-layout systems. Its byte loaders
@@ -118,6 +119,36 @@ fn host_detail(code: &str, detail: String) -> JsValue {
 
 fn from_js<T: for<'de> Deserialize<'de>>(value: JsValue, what: &str) -> Result<T, JsValue> {
     serde_wasm_bindgen::from_value(value).map_err(|_| host(what))
+}
+
+/// Reviews a `zkp_req` Credential Query and the `client_metadata` of its request. A host calls it
+/// before it looks for a credential, so it needs no credential, seed or key.
+///
+/// It answers `{valid: {options, req_sets}}` for a request that follows the rules. Each option
+/// lists its `_req` indexes, in the Verifier's order of preference. A refused request answers
+/// `{error, item?, option?}`. `error` is the code of the first rule it breaks, and `item` or
+/// `option` names where. A refusal is an answer, because a matcher declines many requests.
+/// `siros_zkp_req::review_request` reads the request, and its request vectors pin each case.
+///
+/// `null` and `undefined` read as JSON `null`. A `null` query breaks DCQL's rules, and `null`
+/// metadata breaks `zkp_req`, Section 1.2.
+///
+/// # Errors
+///
+/// Throws `{kind: "host"}` with `query_not_json` or `client_metadata_not_json` for a value that
+/// does not read as JSON, such as a function. It throws `answer_not_serialized` when the answer
+/// does not serialize.
+#[wasm_bindgen(js_name = reviewZkpReqRequest)]
+pub fn review_zkp_req_request(
+    query: JsValue,
+    client_metadata: JsValue,
+) -> Result<JsValue, JsValue> {
+    let query: serde_json::Value = from_js(query, "query_not_json")?;
+    let client_metadata: serde_json::Value = from_js(client_metadata, "client_metadata_not_json")?;
+    siros_zkp_req::review_request(&query, &client_metadata)
+        .to_json()
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|_| host("answer_not_serialized"))
 }
 
 /// The bytes the page gave for `system`'s artifact, once they match its pin.

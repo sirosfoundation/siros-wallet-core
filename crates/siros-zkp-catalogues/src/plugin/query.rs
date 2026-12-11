@@ -21,7 +21,7 @@ use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::Credential;
 use siros_syntax::AllOf;
 use siros_zkp_req::cwt::DirectPostCwt;
-use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
+use siros_zkp_req::{read_request, ZkpFormats, ZkpReqQuery};
 
 use super::option::NymOption;
 use super::registration::DOCUMENT;
@@ -74,8 +74,7 @@ impl<'q> Read<'q> {
         query: &'q Query<'q>,
         context: &QueryContext<'q>,
     ) -> Result<Self, AllOf<Refusal>> {
-        let parsed = ZkpReqQuery::parse(query).map_err(|rule| refused(QueryRule::ZkpReq(rule)))?;
-        let formats = ZkpFormats::from_member(context.supported())
+        let (parsed, formats) = read_request(query, context.supported())
             .map_err(|rule| refused(QueryRule::ZkpReq(rule)))?;
         let options = options(&parsed).ok_or_else(|| refused(QueryRule::Items))?;
         let nym = match NymAuthQuery::from_query(parsed)
