@@ -151,7 +151,7 @@ impl Host for ScriptedHost {
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, SdkError> {
-        Err(SdkError::Cannot("no named key".to_owned()))
+        Err(SdkError::Declined)
     }
 
     async fn request_attestation(

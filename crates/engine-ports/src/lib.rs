@@ -941,7 +941,8 @@ pub trait Host: Send + Sync {
     /// (the OID4VCI JWT proof's `jwk` and its RFC 7638 thumbprint
     /// `kid`). Keys always live in the app; the engine only ever sees
     /// the public JWK. [`HostError::Unsupported`], the default, says the
-    /// host exposes no signing key: the proof header then carries no key
+    /// host exposes no signing key. [`HostError::Declined`] says the holder
+    /// offers none. Either way the proof header carries no key
     /// identification. Every other error fails the issuance.
     async fn request_signing_key(
         &self,

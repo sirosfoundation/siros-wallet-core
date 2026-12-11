@@ -445,11 +445,11 @@ async fn requests_a_credential_with_the_host_signed_proof() {
     assert!(response.credential.is_some());
 }
 
-/// A host whose keystore fails the signing-key ask.
-struct LockedKeystoreHost;
+/// A host that refuses the signing-key ask with its error.
+struct RefusingKeystoreHost(fn() -> HostError);
 
 #[async_trait::async_trait]
-impl Host for LockedKeystoreHost {
+impl Host for RefusingKeystoreHost {
     async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
         Ok(SignResult {
             signature: vec![0xde, 0xad, 0xbe, 0xef],
@@ -459,7 +459,7 @@ impl Host for LockedKeystoreHost {
         &self,
         _params: engine_ports::SigningKeyParams,
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
-        Err(HostError::Cannot("the keystore is locked".to_owned()))
+        Err((self.0)())
     }
     async fn request_match(
         &self,
@@ -483,8 +483,9 @@ impl Host for LockedKeystoreHost {
 }
 
 /// A host that exposes no signing key answers `Unsupported`, and the proof goes out without a
-/// `jwk` (`FakeHost`, above). Any other failure of the ask fails the issuance: a proof without the
-/// key the host meant to name would bind the credential to no key the issuer can read.
+/// `jwk` (`FakeHost`, above). A holder that offers none answers `Declined`, with the same effect.
+/// Any other failure of the ask fails the issuance: a proof without the key the host meant to
+/// name would bind the credential to no key the issuer can read.
 #[tokio::test]
 async fn a_failed_signing_key_ask_fails_the_issuance() {
     let http = FakeHttp {
@@ -495,7 +496,7 @@ async fn a_failed_signing_key_ask_fails_the_issuance() {
     };
     let refused = request_credential(
         &http,
-        &LockedKeystoreHost,
+        &RefusingKeystoreHost(|| HostError::Cannot("the keystore is locked".to_owned())),
         &test_metadata(),
         &test_token(),
         "UniversityDegree",
@@ -512,6 +513,38 @@ async fn a_failed_signing_key_ask_fails_the_issuance() {
         http.sent.lock().expect("lock").is_empty(),
         "no request left"
     );
+}
+
+/// A declined signing-key ask sends the proof without a `jwk`, as `main` did for every refusal.
+/// engine-adapter-server reads a WMP client's rejection as `Declined`.
+#[tokio::test]
+async fn a_declined_signing_key_ask_issues_without_the_key() {
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"eyJhbGciOiJFUzI1NiJ9.payload.sig"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let issued = request_credential(
+        &http,
+        &RefusingKeystoreHost(|| HostError::Declined),
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the issuance");
+    assert!(issued.credential.is_some());
+    let request: Value = serde_json::from_slice(&http.last_sent()).expect("the request");
+    let jwt = request["proofs"]["jwt"][0].as_str().expect("the proof jwt");
+    let header = jwt.split('.').next().expect("the header");
+    let header: Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(header).expect("base64url"))
+            .expect("the JOSE header");
+    assert!(header.get("jwk").is_none(), "{header}");
 }
 
 #[tokio::test]

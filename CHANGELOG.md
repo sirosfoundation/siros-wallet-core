@@ -38,12 +38,14 @@ All notable changes to this workspace. The format follows
   Response to it is refused (§9.2), as the Credential Response is. `main` sent the
   `transaction_id` alone and accepted a plain answer.
 - A failed signing-key ask fails the issuance, where `main` sent the proof without key
-  identification. A host that exposes no key answers `HostError::Unsupported`, engine-ports'
-  default:
-  - an SDK app throws `SdkException.Cannot` or `Declined`, as before;
-  - a page leaves out the `signingKey` callback;
-  - a WMP client answers the `signing_key` ask with `{}`. engine-adapter-server reads a client's
-    rejection as `Declined`, which fails the issuance.
+  identification. Two answers still send the proof without a key, as on `main`:
+  - `HostError::Unsupported`, engine-ports' default: the host exposes no key. A page without the
+    `signingKey` callback answers it.
+  - `HostError::Declined`: the holder offers no key. An SDK app throws `SdkException.Declined`, a
+    page rejects with `{declined: true}`, and engine-adapter-server reads a WMP client's
+    rejection so.
+
+  An SDK app that throws `SdkException.Cannot` now fails the issuance.
 - A Credential Response of status 202 is read as one of status 200 (OpenID4VCI 1.0 §8.3). A JWE
   202 opens under the offered key. A plain 202 after an offered key is refused as
   `PlainAfterKeyOffered`. `main` read every 202 as plain JSON, so a JWE 202 failed and a plain one
@@ -189,10 +191,6 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `PrincipalGate::admit` (`wmp-core/src/principal_gate.rs:73`).
 - #362 rewrites `crates/wmp-mls/tests/vectors/wmp-mls-interop.json`. `main`'s 28e688b9 reverted
   the same rewrite, which a local suite run had made.
-- A WMP client that rejects the `signing_key` ask fails the issuance, where `main` sent the proof
-  without key identification. `RemoteHost` maps the rejection to `Declined`
-  (`engine-adapter-server/src/ports.rs:263`, `host_bridge.rs:444`). A client that answers `{}`
-  keeps `main`'s path.
 - engine-adapter-wasm's dispatch and the SDK's in-process `flow_action` skip the closed-set check
   of `select_credentials`, as `main` does (`engine-adapter-wasm/src/dispatch.rs:209`;
   `engine-adapter-sdk/src/engine.rs:429`).

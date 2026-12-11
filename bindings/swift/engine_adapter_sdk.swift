@@ -8165,9 +8165,10 @@ public protocol Host : AnyObject {
      * Asks the host for the public JWK of a named signing key, so the
      * engine can identify the key in the proof headers it builds. Keys
      * always live in the app; the engine only ever sees the public
-     * JWK. An app that throws `SdkException.Cannot` or `Declined` exposes
-     * no key, and the proofs carry no key identification. A transport or
-     * internal failure, or a `jwk` that is no JSON, fails the issuance.
+     * JWK. An app that throws `SdkException.Declined` offers no key, and
+     * the proofs carry no key identification. `SdkException.Cannot`, a
+     * transport or internal failure, or a `jwk` that is no JSON, fails the
+     * issuance.
      */
     func requestSigningKey(params: SigningKeyParams) async throws  -> SigningKeyResult
     
@@ -10729,7 +10730,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 25041) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 3140) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 11017) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_attestation() != 52881) {

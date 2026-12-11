@@ -442,8 +442,9 @@ pub async fn request_credential(
                 // answer names it; thread it into the sign ask so the host signs
                 // with the very key it handed over.
                 let mut answer_kid: Option<String> = None;
-                // A host that exposes no signing key answers `Unsupported`, and the proof header
-                // then names no key. Every other failure is the issuance's.
+                // A host that exposes no signing key answers `Unsupported`, and a holder that
+                // offers none answers `Declined`. The proof header then names no key, as on
+                // `main`. Every other failure is the issuance's.
                 let answer = match host
                     .request_signing_key(engine_ports::SigningKeyParams {
                         flow_id: flow_id.to_owned(),
@@ -458,7 +459,9 @@ pub async fn request_credential(
                     .await
                 {
                     Ok(answer) => Some(answer),
-                    Err(engine_ports::HostError::Unsupported) => None,
+                    Err(
+                        engine_ports::HostError::Unsupported | engine_ports::HostError::Declined,
+                    ) => None,
                     Err(err) => return Err(CredentialError::SigningKey(err.to_string())),
                 };
                 if let Some(answer) = answer {

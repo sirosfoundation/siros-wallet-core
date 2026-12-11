@@ -216,14 +216,11 @@ impl engine_ports::Host for HostBridge {
             fresh: params.fresh,
             algorithm: params.algorithm,
         };
-        let answer = match self.host.request_signing_key(params).await {
-            Ok(answer) => answer,
-            // The SDK's contract: an app that throws `Cannot` or `Declined` exposes no signing key.
-            Err(SdkError::Cannot(_) | SdkError::Declined) => {
-                return Err(engine_ports::HostError::Unsupported)
-            }
-            Err(err) => return Err(host_error(err)),
-        };
+        let answer = self
+            .host
+            .request_signing_key(params)
+            .await
+            .map_err(host_error)?;
         engine_ports::SigningKeyResult::try_from(answer).map_err(|err| {
             engine_ports::HostError::Cannot(format!(
                 "the signing key's jwk is not the engine's shape: {err}"
