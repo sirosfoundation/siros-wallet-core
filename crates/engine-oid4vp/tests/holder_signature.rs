@@ -19,6 +19,8 @@ use ecdsa::signature::hazmat::PrehashSigner as _;
 use engine_core::runtime::FlowHandler;
 use serde_json::{json, Value};
 use sha2::Digest as _;
+use siros_brainpool::p320::BrainpoolP320r1;
+use siros_brainpool::p512::BrainpoolP512r1;
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::json::Node;
 use siros_testkit::fixtures::Held;
@@ -127,6 +129,38 @@ impl Hash {
             Self::Sha512 => sha2::Sha512::digest(input).to_vec(),
         }
     }
+}
+
+/// An ECDSA key on a brainpool curve siros-brainpool defines, its signatures R ‖ S over the digest
+/// `D`, made by the ecdsa crate's RFC 6979 signing over the curve's arithmetic. No crate signs on
+/// these curves but the one under test; Wycheproof's vectors are siros-brainpool's oracle, and
+/// these rows check the engine's wiring of algorithm, curve and hash.
+macro_rules! brainpool_key {
+    ($curve:ty, $size:expr, $jose:expr, $cose:expr, $digest:ty) => {{
+        let d = elliptic_curve::NonZeroScalar::<$curve>::try_from(scalar($size).as_slice())
+            .expect("a scalar");
+        let point = elliptic_curve::sec1::ToSec1Point::to_sec1_point(
+            &elliptic_curve::PublicKey::<$curve>::from_secret_scalar(&d),
+            false,
+        );
+        let (x, y) = point.as_bytes()[1..].split_at($size);
+        Key {
+            public: Public::Ec {
+                jose: $jose,
+                cose: $cose,
+                x: x.to_vec(),
+                y: y.to_vec(),
+            },
+            signs: Arc::new(move |input: &[u8]| {
+                let (signature, _) = ecdsa::hazmat::sign_prehashed_rfc6979::<$curve, $digest>(
+                    &d,
+                    &<$digest>::digest(input),
+                    &[],
+                );
+                signature.to_bytes().to_vec()
+            }),
+        }
+    }};
 }
 
 /// An ECDSA key on the curve `C` from the crate itself, its signatures R ‖ S over `hash`.
@@ -309,7 +343,8 @@ async fn presented(
 
 /// Each holder algorithm the formats register: siros-sdjwt's `cnf.jwk` (RFC 7518 §3.4; RFC 8812
 /// §3.2; RFC 8037 §3.1; RFC 9864 §2.2; RFC 9964 §3) and siros-mdoc's `deviceKey` (RFC 9053 §2.1,
-/// §2.2; RFC 9864 §2.1, §2.2; RFC 9964 §8.1), ES256 on P-521 and ES512 on P-256 among them.
+/// §2.2; RFC 9864 §2.1, §2.2; RFC 9964 §8.1), ES256 on P-521, ES512 on P-256 and each brainpool
+/// curve of ISO/IEC 18013-5 among them.
 #[tokio::test]
 async fn each_holder_algorithm_verifies_and_a_forged_signature_ends_the_flow() {
     use Hash::{Sha256, Sha384, Sha512};
@@ -378,6 +413,30 @@ async fn each_holder_algorithm_verifies_and_a_forged_signature_ends_the_flow() {
             bp384(Sha384),
         ),
         ("mdoc ESB384", mdoc(-267, true), "ESB384", bp384(Sha384)),
+        (
+            "mdoc ES384, brainpoolP320r1",
+            mdoc(-35, false),
+            "ES384",
+            brainpool_key!(BrainpoolP320r1, 40, "brainpoolP320r1", 257, sha2::Sha384),
+        ),
+        (
+            "mdoc ESB320",
+            mdoc(-266, true),
+            "ESB320",
+            brainpool_key!(BrainpoolP320r1, 40, "brainpoolP320r1", 257, sha2::Sha384),
+        ),
+        (
+            "mdoc ES512, brainpoolP512r1",
+            mdoc(-36, false),
+            "ES512",
+            brainpool_key!(BrainpoolP512r1, 64, "brainpoolP512r1", 259, sha2::Sha512),
+        ),
+        (
+            "mdoc ESB512",
+            mdoc(-268, true),
+            "ESB512",
+            brainpool_key!(BrainpoolP512r1, 64, "brainpoolP512r1", 259, sha2::Sha512),
+        ),
         ("mdoc EdDSA, Ed25519", mdoc(-8, false), "EdDSA", ed25519()),
         ("mdoc Ed25519", mdoc(-19, true), "Ed25519", ed25519()),
         ("mdoc EdDSA, Ed448", mdoc(-8, false), "EdDSA", ed448()),

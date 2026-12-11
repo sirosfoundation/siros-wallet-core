@@ -9,14 +9,15 @@
 //!   on secp256k1 (RFC 8812 §3.2); EdDSA on Ed25519 or Ed448 (RFC 8037 §3.1); Ed25519 and Ed448
 //!   on their curves (RFC 9864 §2.2); ML-DSA-44, ML-DSA-65 and ML-DSA-87 on an AKP key (RFC 9964
 //!   §3).
-//! - a `COSE_Key` (RFC 9052 §7): ES256, ES384 and ES512 on each EC2 curve the engine computes on
-//!   (RFC 9053 §2.1); ESP256, ESP384, ESP512, ESB256 and ESB384 on their curve (RFC 9864 §2.1);
-//!   EdDSA, Ed25519 and Ed448 as for a JWK; the ML-DSA sets on an AKP key (RFC 9964 §8.1).
+//! - a `COSE_Key` (RFC 9052 §7): ES256, ES384 and ES512 on each EC2 curve of ISO/IEC 18013-5
+//!   Table 22 (RFC 9053 §2.1); ESP256, ESP384, ESP512, ESB256, ESB320, ESB384 and ESB512 on their curve
+//!   (RFC 9864 §2.1); EdDSA, Ed25519 and Ed448 as for a JWK; the ML-DSA sets on an AKP key
+//!   (RFC 9964 §8.1).
 //!
 //! ECDSA's signature is R ‖ S, each of the curve's size (RFC 7518 §3.4; RFC 9053 §2.1). Its hash
 //! becomes an integer as FIPS 186-5 §6.4.1 says: truncated to the order's bits, or zero-padded,
-//! so ES256 verifies on P-521 too. No implementation the engine links computes on
-//! brainpoolP320r1 or brainpoolP512r1, so a key on either is unverifiable.
+//! so ES256 verifies on P-521 too. ECDSA on brainpoolP320r1 and brainpoolP512r1, which no
+//! RustCrypto crate implements, is siros-brainpool's.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -47,12 +48,6 @@ pub enum Unverifiable {
         alg: String,
         /// The key's type, curve or parameter set.
         key: String,
-    },
-    /// A curve on which no implementation the engine links computes ECDSA.
-    #[error("the engine computes no ECDSA on {curve}")]
-    Curve {
-        /// The curve's name.
-        curve: &'static str,
     },
     /// The key does not read: a member absent or malformed, a `COSE_Key` its reader refuses, or a
     /// point off its curve.
@@ -441,7 +436,9 @@ enum Ecdsa {
     P521(EcdsaKey<p521::NistP521>),
     Secp256k1(EcdsaKey<k256::Secp256k1>),
     BrainpoolP256r1(EcdsaKey<bp256::BrainpoolP256r1>),
+    BrainpoolP320r1(EcdsaKey<siros_brainpool::p320::BrainpoolP320r1>),
     BrainpoolP384r1(EcdsaKey<bp384::BrainpoolP384r1>),
+    BrainpoolP512r1(EcdsaKey<siros_brainpool::p512::BrainpoolP512r1>),
 }
 
 impl Ecdsa {
@@ -458,13 +455,14 @@ impl Ecdsa {
             Curve::BrainpoolP256r1 => {
                 Self::BrainpoolP256r1(EcdsaKey::from_sec1_bytes(sec1).map_err(off)?)
             }
+            Curve::BrainpoolP320r1 => {
+                Self::BrainpoolP320r1(EcdsaKey::from_sec1_bytes(sec1).map_err(off)?)
+            }
             Curve::BrainpoolP384r1 => {
                 Self::BrainpoolP384r1(EcdsaKey::from_sec1_bytes(sec1).map_err(off)?)
             }
-            Curve::BrainpoolP320r1 | Curve::BrainpoolP512r1 => {
-                return Err(Unverifiable::Curve {
-                    curve: curve.name(),
-                });
+            Curve::BrainpoolP512r1 => {
+                Self::BrainpoolP512r1(EcdsaKey::from_sec1_bytes(sec1).map_err(off)?)
             }
         })
     }
@@ -481,7 +479,9 @@ impl Ecdsa {
                 verified(key, prehash, signature.normalize_s())
             }
             Self::BrainpoolP256r1(key) => verified(key, prehash, parsed(signature)?),
+            Self::BrainpoolP320r1(key) => verified(key, prehash, parsed(signature)?),
             Self::BrainpoolP384r1(key) => verified(key, prehash, parsed(signature)?),
+            Self::BrainpoolP512r1(key) => verified(key, prehash, parsed(signature)?),
         }
     }
 }

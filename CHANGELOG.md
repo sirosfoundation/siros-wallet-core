@@ -204,10 +204,10 @@ agreement:
   the core's `SignAsk` carries the credential's holder key (`HolderKey`): an SD-JWT VC's
   `cnf.jwk`, or an mdoc's encoded `deviceKey`. engine-oid4vp checks the host's signature under it
   before the core reads it, through engine-host-match's `signature`, for every algorithm the
-  formats register: ES256, ES384, ES512, ESP256, ESP384, ESP512, ESB256, ESB384, ES256K, EdDSA,
-  Ed25519, Ed448 and the three ML-DSA sets. A signature that does not verify ends the flow with an
-  error, and no presentation leaves. The registration refuses a bound credential whose holder key
-  the check cannot read, such as a device key on brainpoolP320r1 or brainpoolP512r1
+  formats register: ES256, ES384, ES512, ESP256, ESP384, ESP512, ESB256, ESB320, ESB384, ESB512,
+  ES256K, EdDSA, Ed25519, Ed448 and the three ML-DSA sets. A signature that does not verify ends
+  the flow with an error, and no presentation leaves. The registration refuses a bound credential
+  whose holder key the check cannot read, such as a device key off its curve
   (`ProjectionError::HolderKey`). siros-testkit's stand-in issuers bind a P-256 or P-384
   credential to its test holder keys (`siros_testkit::holder`), and `issue_bound` binds one to a
   key the test made.
@@ -231,6 +231,16 @@ agreement:
 
 ### Added
 
+- siros-brainpool verifies ECDSA on brainpoolP320r1 and brainpoolP512r1 (RFC 5639 §3.5, §3.7).
+  ISO/IEC 18013-5 lists both curves for an mdoc's device key, and no RustCrypto crate implements
+  either.
+  - It builds each curve as RustCrypto's bp256 and bp384 0.14 do: primefield's field elements,
+    primeorder's point arithmetic and ecdsa's verification, at the versions the lock holds.
+  - Wycheproof's vectors gate it, vendored under `crates/siros-brainpool/tests/data/wycheproof/`.
+    Each of the 431 valid cases verifies, and each of the 617 invalid cases is refused.
+  - engine-host-match's holder check verifies a device key on either curve. The key signs under
+    ES256, ES384 or ES512 (RFC 9053 §2.1), or under its curve's ESB320 or ESB512 (RFC 9864 §2.1).
+  - A credential bound to either curve registers and presents, as on `main`.
 - OpenID4VP 1.0's `redirect_uri` Client Identifier Prefix (§5.9.3) on the core path. `main`
   refuses it on both of its paths.
   - siros-openid4vp's `RedirectUri` is a core component the registry takes

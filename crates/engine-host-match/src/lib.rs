@@ -269,8 +269,8 @@ pub enum ProjectionError {
         #[source]
         cause: siros_ts12::ComposeError,
     },
-    /// The engine verifies no signature of the credential's holder key: its algorithm, its
-    /// curve, or its key ([`signature::SignatureCheck::of`]). The host's signature would end its
+    /// The engine verifies no signature of the credential's holder key: its algorithm, or its
+    /// key ([`signature::SignatureCheck::of`]). The host's signature would end its
     /// presentation after the End-User's consent.
     #[error("credential {credential}: its holder key: {cause}")]
     HolderKey {

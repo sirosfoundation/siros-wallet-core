@@ -87,6 +87,8 @@ bp384 = { version = "0.14", default-features = false, features = ["arithmetic", 
 ed25519-dalek = { version = "3", default-features = false }
 ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["signing"] }
 ml-dsa = { version = "0.1.2", default-features = false }
+elliptic-curve = { version = "0.14", default-features = false, features = ["arithmetic", "sec1"] }
+siros-brainpool = { workspace = true }
 siros-testkit = { workspace = true, features = ["paso"] }
 # nym_auth 0.7's vectors, the test prover and its verifier, and the Verifier's checks.
 siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }

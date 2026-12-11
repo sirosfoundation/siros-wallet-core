@@ -894,6 +894,7 @@ dependencies = [
  "p384 0.14.0",
  "p521",
  "sha2 0.11.1",
+ "siros-brainpool",
  "siros-mdoc",
  "siros-openid4vp",
  "siros-sdjwt",
@@ -2726,6 +2727,16 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "siros-brainpool"
+version = "0.1.0"
+dependencies = [
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder 0.14.0",
+]
 
 [[package]]
 name = "siros-consent-ui"

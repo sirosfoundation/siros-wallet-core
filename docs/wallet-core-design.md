@@ -7333,7 +7333,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
-| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
+| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials; siros-brainpool, for a holder's signature on brainpoolP320r1 and brainpoolP512r1 |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
@@ -7861,12 +7861,14 @@ not grow.
   algorithm the formats register:
   - ES256, ES384 and ES512, on their JOSE curve for a JWK and on each EC2 curve for a `COSE_Key`
     (RFC 7518 §3.4; RFC 9053 §2.1);
-  - ESP256, ESP384, ESP512, ESB256, ESB384 (RFC 9864 §2.1) and ES256K (RFC 8812 §3.2);
+  - ESP256, ESP384, ESP512, ESB256, ESB320, ESB384, ESB512 (RFC 9864 §2.1) and ES256K
+    (RFC 8812 §3.2);
   - EdDSA, Ed25519 and Ed448 (RFC 8037 §3.1; RFC 9864 §2.2);
   - ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964).
 
-  No implementation the engine links computes on brainpoolP320r1 or brainpoolP512r1. The
-  registration refuses a bound credential whose holder key the check cannot read
+  siros-brainpool computes ECDSA on brainpoolP320r1 and brainpoolP512r1, which no RustCrypto crate
+  implements. It builds each curve as RustCrypto's bp256 and bp384 do, and Wycheproof's vectors
+  gate it. The registration refuses a bound credential whose holder key the check cannot read
   (`ProjectionError::HolderKey`), so no check fails after the consent. A signature that does not
   verify ends the flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`

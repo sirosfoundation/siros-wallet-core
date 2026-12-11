@@ -976,14 +976,13 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_reserved() 
     assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
 }
 
-/// A bound credential whose holder key the engine verifies no signature under registers as
-/// unusable, naming the key. No implementation the engine links computes ECDSA on
-/// brainpoolP320r1, so an mdoc whose device key signs ES384 there (RFC 9053 §2.1, §7.1) would
-/// end its presentation after the End-User's consent.
+/// A bound credential whose holder key does not read registers as unusable, naming the key: the
+/// engine would verify the host's signature under it after the End-User's consent. An mdoc's
+/// device key with zero coordinates is no point of P-521 (RFC 9053 §7.1.1; SEC 1 §2.3.4).
 #[test]
-fn a_holder_key_the_engine_cannot_verify_under_is_refused_at_registration() {
+fn a_holder_key_off_its_curve_is_refused_at_registration() {
     let view = Node::parse(
-        r#"{"type": "org.iso.18013.5.1.mDL", "metadata": {}, "values": {"org.iso.18013.5.1": {"given_name": "Jane"}}, "issuer_alg": -7, "device_alg": -35, "device_curve": "brainpoolP320r1"}"#,
+        r#"{"type": "org.iso.18013.5.1.mDL", "metadata": {}, "values": {"org.iso.18013.5.1": {"given_name": "Jane"}}, "issuer_alg": -7, "device_alg": -36, "device_curve": "P-521"}"#,
     )
     .expect("a view");
     let issued = siros_testkit::issuer::issue_chained(&view, &chain()).expect("an mdoc");
@@ -1005,11 +1004,8 @@ fn a_holder_key_the_engine_cannot_verify_under_is_refused_at_registration() {
     match registration {
         Some(Registration::Unusable(ProjectionError::HolderKey {
             credential,
-            cause: engine_host_match::signature::Unverifiable::Curve { curve },
-        })) => {
-            assert_eq!(credential, "mdl");
-            assert_eq!(curve, "brainpoolP320r1");
-        }
+            cause: engine_host_match::signature::Unverifiable::Key { .. },
+        })) => assert_eq!(credential, "mdl"),
         other => panic!("the registration refuses the holder key: {other:?}"),
     }
 }
