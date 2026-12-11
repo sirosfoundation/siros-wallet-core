@@ -310,11 +310,13 @@ async fn a_zkp_req_presentation_answers_over_direct_post_cwt() {
     }
 }
 
-/// Catches a `direct_post.cwt` key that zkp_req §6.2 does not pick: "The Wallet picks the
-/// Verifier's key as OpenID4VP 1.0, Section 8.3 says", the first `EC` key of HAIP §5's 32-octet
-/// coordinates. A key the rule passes over would fault after the consent and the proof. The
-/// oracle opens each body with the COSE code written from the RFCs, under the valid key's secret,
-/// and the Verifier's checks accept the presentation under that key's transcript.
+/// Catches a `direct_post.cwt` key or content encryption that zkp_req §6.2 does not pick. "The
+/// Wallet picks the Verifier's key as OpenID4VP 1.0, Section 8.3 says": the first `EC` key of
+/// HAIP §5's 32-octet coordinates. A key the rule passes over would fault after the consent and
+/// the proof. The content encryption is one the Verifier lists, under its COSE value "A128GCM 1,
+/// A192GCM 2, A256GCM 3". The oracle opens each body with the COSE code written from the RFCs,
+/// under the valid key's secret, and the Verifier's checks accept the presentation under that
+/// key's transcript.
 #[tokio::test]
 async fn direct_post_cwt_seals_to_section_8_3s_key() {
     let vector = &vectors()[0];
@@ -324,13 +326,28 @@ async fn direct_post_cwt_seals_to_section_8_3s_key() {
         .expect("base64url");
     short["x"] = json!(URL_SAFE_NO_PAD.encode(&x[1..]));
     short["kid"] = json!("a");
-    // The row, the Verifier's `jwks`, and the content encryption it lists.
-    let rows: [(&str, Vec<Json>, Option<&str>); 1] = [(
-        "a key of a 31-octet x before the valid key",
-        vec![short, verifier_key()],
-        None,
-    )];
-    for (row, keys, listed) in rows {
+    // The row, the Verifier's `jwks`, the content encryption it lists, and its COSE value.
+    let rows: [(&str, Vec<Json>, Option<&str>, i64); 3] = [
+        (
+            "a key of a 31-octet x before the valid key",
+            vec![short, verifier_key()],
+            None,
+            1,
+        ),
+        (
+            "A192GCM listed alone",
+            vec![verifier_key()],
+            Some("A192GCM"),
+            2,
+        ),
+        (
+            "A256GCM listed alone",
+            vec![verifier_key()],
+            Some("A256GCM"),
+            3,
+        ),
+    ];
+    for (row, keys, listed, cose) in rows {
         let mut metadata = zkp_metadata(vector);
         metadata["jwks"] = json!({ "keys": keys });
         if let Some(enc) = listed {
@@ -351,7 +368,8 @@ async fn direct_post_cwt_seals_to_section_8_3s_key() {
             "{row}: the core path"
         );
         let (_, body) = posted(&run);
-        let (_, kid, response) = open(&body, &verifier_secret());
+        let (alg, kid, response) = open(&body, &verifier_secret());
+        assert_eq!(alg, cose, "{row}: the content encryption");
         assert_eq!(kid, b"1", "{row}: sealed to the valid key");
         let vp_token = member(&response, &Value::Text("vp_token".to_owned()));
         let Value::Array(presentations) = member(vp_token, &Value::Text(NYM.to_owned())) else {
