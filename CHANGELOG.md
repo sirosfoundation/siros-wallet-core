@@ -1100,6 +1100,10 @@ agreement:
     and `ProtectedHeader::typ_is` calls it too.
   - engine-host-match's `store_wallet` and `state_wallet` register such a credential, and the
     core path presents it with its Key Binding JWT.
+  - An Issuer-signed JWT without `typ` stays refused (F39). The owner refuses every `typ` but
+    `dc+sd-jwt` and the legacy `vc+sd-jwt`. Explicit typing is a security role: it keeps a JWT of
+    another kind from passing as a credential (RFC 8725 §3.11; SD-JWT VC §3.2.1). `main` registered
+    a credential without `typ`.
 - engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links
   no legacy crate. It keeps `main`'s presentations and refusals. `host::Amr` holds siros-ts12's
   `AmrMethod`s. `/keys/sign` reads and writes base64url through the base64 crate.
