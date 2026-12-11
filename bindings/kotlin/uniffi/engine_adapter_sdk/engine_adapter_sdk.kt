@@ -1540,7 +1540,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_tx_code() != 41113.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 25041.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 55979.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 20173.toShort()) {
@@ -7127,7 +7127,10 @@ public interface Host {
     suspend fun `requestTxCode`(`flowId`: kotlin.String): kotlin.String
     
     /**
-     * Opens the authorization URL in the host's browser.
+     * Opens `url` in the host's browser. For an issuance flow, `url` is the
+     * authorization-code grant's authorization URL. For a presentation flow,
+     * it is the `redirect_uri` that the Verifier answered. `flow_id` names the
+     * flow.
      */
     suspend fun `openAuthorization`(`flowId`: kotlin.String, `url`: kotlin.String)
     

@@ -8247,7 +8247,10 @@ public protocol Host : AnyObject {
     func requestTxCode(flowId: String) async throws  -> String
     
     /**
-     * Opens the authorization URL in the host's browser.
+     * Opens `url` in the host's browser. For an issuance flow, `url` is the
+     * authorization-code grant's authorization URL. For a presentation flow,
+     * it is the `redirect_uri` that the Verifier answered. `flow_id` names the
+     * flow.
      */
     func openAuthorization(flowId: String, url: String) async throws 
     
@@ -10842,7 +10845,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_tx_code() != 41113) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 25041) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_open_authorization() != 55979) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_signing_key() != 20173) {
