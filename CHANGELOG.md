@@ -104,8 +104,12 @@ agreement:
 - `FileInvitationStore::consume` keeps a consumed nonce's tombstone in memory when the rename put
   it in the file and the directory sync then failed (#231's durable write).
 - `main`'s `FileInvitationStore::put` and `cleanup` keep a changed record in memory when the write
-  leaves the old file (`wmp-core/src/invitation.rs:820`, `:916`; `main`'s `:822`, `:918`). Memory
+  leaves the old file (`wmp-core/src/invitation.rs:819`, `:925`; `main`'s `:814`, `:916`). Memory
   and file then differ until a restart. This change leaves them as `main` has them.
+- `main`'s `FileInvitationStore::open` logs a file that does not read or parse, and starts empty
+  (`wmp-core/src/invitation.rs:766-782`). The server then starts, and the next write replaces the
+  file. A corrupt `invitations.json` thus loses every tombstone. This change leaves it as `main`
+  has it.
 
 #### Changes kept on top of `main`'s WMP code
 
@@ -1413,13 +1417,12 @@ These points wait for Leif Johansson, and this release changes no code for them:
   `protected..signature`, `b64: false`, `crit: ["b64"]`, and the `kid` of its `/wmp/jwks` entry.
   `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`.
   `InvitationKey::verify` answers `InvitationError::Signature` for each check that fails.
-- `FileSessionStore::open` and `FileInvitationStore::open` answer an error, naming the path, for a
-  file that does not read or parse. An absent file is the empty store. The server stops its start
-  on that error, on a persistence directory it cannot create, and on an invitation key that does
-  not generate.
+- `FileSessionStore::open` answers `StoreError::Backend`, naming the path, for a file that does
+  not read or parse. An absent file is the empty store. The server stops its start on that error,
+  and on a persistence directory it cannot create.
 - `InvitationStore::reserve` holds a nonce for one create, `consume` tombstones it, and `release`
-  frees it (wmp-invitation §5.2). A store that fails answers `InvitationError::Store`, and the
-  create then answers `-32603`.
+  frees it (wmp-invitation §5.2). `reserve` and `consume` answer `InvitationError::Store` when the
+  store fails, and the create then answers `-32603`.
 - `wmp_core::sessionservice::Clock` stays `main`'s infallible `Fn() -> i64`. The engine server
   reads the system time through a fallible read where it can refuse (`main`'s 790b7c1e) and refuses
   a time before the unix epoch:
@@ -1697,8 +1700,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   credentials answers `401` (wmp-transport §4.3.1). A server failure answers `500`.
 - `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
   file, renames it over the store file and, on unix, syncs the directory. The store answers only
-  after that. A write that fails leaves the memory as the file holds it: the old records, or the
-  new ones when only the directory sync failed. An edit that changes nothing writes nothing.
+  after that. A `FileSessionStore` write that fails leaves the memory as the file holds it: the old
+  records, or the new ones when only the directory sync failed. Its edit that changes nothing
+  writes nothing.
 
 ## [0.8.0] — 2026-12-02
 
