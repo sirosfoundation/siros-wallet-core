@@ -9,9 +9,10 @@
 //! `Prover<NymAuthRulebook>` — the
 //! generic prover interface (G4) instantiated at the default nym_auth rulebook. Its `answer`
 //! answers the engine's `prove` ask: a job on siros-zkp-catalogues' wire in, the answer on the
-//! wire out. `vpTokenJson` writes the `vp_token` of the presentations `ZkpPresenter.assemble`
-//! writes. A refusal throws an object `{error_code, kind, code}`: `error_code` is what the wallet
-//! sends the verifier (`zkp_req`, Section 5).
+//! wire out. `jobSystem` names the system of such a job, so a page loads its prover first.
+//! `vpTokenJson` writes the `vp_token` of the presentations `ZkpPresenter.assemble` writes. A
+//! refusal throws an object `{error_code, kind, code}`: `error_code` is what the wallet sends the
+//! verifier (`zkp_req`, Section 5).
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -84,9 +85,13 @@ struct Thrown {
     error_code: &'static str,
     kind: &'static str,
     code: String,
-    /// The host's reason for a failed source: a status or a JavaScript error.
+    /// The host's reason for a failed source: a status or a JavaScript error. For a job that
+    /// does not decode, the member or the check that fails.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    /// The job's system, on a prover's refusal of the job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
 }
 
 impl Thrown {
@@ -102,6 +107,7 @@ fn host(code: &str) -> JsValue {
         kind: "host",
         code: code.to_owned(),
         detail: None,
+        system: None,
     }
     .thrown()
 }
@@ -113,6 +119,7 @@ fn host_detail(code: &str, detail: String) -> JsValue {
         kind: "host",
         code: code.to_owned(),
         detail: Some(detail),
+        system: None,
     }
     .thrown()
 }
@@ -328,10 +335,12 @@ impl ZkpProvers {
     /// # Errors
     ///
     /// Throws `{kind: "prover"}` with the `ProverFailure`'s code for a job
-    /// the loaded artifacts cannot prove.
+    /// the loaded artifacts cannot prove. `system` names the job's system:
+    /// with `prover_unavailable`, the system whose prover is not loaded.
     #[wasm_bindgen(js_name = prove)]
     pub fn prove_job(&self, job: &JsProofJob) -> Result<JsProofOutput, JsValue> {
-        let output = Prover::prove(self, &job.0).map_err(thrown_prover)?;
+        let output = Prover::prove(self, &job.0)
+            .map_err(|failure| thrown_prover(failure, job.0.statement().system))?;
         Ok(JsProofOutput(output))
     }
 
@@ -360,15 +369,44 @@ impl ZkpProvers {
     }
 }
 
-/// A prover refusal, as thrown to JavaScript.
-fn thrown_prover(e: ProverFailure) -> JsValue {
+/// A prover's refusal of a job for `system`, as thrown to JavaScript. It names the system, so a
+/// page loads the prover that `prover_unavailable` lacks.
+fn thrown_prover(failure: ProverFailure, system: NymAuthSystem) -> JsValue {
     Thrown {
         error_code: ErrorCode::AccessDenied.as_str(),
         kind: "prover",
-        code: e.code().to_owned(),
+        code: failure.code().to_owned(),
         detail: None,
+        system: Some(system.id().as_str().to_owned()),
     }
     .thrown()
+}
+
+/// The identifier of the system that a job of the engine's `prove` ask is for. `job` holds the
+/// bytes that [`ZkpProvers::answer`] takes. A page loads that system's prover, then answers.
+///
+/// The job decodes with siros-zkp-catalogues' `ProofJob::decode`, as the native SDK's
+/// `decode_proof_job` decodes it.
+///
+/// # Errors
+///
+/// Throws `{kind: "prover"}` for a job that does not decode. `code` is the refusal that
+/// [`ZkpProvers::answer`] answers for that job: `credential_form` or `prover_failed`. `detail`
+/// names the first member that does not read, or the first check that fails.
+#[wasm_bindgen(js_name = jobSystem)]
+pub fn job_system(job: &[u8]) -> Result<String, JsValue> {
+    ProofJob::<NymAuthRulebook>::decode(job)
+        .map(|job| job.statement().system.id().as_str().to_owned())
+        .map_err(|unread| {
+            Thrown {
+                error_code: ErrorCode::AccessDenied.as_str(),
+                kind: "prover",
+                code: unread.failure().code().to_owned(),
+                detail: Some(unread.to_string()),
+                system: None,
+            }
+            .thrown()
+        })
 }
 
 impl Prover<NymAuthRulebook> for ZkpProvers {

@@ -538,6 +538,9 @@ These points wait for Leif Johansson, and this release changes no code for them:
   host holds a credential (#225). It answers the options, or the first rule the query breaks and
   where. siros-zkp-req's `review_request` and the `zkp_req` plug-in read each request with one
   function, `read_request`.
+- siros-zkp-req-wasm's `jobSystem` names the system of a job of the engine's `prove` ask. A page
+  loads that system's prover before it calls `ZkpProvers.answer`. A refusal of
+  `ZkpProvers.prove` names the job's system in a `system` member.
 - siros-brainpool verifies ECDSA on brainpoolP320r1 and brainpoolP512r1 (RFC 5639 §3.5, §3.7).
   ISO/IEC 18013-5 lists both curves for an mdoc's device key, and no RustCrypto crate implements
   either.

@@ -14,8 +14,9 @@ Bytes cross the module boundary as `Uint8Array`.
 | `init` | default export, async function | Fetches and compiles the WebAssembly binary. |
 | `obtainProver` | async function | Obtains a system's circuit artifact, and loads its prover. |
 | `ZkpProvers` | class | Holds the loaded provers, and answers the engine's `prove` ask. |
+| `jobSystem` | function | Names the system that a job of the engine's `prove` ask is for. |
 | `SystemProver` | class | One system's loaded prover. |
-| `ZkpPresenter` | class | The presentation steps, for a page that builds the `zkp_req` presentation itself. |
+| `ZkpPresenter` | class | The presentation steps, for [a page that builds the `zkp_req` presentation itself](../explanation.md#choose-how-your-wallet-uses-the-package). |
 | `JsProofJob`, `JsProofOutput` | classes | A proof job and a proof, between the presenter's steps. |
 | `vpTokenJson` | function | Writes a `vp_token` of `zkp_req` presentations. |
 | `reviewZkpReqRequest` | function | Reviews a `zkp_req` credential query before the page looks for a credential. |
@@ -24,24 +25,36 @@ Bytes cross the module boundary as `Uint8Array`.
 
 ## Systems
 
-| System identifier | Artifact file |
-| --- | --- |
-| `urn:circuits:longfellow:nym_auth:v1` | `circuits.zst` |
-| `urn:circuits:vega:nym_auth:v1` | `shapes.zst` |
-| `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` | `nym_auth_mdoc_v07.lfa2.zst` |
-| `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | `nym_auth_mdoc_v07_item.lfa2.zst` |
+| System identifier | Proof backend | Artifact file |
+| --- | --- | --- |
+| `urn:circuits:longfellow:nym_auth:v1` | `longfellow-libzk-v1` | `circuits.zst` |
+| `urn:circuits:vega:nym_auth:v1` | `vega-v1` | `shapes.zst` |
+| `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` | `longfellow-libzk-v1` | `nym_auth_mdoc_v07.lfa2.zst` |
+| `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | `longfellow-libzk-v1` | `nym_auth_mdoc_v07_item.lfa2.zst` |
 
-The last two serve nym_auth 0.7's decoy-digest layout and item layout. The credential's layout
-selects the system.
+A credential's layout decides which systems read it:
+
+| Credential layout | Systems |
+| --- | --- |
+| The v1 items: `birth_date`, `ssc` and `psc` as data elements in the namespace of the nym_auth document type | `urn:circuits:longfellow:nym_auth:v1` with `circuits.zst`, or `urn:circuits:vega:nym_auth:v1` with `shapes.zst` |
+| nym_auth 0.7's decoy-digest layout: `bsc` and `psc` as digests in the issuer's signed MSO | `urn:circuits:sha256:218a72…` with `nym_auth_mdoc_v07.lfa2.zst` |
+| nym_auth 0.7's item layout: `bsc` and `psc` as data elements of `eu.nym_auth.v1`, in any document type | `urn:circuits:sha256:8f4da4…` with `nym_auth_mdoc_v07_item.lfa2.zst` |
+
+The wallet takes the first system of the verifier's `system_id_values` that reads the
+credential's layout. That system must run on a proof backend of the verifier's
+`proof_backend_values`.
 
 ## Errors
 
-A function throws an object `{error_code, kind, code, detail?}`:
+A function throws an object `{error_code, kind, code, detail?, system?}`:
 
 - `error_code` is the `zkp_req` error that the wallet sends the verifier: `access_denied`;
 - `kind` is `host` for the page's inputs and files, or `prover` for a refused proof;
 - `code` is a stable identifier of the cause;
-- `detail` holds the page's reason for a failed source, such as an HTTP status.
+- `detail` holds the page's reason for a failed source, such as an HTTP status, or the reason a
+  job does not decode;
+- `system` names the job's system when `prove` refuses a job. With `prover_unavailable`, it
+  names the system to load.
 
 ## `obtainProver(input)`
 
@@ -97,17 +110,31 @@ A new `ZkpProvers` holds no prover.
 | Method | Effect |
 | --- | --- |
 | `add(prover: SystemProver)` | Holds `prover` for its system, in place of any prover of that system. |
-| `answer(job: Uint8Array): Uint8Array` | Answers the engine's `prove` ask: the job's bytes in, the answer's bytes out. A job for a system that is not loaded gets a refusal inside the answer. Throws `answer_unencodable` when the answer does not encode. |
+| `answer(job: Uint8Array): Uint8Array` | Answers the engine's `prove` ask: the job's bytes in, the answer's bytes out. A job for a system that is not loaded gets a refusal inside the answer. `jobSystem` names that system before the page answers. Throws `answer_unencodable` when the answer does not encode. |
 | `systems(): string[]` | The identifiers of the loaded systems. |
 | `loadLongfellow(bytes)` | Loads `urn:circuits:longfellow:nym_auth:v1` from the bytes of `circuits.zst`. |
 | `loadVega(bytes)` | Loads `urn:circuits:vega:nym_auth:v1` from the bytes of `shapes.zst`. |
 | `loadLongfellowV07(bytes)` | Loads the decoy-digest system from the bytes of `nym_auth_mdoc_v07.lfa2.zst`. |
 | `loadLongfellowV07Item(bytes)` | Loads the item-layout system from the bytes of `nym_auth_mdoc_v07_item.lfa2.zst`. |
-| `prove(job: JsProofJob): JsProofOutput` | Proves a job of `ZkpPresenter.job`. Throws with `kind` `prover` for a job that the loaded systems cannot prove. |
+| `prove(job: JsProofJob): JsProofOutput` | Proves a job of `ZkpPresenter.job`. Throws with `kind` `prover` for a job that the loaded systems cannot prove, and `system` names the job's system. |
 | `free()`, `[Symbol.dispose]()` | Releases the provers' memory. |
 
 Each `load` method checks the bytes against the pin, as `obtainProver` does. A refused file leaves
 the held provers.
+
+## `jobSystem(job)`
+
+```ts
+declare function jobSystem(job: Uint8Array): string;
+```
+
+Names the system that a job of the engine's `prove` ask is for. `job` holds the bytes that
+`answer` takes. A page loads that system's prover, then calls `answer`.
+
+It throws with `kind` `prover` for bytes that hold no job, or for a job that fails a check:
+- `code` is the refusal that `answer` gives the same bytes: `credential_form` or
+  `prover_failed`;
+- `detail` names the first member that does not read, or the first check that fails.
 
 ## `SystemProver`
 
@@ -141,7 +168,7 @@ declare class ZkpPresenter {
 ```
 
 The engine's standard flow builds the presentation, and asks the page's `prove` callback for the
-proof alone. A page that builds the presentation itself uses these steps:
+proof alone. [A page that builds the presentation itself](../explanation.md#choose-how-your-wallet-uses-the-package) uses these steps:
 
 1. `ZkpPresenter.prepare(input)` prepares the answer to one `zkp_req` credential query.
 2. The device key signs `presenter.dataToSign()` under ES256.
@@ -158,7 +185,7 @@ proof alone. A page that builds the presentation itself uses these steps:
 | `handover` | The CBOR of the request channel's OpenID4VP `Handover`. |
 | `verifierIdForm` | `x509_san_dns` or `semantic`. |
 | `verifierId` | The verifier's identifier, in that form. |
-| `system` | Optional. The system to prove with. Without it, the first system of the request that reads the credential's layout. |
+| `system` | Optional. The system to prove with. Without it, the system that the rule of [Systems](#systems) selects. |
 | `rulebook` | Optional. `config nym_auth` (the default) or `native nym_auth`. Both give the same presentation. |
 
 | Method | Effect |
