@@ -58,6 +58,9 @@ fn dispatcher_at(script: serde_json::Value, now: Arc<AtomicI64>) -> Dispatcher {
     .expect("the dispatcher builds")
 }
 
+/// The pre-authorized issuance over the surface, with a transaction code. Catches a host ask that
+/// names another flow than the started one: each ask names its flow in `flow_id`, the
+/// transaction code's too.
 #[tokio::test]
 async fn the_pre_authorized_issuance_runs_over_the_surface() {
     let script = serde_json::json!(
@@ -75,7 +78,8 @@ async fn the_pre_authorized_issuance_runs_over_the_surface() {
               ],
               "grants": {
                 "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
-                  "pre-authorized_code": "preauth-wasm-1"
+                  "pre-authorized_code": "preauth-wasm-1",
+                  "tx_code": {"length": 4, "input_mode": "numeric"}
                 }
               }
             }
@@ -129,7 +133,8 @@ async fn the_pre_authorized_issuance_runs_over_the_surface() {
             "purpose": "Token",
             "form": {
               "grant_type": "urn:ietf:params:oauth:grant-type:pre-authorized_code",
-              "pre-authorized_code": "preauth-wasm-1"
+              "pre-authorized_code": "preauth-wasm-1",
+              "tx_code": "1234"
             }
           },
           "reply": {
@@ -140,6 +145,19 @@ async fn the_pre_authorized_issuance_runs_over_the_surface() {
               "c_nonce": "n-wasm-1",
               "refresh_token": "rt-wasm-1"
             }
+          }
+        }
+      },
+      {
+        "host_ask": {
+          "expect": {
+            "kind": "tx_code",
+            "inputs": {
+              "flow_id": "flow-wasm-1"
+            }
+          },
+          "answer": {
+            "value": "1234"
           }
         }
       },
@@ -363,7 +381,8 @@ async fn the_pre_authorized_issuance_runs_over_the_surface() {
                     "credential_issuer": "https://issuer.example",
                     "credential_configuration_ids": ["UniversityDegree"],
                     "grants": {"urn:ietf:params:oauth:grant-type:pre-authorized_code": {
-                        "pre-authorized_code": "preauth-wasm-1"
+                        "pre-authorized_code": "preauth-wasm-1",
+                        "tx_code": {"length": 4, "input_mode": "numeric"}
                     }}
                 }
             }),

@@ -76,7 +76,7 @@ pub enum TokenError {
 /// DPoP binding, and the entropy and time the proofs carry.
 #[derive(Clone)]
 pub struct TokenExchangeContext<'a> {
-    /// The flow the exchange belongs to (the attestation ask).
+    /// The flow the exchange belongs to, which the attestation and transaction-code asks name.
     pub flow_id: &'a str,
     /// The device DPoP key to sign with, when the flow names one — a
     /// renewal reuses the key its refresh_token was bound to at
@@ -126,7 +126,7 @@ pub async fn exchange_pre_authorized_code(
     // Ask the host for the tx_code when the grant requires it — once,
     // not per attempt.
     let tx_code = if tx_code_required {
-        host.request_tx_code("oid4vci-token")
+        host.request_tx_code(exchange.flow_id)
             .await
             .map_err(|_| TokenError::TxCodeDeclined)?
     } else {

@@ -1691,6 +1691,8 @@ These points wait for Leif Johansson, and this release changes no code for them:
 - engine-adapter-wasm's `now` dates the flows too. Each request reads `now` once, at its start.
   The WMP sessions and the flows read that time. The flows read `Date.now`, so a fixed `now`
   left them on the browser's time.
+- The `txCode` ask names the started flow in `flow_id`. It named `"oid4vci-token"`, as `main`'s
+  does (`main`'s `engine-core/src/oid4vci/token.rs:129`).
 - The engine verifies the host's signature under every holder key the formats register, where it
   verified ES256 on P-256 and ES384 on P-384 alone (I1). An SD-JWT VC bound to an Ed25519 key, for
   one, ended with an error after the End-User's consent. The registration refuses a key the check
