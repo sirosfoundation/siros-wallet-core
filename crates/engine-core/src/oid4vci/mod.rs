@@ -13,11 +13,17 @@ pub mod dpop;
 pub mod encryption;
 pub mod entitlement;
 pub mod issuer;
+pub mod issuer_keys;
 pub mod key_algorithm;
+pub mod key_attestation;
 pub mod nonce;
 pub mod notification;
 pub mod offer;
+pub mod privatedata;
+pub mod proof_type;
+pub mod seeds;
 pub mod selection;
+pub mod signed_metadata;
 pub mod token;
 pub mod trust;
 pub mod types;
@@ -27,8 +33,7 @@ use wmp_core::methods::*;
 
 use trust::TrustError;
 
-use crate::runtime::{FlowContext, FlowHandler};
-use types::MetadataType;
+use crate::runtime::{FlowContext, FlowHandler, FlowKey, FLOW_RECORD_TTL_SECS};
 
 /// The OID4VCI flow handler: the full S1+S2 issuance flow — parse the
 /// offer, resolve the issuer metadata, discover the AS, exchange the
@@ -181,25 +186,39 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
-        let metadata_type = MetadataType::PreferSigned;
         let issuer_metadata = issuer::resolve_issuer_metadata(
             ctx.http().as_ref(),
+            ctx.pdp().as_ref(),
             &offer.credential_issuer,
-            metadata_type,
+            ctx.ports.metadata_type,
             false,
+            ctx.clock().now_unix(),
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
+        // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+        // (privatedata-spec 2.5, §5A.3).
+        let mut issuer_metadata = issuer_metadata;
+        privatedata::drop_malformed(&mut issuer_metadata);
 
         let _ = ctx
             .progress(
                 "metadata_fetched",
                 &serde_json::json!({
                     "credential_issuer": issuer_metadata.credential_issuer,
-                    "is_signed": issuer_metadata.is_signed,
+                    "is_signed": issuer_metadata.signer.is_some(),
                 }),
             )
             .await;
+
+        // The offer's configurations, as the metadata defines them. A configuration without the
+        // REQUIRED `format` (OpenID4VCI 1.0 §12.2.4) refuses the flow here, before a grant is
+        // spent.
+        let offered = types::OfferedConfigurations::resolve(
+            &issuer_metadata,
+            &offer.credential_configuration_ids,
+        )
+        .map_err(|err| flow_error(err.to_string()))?;
 
         // ── S1: discover the AS metadata ────────────────────────────────
         // #511: the offer's grant-level authorization_server hint
@@ -229,12 +248,20 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
+        // The issuer's keys, read and fetched before the PDP is asked:
+        // each key set `IssuerKeys::gather` judges for the offer. A
+        // source that fails refuses the flow.
+        let issuer_keys =
+            issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, &offered, false)
+                .await
+                .map_err(|err| flow_error(err.to_string()))?;
+
         // Fail closed: an unreachable PDP or an untrusted issuer refuses
         // the flow. No fallback to client-asserted trust.
         let trust_info = trust::evaluate_issuer_trust(
             ctx.pdp().as_ref(),
             &offer.credential_issuer,
-            &issuer_metadata,
+            &issuer_keys,
         )
         .await
         .map_err(|err| match &err {
@@ -274,7 +301,8 @@ impl FlowHandler for Oid4vciFlow {
             ctx,
             &offer.credential_issuer,
             &issuer_metadata,
-            &offer.credential_configuration_ids,
+            &issuer_keys,
+            &offered,
         )
         .await;
         if !entitlement.allowed {
@@ -307,28 +335,25 @@ impl FlowHandler for Oid4vciFlow {
                     .collect()
             })
             .unwrap_or_default();
-        let policy = selection::SelectionPolicy::parse(
-            offer_params
-                .get("issuance_selection_policy")
-                .and_then(|v| v.as_str()),
-        );
-        let selection = selection::select_configurations(
-            ctx,
-            &params.flow_id,
-            &issuer_metadata,
-            &offer.credential_configuration_ids,
-            &pre_selected,
-            policy,
-        )
-        .await
-        .map_err(|err| match err {
-            selection::SelectionError::Declined => {
-                flow_error("the user declined the selection".to_owned())
-            }
-            selection::SelectionError::Invalid => {
-                flow_error("invalid credential configuration".to_owned())
-            }
-        })?;
+        // The flow start's policy, else the deployment's.
+        let policy = match offer_params
+            .get("issuance_selection_policy")
+            .and_then(|v| v.as_str())
+        {
+            Some(named) => selection::SelectionPolicy::parse(Some(named)),
+            None => ctx.ports.issuance_selection,
+        };
+        let selection =
+            selection::select_configurations(ctx, &params.flow_id, &offered, &pre_selected, policy)
+                .await
+                .map_err(|err| match err {
+                    selection::SelectionError::Declined => {
+                        flow_error("the user declined the selection".to_owned())
+                    }
+                    selection::SelectionError::Invalid => {
+                        flow_error("invalid credential configuration".to_owned())
+                    }
+                })?;
         let configuration_ids = selection.configuration_ids;
 
         // ── The auxiliary-data selection gate (Credential Auxiliary
@@ -338,8 +363,7 @@ impl FlowHandler for Oid4vciFlow {
         // wallet cannot handle (a to_wallet alg/encoding, a required
         // to_issuer entry) or a malformed advertisement fails that
         // configuration's issuance (reported, never aborting the
-        // others), and the engine never handles a secret value: the
-        // gate reads the advertisement alone.
+        // others). The gate reads the advertisement alone.
 
         // ── S2: negotiate the response encryption, when the issuer supports it
         // The alg/enc pair from the issuer's credential_response_encryption
@@ -388,6 +412,8 @@ impl FlowHandler for Oid4vciFlow {
         // registered client key's: an unsupported name is refused, never
         // replaced.
         let key_preference = key_algorithm::KeyPreference::of_params(&offer_params)
+            .map_err(|err| flow_error(err.to_string()))?;
+        let proof_types = proof_type::ProofTypePreference::of_params(&offer_params)
             .map_err(|err| flow_error(err.to_string()))?;
         let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&offer_params)
             .map_err(|err| flow_error(err.to_string()))?;
@@ -475,12 +501,14 @@ impl FlowHandler for Oid4vciFlow {
                 ctx,
                 &params.flow_id,
                 &issuer_metadata,
+                &offered,
                 &token,
                 &configuration_ids,
                 dpop_key.as_ref(),
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &proof_types,
             )
             .await?;
 
@@ -536,12 +564,14 @@ impl FlowHandler for Oid4vciFlow {
                 ctx,
                 &params.flow_id,
                 &issuer_metadata,
+                &offered,
                 &token,
                 &configuration_ids,
                 dpop_key.as_ref(),
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &proof_types,
             )
             .await?;
 
@@ -705,17 +735,30 @@ struct AuthorizationStash {
     as_iss_supported: Option<bool>,
 }
 
-/// The KeyValue key the authorization-code flow stashes under.
-fn stash_key(flow_id: &str) -> String {
-    format!("oid4vci:auth-code:{flow_id}")
+/// The KeyValue key the authorization-code flow `key` stashes under.
+/// wmp-core §6.2 scopes a flow id to its session.
+pub(crate) fn authorization_stash_key(key: &FlowKey) -> String {
+    key.scoped_key("oid4vci:auth-code")
 }
 
-/// The state→flow index of a stashed authorization-code grant (#105):
-/// the runtime's correlation of an answer that arrives on another flow
-/// than the one that started the grant. Written beside the stash, with
-/// the same TTL.
-pub(crate) fn authorization_state_key(state: &str) -> String {
-    format!("oid4vci:auth-code-state:{state}")
+/// The `state` of the authorization stash `value`.
+///
+/// # Errors
+///
+/// The stash does not parse.
+pub(crate) fn stash_state(value: &[u8]) -> Result<String, serde_json::Error> {
+    serde_json::from_slice::<AuthorizationStash>(value).map(|stash| stash.state)
+}
+
+/// The state index of a stashed authorization-code grant (#105), under
+/// the owner key of the session that started the flow:
+/// `oid4vci:auth-code-state:<length of the owner>:<owner>:<state>`. Its
+/// value is the flow's `FlowKey` as JSON. The runtime finds the flow that
+/// waits for an answer through it, from any flow and any session of that
+/// owner (RFC 9700 §2.1, §4.7.1). Written beside the stash, with the same
+/// TTL.
+pub(crate) fn authorization_state_key(owner: &str, state: &str) -> String {
+    format!("oid4vci:auth-code-state:{}:{owner}:{state}", owner.len())
 }
 
 impl AuthorizationStash {
@@ -926,15 +969,20 @@ async fn start_authorization_code(
         // check between the start and the resume (the #551 rule).
         as_iss_supported: as_metadata.authorization_response_iss_supported,
     };
+    // A stash that cannot be written cannot resume: the handoff fails before the End-User leaves.
+    let stashed = serde_json::to_vec(&stash)
+        .map_err(|err| flow_error(format!("the authorization stash: {err}")))?;
+    let key = FlowKey::new(ctx.session_id(), flow_id);
     ctx.kv()
         .put(
-            &stash_key(flow_id),
+            &authorization_stash_key(&key),
             engine_ports::KeyValueEntry {
-                value: serde_json::to_vec(&stash).unwrap_or_default(),
-                ttl_secs: Some(600),
+                value: stashed,
+                ttl_secs: Some(FLOW_RECORD_TTL_SECS),
             },
         )
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization stash's write: {err}")))?;
 
     // The state→flow index (#105): the redirect's answer may arrive on
     // ANOTHER flow than this one — the openid4vp login flow the AS's
@@ -942,19 +990,26 @@ async fn start_authorization_code(
     // the issuance as ONE flow, so its resumeWithAuthCode always landed
     // on the stash's owner; the finer flow families here split them,
     // and the client legitimately answers the flow that opened the
-    // consent. The state — the CSRF token minted for THIS handoff —
-    // correlates the answer back to the owner: the runtime consults
-    // the index before routing an authorization_complete and re-points
-    // the action at the flow the state names. Same TTL as the stash.
+    // consent. The answer may also arrive in another session: the page
+    // that the redirect loads opens a new one. The state — the CSRF
+    // token minted for THIS handoff — correlates the answer back to the
+    // owner: the runtime consults the index before routing an
+    // authorization_complete, and re-points the action at the flow the
+    // state names. The index lies under the session's owner, so only a
+    // session of that owner finds it (RFC 9700 §2.1, §4.7.1). Same TTL
+    // as the stash.
+    let indexed = serde_json::to_vec(&key)
+        .map_err(|err| flow_error(format!("the authorization state index: {err}")))?;
     ctx.kv()
         .put(
-            &authorization_state_key(&stash.state),
+            &authorization_state_key(ctx.session_owner(), &stash.state),
             engine_ports::KeyValueEntry {
-                value: flow_id.as_bytes().to_vec(),
-                ttl_secs: Some(600),
+                value: indexed,
+                ttl_secs: Some(FLOW_RECORD_TTL_SECS),
             },
         )
-        .await;
+        .await
+        .map_err(|err| flow_error(format!("the authorization state index's write: {err}")))?;
 
     Ok(AuthorizationHandoff {
         url,
@@ -981,10 +1036,12 @@ async fn resume_authorization_code(
     };
 
     // Load the stash.
+    let stash_key = authorization_stash_key(&FlowKey::new(ctx.session_id(), &params.flow_id));
     let entry = ctx
         .kv()
-        .get(&stash_key(&params.flow_id))
+        .get(&stash_key)
         .await
+        .map_err(|err| flow_error(format!("the authorization stash's read: {err}")))?
         .ok_or_else(|| flow_error("no authorization in progress for this flow".to_owned()))?;
     let stash: AuthorizationStash = serde_json::from_slice(&entry.value)
         .map_err(|_| flow_error("the authorization stash is corrupt".to_owned()))?;
@@ -1025,34 +1082,48 @@ async fn resume_authorization_code(
         .await
         .map_err(|err| flow_error(err.to_string()))?;
 
-    let issuer_metadata = issuer::resolve_issuer_metadata(
+    let mut issuer_metadata = issuer::resolve_issuer_metadata(
         ctx.http().as_ref(),
+        ctx.pdp().as_ref(),
         &offer.credential_issuer,
-        MetadataType::PreferSigned,
+        ctx.ports.metadata_type,
         false,
+        ctx.clock().now_unix(),
     )
     .await
     .map_err(|err| flow_error(err.to_string()))?;
+    // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+    // (privatedata-spec 2.5, §5A.3).
+    privatedata::drop_malformed(&mut issuer_metadata);
+    // The offer's configurations, resolved again before the code is spent: a configuration
+    // without the REQUIRED `format` (OpenID4VCI 1.0 §12.2.4) refuses the resume.
+    let offered = types::OfferedConfigurations::resolve(
+        &issuer_metadata,
+        &offer.credential_configuration_ids,
+    )
+    .map_err(|err| flow_error(err.to_string()))?;
+
+    // The issuer's keys, again: the resume reads and fetches them anew.
+    let issuer_keys =
+        issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, &offered, false)
+            .await
+            .map_err(|err| flow_error(err.to_string()))?;
 
     // Fail closed, again: the resume re-evaluates the issuer's trust.
-    trust::evaluate_issuer_trust(
-        ctx.pdp().as_ref(),
-        &offer.credential_issuer,
-        &issuer_metadata,
-    )
-    .await
-    .map_err(|err| match &err {
-        // The typed -31006 data (go-wmp's NewUntrustedIssuerData): the
-        // class reason, the refused issuer, the PDP's detail, and the
-        // retryable flag.
-        TrustError::Untrusted { issuer, reason } => {
-            HandlerError::Rpc(wmp_core::error::RpcError::new(
-                wmp_core::error::ERR_FLOW_ERROR,
-                Some(trust::untrusted_issuer_data(issuer, reason)),
-            ))
-        }
-        _ => flow_error(err.to_string()),
-    })?;
+    trust::evaluate_issuer_trust(ctx.pdp().as_ref(), &offer.credential_issuer, &issuer_keys)
+        .await
+        .map_err(|err| match &err {
+            // The typed -31006 data (go-wmp's NewUntrustedIssuerData): the
+            // class reason, the refused issuer, the PDP's detail, and the
+            // retryable flag.
+            TrustError::Untrusted { issuer, reason } => {
+                HandlerError::Rpc(wmp_core::error::RpcError::new(
+                    wmp_core::error::ERR_FLOW_ERROR,
+                    Some(trust::untrusted_issuer_data(issuer, reason)),
+                ))
+            }
+            _ => flow_error(err.to_string()),
+        })?;
 
     // The entitlement check, again, on the resume (ARF 6.6.2.3): the
     // same additive question after the same fail-closed trust
@@ -1062,7 +1133,8 @@ async fn resume_authorization_code(
         ctx,
         &offer.credential_issuer,
         &issuer_metadata,
-        &offer.credential_configuration_ids,
+        &issuer_keys,
+        &offered,
     )
     .await;
     if !entitlement.allowed {
@@ -1135,6 +1207,8 @@ async fn resume_authorization_code(
     // is what makes the DPoP binding hold.
     let key_preference = key_algorithm::KeyPreference::of_params(&stash.offer_params)
         .map_err(|err| flow_error(err.to_string()))?;
+    let proof_types = proof_type::ProofTypePreference::of_params(&stash.offer_params)
+        .map_err(|err| flow_error(err.to_string()))?;
     let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&stash.offer_params)
         .map_err(|err| flow_error(err.to_string()))?;
     let dpop_key = dpop::DpopKey::generate(
@@ -1166,7 +1240,7 @@ async fn resume_authorization_code(
         )
         .await;
 
-    let token = auth_code::exchange_authorization_code_with_attestation(
+    let exchanged = auth_code::exchange_authorization_code_with_attestation(
         ctx.http().as_ref(),
         ctx.host().as_ref(),
         &as_metadata,
@@ -1185,8 +1259,18 @@ async fn resume_authorization_code(
             now_unix: ctx.clock().now_unix(),
         },
     )
-    .await
-    .map_err(|err| flow_error(err.to_string()))?;
+    .await;
+    // The exchange spent the code: an authorization code is single use (RFC 6749 §4.1.2), so
+    // the stash and its state index, the PKCE verifier included, go with it.
+    ctx.kv()
+        .delete(&stash_key)
+        .await
+        .map_err(|err| flow_error(format!("the authorization stash's removal: {err}")))?;
+    ctx.kv()
+        .delete(&authorization_state_key(ctx.session_owner(), &stash.state))
+        .await
+        .map_err(|err| flow_error(format!("the authorization state index's removal: {err}")))?;
+    let token = exchanged.map_err(|err| flow_error(err.to_string()))?;
 
     let _ = ctx
         .progress(
@@ -1236,12 +1320,14 @@ async fn resume_authorization_code(
         ctx,
         &params.flow_id,
         &issuer_metadata,
+        &offered,
         &token,
         &configuration_ids,
         dpop_key.as_ref(),
         stash.dpop_key_id.as_deref(),
         None,
         &key_preference,
+        &proof_types,
     )
     .await?;
 
@@ -1330,11 +1416,130 @@ struct DeliverParams<'a> {
     /// The wallet's key algorithms, most preferred first: the proof's algorithm is the first
     /// the configuration accepts.
     key_preference: &'a key_algorithm::KeyPreference,
+    /// The wallet's proof types, most preferred first: the proof's type is the first the
+    /// configuration lists.
+    proof_types: &'a proof_type::ProofTypePreference,
     /// The credential configuration's secret delivery (Credential
     /// Auxiliary Data v0.1), when it advertised one: the to_issuer
     /// entries ride the proof, the to_wallet entries ride the
     /// completion for the client's own response check.
     delivery: Option<&'a auxiliary::SecretDelivery>,
+    /// What the request sends of the holder's commitments and values.
+    holder: &'a HolderSends,
+    /// The format of the configuration the request names (OpenID4VCI 1.0 §12.2.4). Each `format`
+    /// the response carries must equal it.
+    format: &'a str,
+}
+
+/// What one configuration's request sends of the holder's commitments and values: the SIROS
+/// `psc` (privatedata.rs), and the `to_issuer` auxiliary data the host gave values for (§6).
+struct HolderSends {
+    /// The `psc` every `jwt` proof carries.
+    psc: Option<privatedata::Psc>,
+    /// The `to_issuer` entries the host answered, each with its value.
+    to_issuer: Vec<serde_json::Value>,
+    /// The proofs must be `jwt` proofs.
+    jwt_only: bool,
+    /// The configuration advertises `org.siros.secret_seed`.
+    secret_seed: bool,
+}
+
+/// The holder's part of one configuration's request: the SIROS advertisement's `psc`, which the
+/// host derives (go-wallet-backend `oid4vci.go:3016-3028`), and the values of the `to_issuer`
+/// auxiliary data (Credential Auxiliary Data §6).
+///
+/// # Errors
+///
+/// The reason the configuration fails: a malformed advertisement, a `psc` without a `jwt` proof
+/// or a credential type to carry it, or a host answer the engine refuses.
+async fn holder_sends(
+    ctx: &FlowContext,
+    flow_id: &str,
+    issuer_metadata: &types::IssuerMetadata,
+    configuration_id: &str,
+    configuration: &serde_json::Value,
+    delivery: &auxiliary::SecretDelivery,
+) -> Result<HolderSends, String> {
+    let advertisement = privatedata::advertisement_of(configuration).map_err(|e| e.to_string())?;
+    let credential_type = configuration
+        .get("vct")
+        .or_else(|| configuration.get("doctype"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let proof_types = configuration
+        .get("proof_types_supported")
+        .and_then(|types| types.as_object());
+    let psc = if advertisement.psc {
+        // The commitment travels in a proof alone: a request without one would bypass the
+        // binding (`checkPSCNeedsProof`), and the engine checks it on `jwt` proofs alone.
+        if !proof_types.is_some_and(|types| types.contains_key("jwt")) {
+            return Err(
+                "the issuer advertises a holder commitment but declares no jwt proof to carry it"
+                    .to_owned(),
+            );
+        }
+        if credential_type.is_empty() {
+            return Err(
+                "the issuer advertises a holder commitment but the credential configuration has no vct or doctype"
+                    .to_owned(),
+            );
+        }
+        let answer = ctx
+            .host()
+            .request_holder_commitment(engine_ports::HolderCommitmentParams {
+                flow_id: flow_id.to_owned(),
+                credential_configuration_id: configuration_id.to_owned(),
+                holder_commitments: vec![privatedata::PSC.to_owned()],
+                credential_type: credential_type.to_owned(),
+                credential_issuer: issuer_metadata.credential_issuer.clone(),
+            })
+            .await
+            .map_err(|err| format!("the holder commitment: {err}"))?;
+        Some(privatedata::Psc::parse(&answer.psc).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    // Credential Auxiliary Data §3: "A Wallet MUST ignore entries of an unrecognized `type`."
+    // The host recognises an entry by answering it, so it receives every announced entry, and
+    // the issuer receives only the entries it answers.
+    let mut to_issuer = Vec::new();
+    if !delivery.issuer_values.is_empty() {
+        let answer = ctx
+            .host()
+            .request_auxiliary_data(engine_ports::AuxiliaryDataParams {
+                flow_id: flow_id.to_owned(),
+                credential_configuration_id: configuration_id.to_owned(),
+                credential_issuer: issuer_metadata.credential_issuer.clone(),
+                credential_type: credential_type.to_owned(),
+                entries: delivery
+                    .issuer_values
+                    .iter()
+                    .map(|value| value.entry.clone())
+                    .collect(),
+            })
+            .await;
+        let values = match answer {
+            Ok(answer) => answer.values,
+            // A host that gives no value sends no optional entry; a required one then refuses.
+            Err(engine_ports::HostError::Unsupported) => Vec::new(),
+            Err(err) => return Err(format!("the auxiliary data values: {err}")),
+        };
+        to_issuer.extend(
+            auxiliary::sent_entries(&delivery.issuer_values, &values)
+                .map_err(|e| format!("auxiliary_data_unsupported: {e}"))?,
+        );
+    }
+    // Credential Auxiliary Data §4.2: a claim value travels in no Key Attestation.
+    let claim_values = delivery
+        .issuer_values
+        .iter()
+        .any(|value| value.kind == auxiliary::ValueKind::ClaimValue);
+    Ok(HolderSends {
+        jwt_only: psc.is_some() || claim_values,
+        psc,
+        to_issuer,
+        secret_seed: advertisement.secret_seed,
+    })
 }
 
 // ─── The issuance loop (#28 / go-wallet-backend#549) ───────────────────────
@@ -1347,6 +1552,9 @@ struct DeliverParams<'a> {
 /// notification members its registration produced.
 struct IssuedCredential {
     configuration_id: String,
+    /// The configuration's `format` (OpenID4VCI 1.0 §12.2.4), which each `format` of the
+    /// response equals. The completion entry's `format`.
+    format: String,
     response: credential::CredentialResponse,
     notification_members: serde_json::Value,
 }
@@ -1356,6 +1564,9 @@ struct IssuedCredential {
 struct IssuanceFailure {
     configuration_id: String,
     reason: String,
+    /// The failure's stable code, when the issuer's refusal has one the wallet acts on
+    /// (`PSC_CONFLICT`, `AUXILIARY_DATA_CONFLICT`).
+    code: Option<String>,
 }
 
 /// The issuance loop over the SELECTED SET (#28): steps 6 to 9 per
@@ -1381,40 +1592,46 @@ async fn issue_the_set(
     ctx: &FlowContext,
     flow_id: &str,
     issuer_metadata: &types::IssuerMetadata,
+    offered: &types::OfferedConfigurations<'_>,
     token: &token::TokenResponse,
     configuration_ids: &[String],
     dpop_key: Option<&dpop::DpopKey>,
     dpop_key_id: Option<&str>,
     reissuance_kid: Option<&str>,
     key_preference: &key_algorithm::KeyPreference,
+    proof_types: &proof_type::ProofTypePreference,
 ) -> Result<(Vec<IssuedCredential>, Vec<IssuanceFailure>), HandlerError> {
     let mut issued: Vec<IssuedCredential> = Vec::new();
     let mut failures: Vec<IssuanceFailure> = Vec::new();
-    let mut first_reason: Option<String> = None;
+    let mut first_reason: Option<(String, Option<String>)> = None;
 
     for (position, configuration_id) in configuration_ids.iter().enumerate() {
-        let fail = |failures: &mut Vec<IssuanceFailure>,
-                    first_reason: &mut Option<String>,
-                    configuration_id: &str,
-                    reason: String| {
+        let fail_coded = |failures: &mut Vec<IssuanceFailure>,
+                          first_reason: &mut Option<(String, Option<String>)>,
+                          configuration_id: &str,
+                          reason: String,
+                          code: Option<String>| {
             if first_reason.is_none() {
-                *first_reason = Some(reason.clone());
+                *first_reason = Some((reason.clone(), code.clone()));
             }
             failures.push(IssuanceFailure {
                 configuration_id: configuration_id.to_owned(),
                 reason,
+                code,
             });
         };
+        let fail = |failures: &mut Vec<IssuanceFailure>,
+                    first_reason: &mut Option<(String, Option<String>)>,
+                    configuration_id: &str,
+                    reason: String| {
+            fail_coded(failures, first_reason, configuration_id, reason, None);
+        };
 
-        // The configuration, from the issuer metadata the selection
-        // validated against — a selected id the metadata lacks is a
-        // per-configuration failure (it cannot happen: the selection
-        // only names resolvable ids).
-        let Some(configuration) = issuer_metadata
-            .credential_configurations
-            .get(configuration_id)
-            .cloned()
-        else {
+        // The configuration, from the offered configurations the selection
+        // validated against — a selected id they lack is a
+        // per-configuration failure (on the resume, the re-resolved
+        // metadata may no longer define a stashed id).
+        let Some(offered_configuration) = offered.get(configuration_id) else {
             fail(
                 &mut failures,
                 &mut first_reason,
@@ -1423,14 +1640,17 @@ async fn issue_the_set(
             );
             continue;
         };
+        let configuration = offered_configuration.configuration();
+        // The credential's format is the configuration's: the Credential Response (OpenID4VCI 1.0
+        // §8.3) carries none.
+        let format = offered_configuration.format();
 
         // The auxiliary-data selection gate, per configuration (#480):
         // the advertisement is read before the request — an entry the
         // wallet cannot handle or a malformed advertisement fails THIS
         // configuration's issuance, reported, never aborting the
-        // others. The engine never handles a secret value: the gate
-        // reads the advertisement alone.
-        let delivery = match auxiliary::secret_delivery_of(&configuration) {
+        // others. The gate reads the advertisement alone.
+        let delivery = match auxiliary::secret_delivery_of(offered_configuration) {
             Ok(delivery) => delivery,
             Err(err) => {
                 // Nothing of the content in the reason.
@@ -1443,7 +1663,7 @@ async fn issue_the_set(
                 continue;
             }
         };
-        if let Err(refusal) = auxiliary::usable(&delivery, &configuration) {
+        if let Err(refusal) = auxiliary::usable(&delivery, configuration) {
             fail(
                 &mut failures,
                 &mut first_reason,
@@ -1471,8 +1691,27 @@ async fn issue_the_set(
         // #53: the SELECTED configuration rides along — its own
         // per-credential member (the draft-era shape) overrides the
         // issuer-level one for this configuration.
-        let encryption_required = delivery.require_encryption
-            || encryption_config_for(issuer_metadata, Some(&configuration))
+        let holder = match holder_sends(
+            ctx,
+            flow_id,
+            issuer_metadata,
+            configuration_id,
+            configuration,
+            &delivery,
+        )
+        .await
+        {
+            Ok(holder) => holder,
+            Err(reason) => {
+                fail(&mut failures, &mut first_reason, configuration_id, reason);
+                continue;
+            }
+        };
+        // The legacy `org.siros.secret_seed` delivers a secret too: the response must be
+        // encrypted (privatedata-spec 5A.4).
+        let delivers_secret = delivery.require_encryption || holder.secret_seed;
+        let encryption_required = delivers_secret
+            || encryption_config_for(issuer_metadata, Some(configuration))
                 .as_ref()
                 .is_some_and(|config| config.required);
         // #59: the response key comes from the HOST — its
@@ -1487,7 +1726,7 @@ async fn issue_the_set(
         // delivery's — the host may decline the key only when neither
         // asks for it.
         let negotiated_encryption =
-            match encryption_config_for(issuer_metadata, Some(&configuration)) {
+            match encryption_config_for(issuer_metadata, Some(configuration)) {
                 Some(config) => {
                     encryption::negotiate_with_host(
                         ctx.host().as_ref(),
@@ -1505,7 +1744,7 @@ async fn issue_the_set(
                 &mut failures,
                 &mut first_reason,
                 configuration_id,
-                match delivery.require_encryption {
+                match delivers_secret {
                     true => encryption::EncryptionError::DeliveryRequiresNoPair.to_string(),
                     false => encryption::EncryptionError::NoOverlap.to_string(),
                 },
@@ -1528,6 +1767,9 @@ async fn issue_the_set(
                 dpop_key_id,
                 reissuance_kid: (position == 0).then_some(reissuance_kid).flatten(),
                 key_preference,
+                proof_types,
+                holder: &holder,
+                format,
             },
         )
         .await;
@@ -1535,8 +1777,14 @@ async fn issue_the_set(
         let response = match response {
             Ok(response) => response,
             Err(err) => {
-                let reason = handler_error_reason(&err);
-                fail(&mut failures, &mut first_reason, configuration_id, reason);
+                let (reason, code) = handler_error_reason(&err);
+                fail_coded(
+                    &mut failures,
+                    &mut first_reason,
+                    configuration_id,
+                    reason,
+                    code,
+                );
                 continue;
             }
         };
@@ -1556,6 +1804,7 @@ async fn issue_the_set(
 
         issued.push(IssuedCredential {
             configuration_id: configuration_id.clone(),
+            format: format.to_owned(),
             response,
             notification_members,
         });
@@ -1564,13 +1813,15 @@ async fn issue_the_set(
     // Zero successes: a failed flow with exactly ONE error — the first
     // failure's reason (never one per configuration).
     if issued.is_empty() {
+        let (reason, code) =
+            first_reason.unwrap_or_else(|| ("credential issuance failed".to_owned(), None));
+        let mut data = serde_json::json!({ "reason": reason });
+        if let (Some(object), Some(code)) = (data.as_object_mut(), code) {
+            object.insert("code".to_owned(), serde_json::Value::String(code));
+        }
         return Err(HandlerError::Rpc(wmp_core::error::RpcError::new(
             wmp_core::error::ERR_FLOW_ERROR,
-            Some(serde_json::json!({
-                "reason": first_reason
-                    .clone()
-                    .unwrap_or_else(|| "credential issuance failed".to_owned()),
-            })),
+            Some(data),
         )));
     }
 
@@ -1579,26 +1830,54 @@ async fn issue_the_set(
 
 /// A per-configuration failure's reason: the `reason` the error's data
 /// carries, else the error's own text — reported on the completion, so
-/// the wallet can tell the user which credential is missing and why.
-fn handler_error_reason(err: &HandlerError) -> String {
+/// the wallet can tell the user which credential is missing and why —
+/// and the `code` the data carries, when it carries one.
+fn handler_error_reason(err: &HandlerError) -> (String, Option<String>) {
     let HandlerError::Rpc(rpc) = err else {
-        return err.to_string();
+        return (err.to_string(), None);
     };
     // The data is a raw JSON member: parse it to read the reason the
     // error's builder put there — the reason the completion's failures
     // report carries, never a sentence of the credential content.
     let Some(raw) = rpc.data.as_deref() else {
-        return err.to_string();
+        return (err.to_string(), None);
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-        return err.to_string();
+        return (err.to_string(), None);
     };
+    let code = value
+        .get("code")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
     let reason = value.get("reason").and_then(|v| v.as_str());
-    match (reason, value.get("detail").and_then(|v| v.as_str())) {
+    let reason = match (reason, value.get("detail").and_then(|v| v.as_str())) {
         (Some(reason), Some(detail)) => format!("{reason}: {detail}"),
         (Some(reason), None) => reason.to_owned(),
         (None, _) => err.to_string(),
+    };
+    (reason, code)
+}
+
+/// The flow error of a refused Credential Request. An issuer's conflict carries the stable code
+/// the wallet acts on: `PSC_CONFLICT` (go-wallet-backend `messages.go:129-132`) with the issuer's
+/// message, or `AUXILIARY_DATA_CONFLICT` (Credential Auxiliary Data §6.5).
+fn credential_flow_error(err: credential::CredentialError) -> HandlerError {
+    let code = match &err {
+        credential::CredentialError::PscConflict(_) => Some("PSC_CONFLICT"),
+        credential::CredentialError::AuxiliaryDataConflict => Some("AUXILIARY_DATA_CONFLICT"),
+        _ => None,
+    };
+    let mut data = serde_json::json!({ "reason": err.to_string() });
+    if let (Some(object), Some(code)) = (data.as_object_mut(), code) {
+        object.insert(
+            "code".to_owned(),
+            serde_json::Value::String(code.to_owned()),
+        );
     }
+    HandlerError::Rpc(wmp_core::error::RpcError::new(
+        wmp_core::error::ERR_FLOW_ERROR,
+        Some(data),
+    ))
 }
 
 /// The flow completion over the selected set's outcome (#28): one
@@ -1629,13 +1908,9 @@ fn issuance_completion(
         .map(|entry| {
             let mut object = serde_json::json!({
                 "credential_configuration_id": entry.configuration_id,
-                // The entry's format (go-wallet-backend messages.go's
-                // `CredentialResult.Format` — always present, no omitempty;
-                // issue #57): the SDK's batch decode (v0.23.5, the #419
-                // parity) requires it with no default, so a member-less
-                // entry refused every issuance as malformed after
-                // `credential_received`.
-                "format": entry.response.format.clone().unwrap_or_default(),
+                // The configuration's format (OpenID4VCI 1.0 §12.2.4). The SDK's batch decode
+                // requires the member.
+                "format": entry.format,
                 "credential": entry.response.credential.clone().unwrap_or_default(),
                 "deferred": entry.response.transaction_id.is_some(),
                 // Issue #59, the Go engine's `CredentialResult`
@@ -1656,6 +1931,15 @@ fn issuance_completion(
             if let Some(metadata) = entry.response.credential_metadata.as_ref() {
                 if let Some(target) = object.as_object_mut() {
                     target.insert("credential_metadata".to_owned(), metadata.clone());
+                }
+            }
+            // Credential Auxiliary Data §7: the credential's entries, the
+            // `to_wallet` openings among them. The engine checked each seed
+            // against the credential (`seeds`), and the host checks the
+            // openings of the other entries it recognises (§7.1).
+            if let Some(entries) = entry.response.auxiliary_data.as_ref() {
+                if let Some(target) = object.as_object_mut() {
+                    target.insert("auxiliary_data".to_owned(), entries.clone());
                 }
             }
             if let (Some(target), Some(members)) = (
@@ -1709,6 +1993,9 @@ fn issuance_completion(
         if let Some(metadata) = first.response.credential_metadata.as_ref() {
             object.insert("credential_metadata".to_owned(), metadata.clone());
         }
+        if let Some(entries) = first.response.auxiliary_data.as_ref() {
+            object.insert("auxiliary_data".to_owned(), entries.clone());
+        }
         // The renewal relay: the refresh token, and the DPoP key it
         // must be reused with (the next flow may land on another
         // engine instance).
@@ -1730,10 +2017,19 @@ fn issuance_completion(
                     failures
                         .iter()
                         .map(|failure| {
-                            serde_json::json!({
+                            let mut entry = serde_json::json!({
                                 "credential_configuration_id": failure.configuration_id,
                                 "error": failure.reason,
-                            })
+                            });
+                            if let (Some(object), Some(code)) =
+                                (entry.as_object_mut(), failure.code.as_ref())
+                            {
+                                object.insert(
+                                    "code".to_owned(),
+                                    serde_json::Value::String(code.clone()),
+                                );
+                            }
+                            entry
                         })
                         .collect(),
                 ),
@@ -1795,14 +2091,21 @@ async fn request_and_deliver(
     // proved the token request).
     let aux = credential::CredentialRequestAux {
         encryption: deliver.negotiated_encryption,
-        auxiliary_data_to_issuer: deliver
-            .delivery
-            .map(|delivery| delivery.to_issuer.as_slice())
-            .unwrap_or(&[]),
+        auxiliary_data_to_issuer: &deliver.holder.to_issuer,
         auxiliary_data_to_wallet: deliver
             .delivery
             .map(|delivery| delivery.to_wallet.as_slice())
             .unwrap_or(&[]),
+        auxiliary_data_expected: deliver
+            .delivery
+            .map(|delivery| delivery.wallet_commitments.as_slice())
+            .unwrap_or(&[]),
+        psc: deliver.holder.psc.as_ref(),
+        jwt_only: deliver.holder.jwt_only,
+        delivers_secret: deliver
+            .delivery
+            .is_some_and(|delivery| delivery.require_encryption)
+            || deliver.holder.secret_seed,
         dpop: deliver.dpop_key.map(|key| credential::ResourceDpop {
             flow_id: ctx.flow_id.as_str(),
             key_id: deliver.dpop_key_id,
@@ -1816,7 +2119,9 @@ async fn request_and_deliver(
         }),
         reissuance_kid: deliver.reissuance_kid,
         key_preference: Some(deliver.key_preference),
+        proof_types: Some(deliver.proof_types),
         now_unix: ctx.clock().now_unix(),
+        request_encryption: ctx.ports.request_encryption,
     };
     let credential = credential::request_credential_with_retry(
         ctx.http().as_ref(),
@@ -1831,7 +2136,8 @@ async fn request_and_deliver(
         token.nonce.as_deref().or(token.c_nonce.as_deref()),
     )
     .await
-    .map_err(|err| flow_error(err.to_string()))?;
+    .map_err(credential_flow_error)?;
+    credential::check_format(&credential, deliver.format).map_err(credential_flow_error)?;
 
     // The deferred polling, when the issuer deferred.
     let credential = if let Some(transaction_id) = &credential.transaction_id {
@@ -1865,9 +2171,16 @@ async fn request_and_deliver(
             // (issue #59: the JWE opens on the key's holder).
             aux.encryption,
             configuration_id,
+            encryption::RequestEncryptionNeed {
+                policy: ctx.ports.request_encryption,
+                delivers_secret: aux.delivers_secret,
+            },
+            aux.auxiliary_data_expected,
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
+        credential::check_format(&deferred_credential, deliver.format)
+            .map_err(credential_flow_error)?;
 
         let _ = ctx
             .progress(

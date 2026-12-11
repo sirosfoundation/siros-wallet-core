@@ -1,0 +1,24 @@
+[package]
+name = "siros-attestation"
+version = "0.1.0"
+description = "The verifier_attestation Client Identifier Prefix of the SIROS wallet core: OpenID4VP 1.0 §5.9.3 and §12"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["signed"] }
+siros-x509 = { workspace = true }
+siros-explain = { workspace = true }
+siros-syntax = { workspace = true }
+siros-i18n = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+siros-testkit = { workspace = true }
+
+[lints]
+workspace = true

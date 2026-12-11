@@ -9,6 +9,7 @@
 //! plumbing are testable on the host target exactly as they run in the
 //! browser.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use wmp_core::context::RequestContext;
@@ -24,33 +25,84 @@ use engine_core::runtime::FlowRuntime;
 /// authenticated principal to own a session; the browser wallet is it.
 const PRINCIPAL: &str = "wasm-wallet";
 
+/// The page's clock. Each request reads it once, at its start, and that read is the request's
+/// time. The session service, the peer and a session record's time to live read that time. When
+/// the page gives `now`, the engine's flows read it too ([`crate::ports::PageNow`]).
+#[derive(Clone)]
+pub struct PageClock {
+    /// The page's read: unix seconds, or why the read failed.
+    read: Arc<dyn Fn() -> Result<i64, String> + Send + Sync>,
+    /// The latest request's read.
+    now: Arc<AtomicI64>,
+}
+
+impl PageClock {
+    /// The clock over the page's `read`: unix seconds, or why the read failed.
+    pub fn new(read: impl Fn() -> Result<i64, String> + Send + Sync + 'static) -> Self {
+        Self {
+            read: Arc::new(read),
+            now: Arc::new(AtomicI64::new(0)),
+        }
+    }
+
+    /// The time the latest request read.
+    pub fn now(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    /// Reads the page's clock for a request. [`PageClock::now`] then answers the read.
+    fn read(&self) -> Result<i64, String> {
+        let now = (self.read)()?;
+        self.now.store(now, Ordering::SeqCst);
+        Ok(now)
+    }
+}
+
 /// The engine behind the JS surface: the session service, the runtime
-/// with both flow families registered, and the session store they
-/// share.
+/// with both flow families registered, the session store they share, and
+/// the page's persistence beneath that store.
 pub struct Dispatcher {
     sessions: Arc<wmp_core::sessionservice::SessionHandler>,
     runtime: Arc<FlowRuntime>,
     store: Arc<dyn SessionStore>,
+    /// The page's `kv`: each session's record outlives a page reload in it.
+    kv: Arc<dyn engine_ports::KeyValue>,
+    /// The page's clock, read once at the start of each request.
+    page_clock: PageClock,
+}
+
+/// The `kv` key of the record of session `id`.
+fn session_key(id: &str) -> String {
+    format!("wmp:session:{id}")
 }
 
 impl Dispatcher {
     /// Builds the dispatcher over the given ports, with the page's
     /// clock and entropy closures (the browser's `Date.now` and
-    /// `crypto.getRandomValues`; the tests inject fixed ones). The
-    /// session store is the in-memory one — a page reload is a new
-    /// wallet session; the resumption path is the client's to persist.
+    /// `crypto.getRandomValues`; the tests inject fixed ones). Each
+    /// request reads the clock first, and a failed read answers `-32603`.
+    /// wmp-core's session clock is infallible, so it reads the request's
+    /// value. The
+    /// session store is in memory, and each session's record also lives in
+    /// the ports' `kv`. After a page reload, `wmp.session.resume` reads the
+    /// record back (stateless-resume.md, the wasm page), so the flows that
+    /// the session's id keys resume with it.
     ///
     /// `outgoing` receives the engine's peer notifications — the
-    /// `wmp.flow.progress`/`complete`/`error` messages — the wasm
-    /// side's JS forwarder; `None` drops them (the legacy behaviour,
-    /// and the host tests').
+    /// `wmp.flow.progress` and `wmp.flow.complete` messages — the wasm
+    /// side's JS forwarder. With `None`, the peer's transport drops each
+    /// notification, so a flow that awaits its sends still runs.
     pub fn new(
         ports: Arc<engine_core::Ports>,
-        clock: wmp_core::sessionservice::Clock,
+        page_clock: PageClock,
         entropy: wmp_core::sessionservice::EntropyFn,
         outgoing: Option<std::sync::Arc<dyn wmp_core::transport::Transport>>,
     ) -> Result<Self, String> {
         let store: Arc<dyn SessionStore> = Arc::new(wmp_core::session::MemorySessionStore::new());
+        let clock: wmp_core::sessionservice::Clock = {
+            let page_clock = page_clock.clone();
+            Arc::new(move || page_clock.now())
+        };
 
         let service = SessionService::new(SessionServiceConfig {
             store: Some(store.clone()),
@@ -68,29 +120,29 @@ impl Dispatcher {
             service.clone(),
             clock.clone(),
         ));
-        let mut peer_builder = wmp_core::peer::PeerBuilder::new(session_handler.clone())
+        let peer = wmp_core::peer::PeerBuilder::new(session_handler.clone())
             .session_store(store.clone())
-            // #48: the flow-start capability gate's session-expiry check —
-            // a start naming an expired session answers -31001 instead of
-            // running against a dead record.
+            // The peer's own flow-start gate reads this clock. The dispatcher hands each start
+            // to the runtime, so `FlowRuntime::start_flow_gated` applies the same gate.
             .clock(clock.clone())
             // The Longfellow zkp proofs are ~620KB; the JWE-wrapped
             // presentation is ~1.1MB. The default 1MB peer message cap
             // refuses the JARM's own response at the last inch — found
             // live: the proof builds, the token assembles, the flow
             // reaches submitting_response, and the peer drops it.
-            .max_message_size(4 * 1024 * 1024);
-        if let Some(transport) = outgoing {
-            peer_builder = peer_builder.transport(transport);
-        }
-        let peer = peer_builder.build();
+            .max_message_size(4 * 1024 * 1024)
+            .transport(outgoing.unwrap_or_else(|| Arc::new(Dropped)))
+            .build();
 
+        let kv = ports.kv.clone();
         let runtime = Arc::new(FlowRuntime::new(ports, peer));
         runtime
             .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
             .map_err(|err| format!("register the oid4vci family: {err}"))?;
         runtime
-            .register(Arc::new(engine_core::oid4vp::Oid4vpFlow))
+            .register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+                engine_oid4vp::PdpTrust,
+            )))))
             .map_err(|err| format!("register the oid4vp family: {err}"))?;
         runtime
             .register(Arc::new(
@@ -98,11 +150,12 @@ impl Dispatcher {
             ))
             .map_err(|err| format!("register the credential_notification family: {err}"))?;
 
-        let _ = clock.clone();
         Ok(Self {
             sessions: session_handler,
             runtime,
             store,
+            kv,
+            page_clock,
         })
     }
 
@@ -116,44 +169,66 @@ impl Dispatcher {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, DispatchError> {
-        let ctx = self.context_for(params);
+        self.page_clock.read().map_err(|reason| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": reason })),
+            ))
+        })?;
+        // A resume after a page reload names a session the memory store lost: its record comes
+        // back from the page's kv before anything reads the store.
+        let resume = match method {
+            "wmp.session.resume" => Some(Self::typed::<SessionResumeParams>(params)?),
+            _ => None,
+        };
+        if let Some(resume) = &resume {
+            self.restore(&resume.session_id).await?;
+        }
+        let ctx = self.context_for(params)?;
 
-        match method {
-            "wmp.session.create" => {
+        match (method, resume) {
+            ("wmp.session.create", _) => {
                 let params: SessionCreateParams = Self::typed(params)?;
-                self.sessions
-                    .session_create(&ctx, &params)
+                let result = self.sessions.session_create(&ctx, &params)?;
+                self.save(&result.wmp.session_id).await?;
+                Ok(serde_json::to_value(&result).unwrap_or_default())
+            }
+            ("wmp.session.resume", Some(params)) => {
+                let result = self.sessions.session_resume(&ctx, &params);
+                // The rotated token, or the removal of an expired session.
+                self.save(&params.session_id).await?;
+                result
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.session.resume" => {
-                let params: SessionResumeParams = Self::typed(params)?;
-                self.sessions
-                    .session_resume(&ctx, &params)
-                    .map(|result| serde_json::to_value(&result).unwrap_or_default())
-                    .map_err(DispatchError::from)
-            }
-            "wmp.session.close" => {
+            ("wmp.session.close", _) => {
                 let params: SessionCloseParams = Self::typed(params)?;
-                self.sessions.session_close(&ctx, &params);
+                // The peer's close forgets the flow ids that the flow-start gate keeps for the
+                // session.
+                self.runtime.peer().close_session(&ctx, &params);
+                if let Some(session) = &ctx.session {
+                    self.save(&session.id).await?;
+                }
                 Ok(serde_json::Value::Null)
             }
-            "wmp.session.authenticate" => {
+            ("wmp.session.authenticate", _) => {
                 let params: SessionAuthenticateParams = Self::typed(params)?;
-                self.sessions
-                    .session_authenticate(&ctx, &params)
+                let result = self.sessions.session_authenticate(&ctx, &params);
+                if let Some(session) = &ctx.session {
+                    self.save(&session.id).await?;
+                }
+                result
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.flow.start" => {
+            ("wmp.flow.start", _) => {
                 let params: FlowStartParams = Self::typed(params)?;
-                self.runtime
-                    .start_flow(&ctx, &params)
-                    .await
-                    .map(|result| serde_json::to_value(&result).unwrap_or_default())
-                    .map_err(DispatchError::from)
+                Ok(self
+                    .runtime
+                    .start_flow_gated(&ctx, &params, self.page_clock.now())
+                    .await?)
             }
-            "wmp.flow.action" => {
+            ("wmp.flow.action", _) => {
                 let params: FlowActionParams = Self::typed(params)?;
                 self.runtime
                     .handle_action(&ctx, &params)
@@ -161,7 +236,7 @@ impl Dispatcher {
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.flow.cancel" => {
+            ("wmp.flow.cancel", _) => {
                 let params: FlowCancelParams = Self::typed(params)?;
                 self.runtime
                     .handle_cancel(&ctx, &params)
@@ -172,23 +247,90 @@ impl Dispatcher {
             // The notifications the wallet host sends back: no result,
             // and the flow registry's hygiene (a completion, an error
             // or a cancel unregisters the flow).
-            "wmp.flow.progress" => {
+            ("wmp.flow.progress", _) => {
                 let params: FlowProgressParams = Self::typed(params)?;
                 self.runtime.handle_progress(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            "wmp.flow.complete" => {
+            ("wmp.flow.complete", _) => {
                 let params: FlowCompleteParams = Self::typed(params)?;
                 self.runtime.handle_complete(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            "wmp.flow.error" => {
+            ("wmp.flow.error", _) => {
                 let params: FlowErrorParams = Self::typed(params)?;
                 self.runtime.handle_error(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            other => Err(DispatchError::MethodNotFound(other.to_owned())),
+            (other, _) => Err(DispatchError::MethodNotFound(other.to_owned())),
         }
+    }
+
+    /// Writes the record of session `id` to the page's kv, for as long as the session lives. A
+    /// session the store no longer holds loses its record.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store or the page's kv fails to answer.
+    async fn save(&self, id: &str) -> Result<(), DispatchError> {
+        let key = session_key(id);
+        let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
+        let stored = |result: Result<(), engine_ports::KeyValueError>| {
+            result.map_err(|err| {
+                DispatchError::from(HandlerError::Rpc(RpcError::new(
+                    wmp_core::error::ERR_INTERNAL_ERROR,
+                    Some(serde_json::json!({ "reason": err.to_string() })),
+                )))
+            })
+        };
+        let Some(session) = self.store.get(id).map_err(|_| internal())? else {
+            return stored(self.kv.delete(&key).await);
+        };
+        let now = self.page_clock.now();
+        let ttl_secs = match session.expires_at {
+            None => None,
+            Some(expires) => match u64::try_from(expires.saturating_sub(now)) {
+                Ok(left) if left > 0 => Some(left),
+                // An expired session keeps no record.
+                _ => return stored(self.kv.delete(&key).await),
+            },
+        };
+        let value = serde_json::to_vec(&session).map_err(|_| internal())?;
+        stored(
+            self.kv
+                .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
+                .await,
+        )
+    }
+
+    /// Puts the record of session `id` from the page's kv back into the store, when the store
+    /// lost the session in a page reload. The resume then checks the record's owner, expiry and
+    /// resumption token, as for a session the store never lost (core §4.5.2).
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store or the page's kv fails to answer, or the record is no session.
+    async fn restore(&self, id: &str) -> Result<(), DispatchError> {
+        let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
+        if id.is_empty() || self.store.get(id).map_err(|_| internal())?.is_some() {
+            return Ok(());
+        }
+        let Some(record) = self.kv.get(&session_key(id)).await.map_err(|err| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": err.to_string() })),
+            ))
+        })?
+        else {
+            return Ok(());
+        };
+        let session: wmp_core::session::Session =
+            serde_json::from_slice(&record.value).map_err(|_| internal())?;
+        if session.id != id {
+            return Err(internal().into());
+        }
+        self.store.create(session).map_err(|_| internal())?;
+        Ok(())
     }
 
     /// Deserializes the typed params, refusing malformed input the way
@@ -203,7 +345,11 @@ impl Dispatcher {
     /// The request context: the wallet's principal, with the session
     /// resolved from the envelope the way the peer resolves it —
     /// everything the capability gate needs.
-    fn context_for(&self, params: &serde_json::Value) -> RequestContext {
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer.
+    fn context_for(&self, params: &serde_json::Value) -> Result<RequestContext, DispatchError> {
         let mut ctx = RequestContext {
             principal: Some(wmp_core::principal::Principal::new(PRINCIPAL, "")),
             ..RequestContext::default()
@@ -214,15 +360,12 @@ impl Dispatcher {
             .and_then(|id| id.as_str())
         {
             if !session_id.is_empty() {
-                // A store failure leaves the context session-free and the
-                // capability gate refuses downstream; this store is
-                // in-process, so its failure is the process's own.
-                if let Ok(Some(session)) = self.store.get(session_id) {
-                    ctx.session = Some(session);
-                }
+                ctx.session = self.store.get(session_id).map_err(|_| {
+                    HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR))
+                })?;
             }
         }
-        ctx
+        Ok(ctx)
     }
 }
 
@@ -251,6 +394,25 @@ impl DispatchError {
             ),
             Self::Handler(err) => err.to_rpc(),
         }
+    }
+}
+
+/// The peer's transport for a page without `onNotification`. It drops each notification the engine
+/// sends, as the config's contract states. The page's requests arrive through
+/// [`Dispatcher::request`], so the peer reads nothing through it.
+struct Dropped;
+
+impl wmp_core::transport::Transport for Dropped {
+    fn read_message(&self) -> Result<Vec<u8>, wmp_core::transport::TransportError> {
+        Err(wmp_core::transport::TransportError::Closed)
+    }
+
+    fn write_message(&self, _data: &[u8]) -> Result<(), wmp_core::transport::TransportError> {
+        Ok(())
+    }
+
+    fn close(&self) -> Result<(), wmp_core::transport::TransportError> {
+        Ok(())
     }
 }
 

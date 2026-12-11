@@ -1,8 +1,9 @@
 //! `age_check`'s `range` and its bounds E and C (nym_auth catalogue, `age_check`).
 
 use std::cmp::Ordering;
+use std::fmt;
 
-use siros_codec::date::{is_leap, Date};
+use crate::date::{is_leap, Date};
 
 /// An age in whole years: `1*DIGIT`, any base-10 integer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -26,6 +27,13 @@ impl Age {
     /// The age, when it fits `u64`.
     fn years(&self) -> Option<u64> {
         self.digits.parse().ok()
+    }
+}
+
+/// The age as `range` writes it, without leading zeros.
+impl fmt::Display for Age {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.digits)
     }
 }
 

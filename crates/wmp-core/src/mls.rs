@@ -6,8 +6,6 @@
 //! MLS cryptographic operations are delegated to an [`MlsProvider`]
 //! implementation backed by an MLS library.
 
-use std::collections::BTreeMap;
-
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +19,7 @@ use crate::error::{
 };
 use crate::handler::HandlerError;
 use crate::profile::{DispatchResult, Profile};
-use crate::types::Metadata;
+use crate::types::{Metadata, OrderedMap};
 
 // --- Method names ---
 
@@ -71,7 +69,7 @@ pub struct GroupCreateParams {
     /// The group's GroupInfo.
     pub group_info: String,
     /// The Welcome messages, base64url-encoded, keyed by participant.
-    pub welcomes: BTreeMap<String, String>,
+    pub welcomes: OrderedMap<String, String>,
 }
 
 /// The result of [`METHOD_GROUP_CREATE`].
@@ -559,7 +557,7 @@ pub trait MlsProvider: Send + Sync {
         cipher_suite: i64,
         group_id: &str,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError>;
+    ) -> Result<(String, OrderedMap<String, String>), HandlerError>;
 
     /// The group's current epoch, read-only (wmp-mls §3.2: the Welcome
     /// was processed before the join announces, so the epoch is the
@@ -950,10 +948,10 @@ impl MlsProvider for NoopMlsProvider {
         _cipher_suite: i64,
         group_id: &str,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
+    ) -> Result<(String, OrderedMap<String, String>), HandlerError> {
         // Empty group info and empty welcomes, as in go-wmp. The
         // registry shape: the noop answers the name it was given.
-        let welcomes: BTreeMap<String, String> = participants
+        let welcomes: OrderedMap<String, String> = participants
             .iter()
             .map(|p| (p.clone(), String::new()))
             .collect();

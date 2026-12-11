@@ -1,125 +1,275 @@
-//! Calls and the chains they form. A message holds each call once: a declared call under its
-//! variable, a placeholder's with the placeholder. A call's operand names a declared call by its
-//! variable, so a [`Chain`], a call with the calls its operand's value applies and what the
-//! innermost starts from, is followed through the declarations, by the load to check it and by
-//! a resolution to read it.
+//! Calls and the chains they form, read where a message's bytes lie. A message holds each call
+//! once: a declared call under its variable, a placeholder's with the placeholder. A call's
+//! operand names a declared call by its place, before a declaration's own, so a [`Chain`], a
+//! call with the calls its
+//! operand's value applies and what the innermost starts from, is followed through the
+//! declarations, by the load to check it and by a resolution to resolve each call on the value
+//! of the one before it.
 //!
 //! One rule gives a variable its meaning, as an operand and as an option's value: the call
 //! declared under its name, else the argument of that key.
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+#[cfg(feature = "load")]
+use siros_syntax::code::Writer;
+use siros_syntax::code::{Reader, Undecoded};
 
-use crate::error::{Fault, Refusal, ResolveError};
-use crate::format::Function;
+use crate::catalog::{CatalogError, Part};
+use crate::code::Decoding;
+#[cfg(feature = "load")]
+use crate::error::Fault;
+use crate::error::{Refusal, Refused, ResolveError};
+use crate::format::{Function, STRING};
+use crate::formatter::Direction;
+#[cfg(feature = "load")]
+use crate::formatter::OptionValue;
 use crate::scope::Scope;
 
+/// The [`CatalogError`] of a message's bytes that break `rule`.
+pub(crate) const fn undecoded(rule: Undecoded) -> CatalogError {
+    CatalogError::Undecoded {
+        part: Part::Message,
+        rule,
+    }
+}
+
 /// What a call applies to.
-#[derive(Debug, Clone)]
-pub(crate) enum Operand {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Operand<'m> {
     /// No operand: `{:function}`.
     None,
     /// A literal's string value.
-    Literal(Box<str>),
+    Literal(&'m str),
     /// The argument of this key, which an `.input` declaration's call applies to.
-    Argument(Box<str>),
-    /// A variable: the value of the call declared under this name, else the argument of this
-    /// key.
-    Variable(Box<str>),
+    Argument(&'m str),
+    /// The value of the declared call at this place among the declarations, which comes before
+    /// the declaration whose operand it is.
+    Declared(usize),
+}
+
+impl<'m> Operand<'m> {
+    /// Writes a tag, `0` none, `1` literal, `2` argument, `3` declared call, then its text or
+    /// the call's place.
+    #[cfg(feature = "load")]
+    pub(crate) fn encode(self, out: &mut Writer) {
+        let (tag, text) = match self {
+            Self::None => return out.byte(0),
+            Self::Literal(text) => (1, text),
+            Self::Argument(key) => (2, key),
+            Self::Declared(place) => {
+                out.byte(3);
+                return out.usize(place);
+            }
+        };
+        out.byte(tag);
+        out.str(text);
+    }
+
+    /// The operand whose bytes `input` holds next.
+    fn read(input: &mut Reader<'m>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::None,
+            1 => Self::Literal(input.str()?),
+            2 => Self::Argument(input.str()?),
+            3 => Self::Declared(input.usize()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
 }
 
 /// A call on its operand.
-#[derive(Debug, Clone)]
-pub(crate) struct Link {
-    pub(crate) operand: Operand,
-    pub(crate) call: Call,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Link<'m> {
+    pub(crate) operand: Operand<'m>,
+    pub(crate) call: Call<'m>,
+}
+
+impl<'m> Link<'m> {
+    /// The link whose bytes `input` holds next: its operand, then its call.
+    pub(crate) fn read(input: &mut Reader<'m>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            operand: Operand::read(input)?,
+            call: Call::read(input, decoding)?,
+        })
+    }
 }
 
 /// What a placeholder formats: a call, or a literal or a variable without one, which formats
 /// as its declared call does, else with `:string`.
-#[derive(Debug, Clone)]
-pub(crate) enum Site {
-    Call(Link),
-    Literal(Box<str>),
-    Variable(Box<str>),
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Site<'m> {
+    Call(Link<'m>),
+    Literal(&'m str),
+    Variable(&'m str),
+}
+
+impl<'m> Site<'m> {
+    /// The site whose bytes `input` holds next: a tag, `0` call, `1` literal, `2` variable, then
+    /// its link or its text.
+    pub(crate) fn read(input: &mut Reader<'m>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::Call(Link::read(input, decoding)?),
+            1 => Self::Literal(input.str()?),
+            2 => Self::Variable(input.str()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
 }
 
 /// The call of a placeholder without a function.
-static STRING: Call = Call::new(Function::String, Vec::new());
+const STRING_CALL: Call<'static> = Call::bare(Function::String, STRING);
 
-/// A message's declared calls, each under its variable. A call's operand names no call declared
-/// after it.
-#[derive(Debug, Clone)]
-pub(crate) struct Declared(FxHashMap<Box<str>, Link>);
+/// A message's declared calls, each under its variable, in declaration order, read where their
+/// bytes lie. A call's operand names a declared call by its place, which the reader checks is
+/// before its own, so every chain ends; the writer checks that a variable is declared once.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Declared<'m> {
+    count: usize,
+    bytes: &'m [u8],
+    decoding: Decoding<'m>,
+}
 
-impl Declared {
-    /// No call, with room for `calls`.
-    pub(crate) fn with_capacity(calls: usize) -> Self {
-        Self(FxHashMap::with_capacity_and_hasher(calls, FxBuildHasher))
+impl<'m> Declared<'m> {
+    /// The `count` calls `bytes` hold, each a variable and a link, naming what `decoding`
+    /// holds.
+    pub(crate) const fn new(count: usize, bytes: &'m [u8], decoding: Decoding<'m>) -> Self {
+        Self {
+            count,
+            bytes,
+            decoding,
+        }
     }
 
-    /// Declares `link` under `name`.
-    pub(crate) fn declare(&mut self, name: &str, link: Link) {
-        self.0.extend([(name.into(), link)]);
+    /// The calls whose list `input` holds next.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule their bytes break.
+    pub(crate) fn read(input: &mut Reader<'m>, decoding: Decoding<'m>) -> Result<Self, Undecoded> {
+        let count = input.count()?;
+        let ((), bytes) = input.span(|input| {
+            for _ in 0..count {
+                let _: &str = input.str()?;
+                let _: Link<'_> = Link::read(input, &decoding)?;
+            }
+            Ok(())
+        })?;
+        Ok(Self::new(count, bytes, decoding))
     }
 
-    /// The call declared under `name`.
-    pub(crate) fn call(&self, name: &str) -> Option<&Link> {
-        self.0.get(name)
+    /// Each declared call under its variable, in declaration order.
+    pub(crate) fn each(self) -> impl Iterator<Item = Result<(&'m str, Link<'m>), Undecoded>> {
+        let mut input = Reader::new(self.bytes);
+        (0..self.count).map(move |_| Ok((input.str()?, Link::read(&mut input, &self.decoding)?)))
+    }
+
+    /// The place and the call of the declaration under `name`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    pub(crate) fn call(self, name: &str) -> Result<Option<(usize, Link<'m>)>, Undecoded> {
+        for (place, declared) in self.each().enumerate() {
+            let (variable, link) = declared?;
+            if variable == name {
+                return Ok(Some((place, link)));
+            }
+        }
+        Ok(None)
     }
 
     /// The chain of `link`: its call, and the calls of its operand's value through the
-    /// declarations.
-    pub(crate) fn chain<'m>(&'m self, link: &'m Link) -> Chain<'m> {
+    /// declarations, each before the one it gives its value to and the first before `below`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Order`] for an operand that names a declaration at or after `below` or its
+    /// own, and as [`Declared::call`].
+    fn chain(self, link: Link<'m>, mut below: usize) -> Result<Chain<'m>, Undecoded> {
         let mut inner = Vec::new();
-        let mut operand = &link.operand;
+        let mut operand = link.operand;
+        // The declarations before `below`, each decoded once, where the operand names one.
+        let mut declared: Vec<Link<'m>> = Vec::new();
+        if let Operand::Declared(place) = operand
+            && place < below
+        {
+            for entry in self.each().take(below) {
+                declared.push(entry?.1);
+            }
+        }
         let root = loop {
             match operand {
                 Operand::None => break Root::None,
                 Operand::Literal(text) => break Root::Literal(text),
                 Operand::Argument(key) => break Root::Argument(key),
-                Operand::Variable(name) => match self.call(name) {
-                    Some(declared) => {
-                        inner.push(&declared.call);
-                        operand = &declared.operand;
-                    }
-                    None => break Root::Argument(name),
-                },
+                Operand::Declared(place) if place < below => {
+                    let link = declared.get(place).ok_or(Undecoded::Number)?;
+                    inner.push(link.call);
+                    operand = link.operand;
+                    below = place;
+                }
+                Operand::Declared(_) => return Err(Undecoded::Order),
             }
         };
-        Chain {
+        Ok(Chain {
             root,
             inner,
-            outer: &link.call,
+            outer: link.call,
             unwritten: false,
+        })
+    }
+
+    /// The count of the declarations.
+    #[cfg(feature = "write")]
+    pub(crate) const fn len(self) -> usize {
+        self.count
+    }
+
+    /// The chain of the call declared under `name`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Declared::chain`].
+    pub(crate) fn declaration(self, name: &str) -> Result<Option<Chain<'m>>, Undecoded> {
+        match self.call(name)? {
+            Some((place, link)) => self.chain(link, place).map(Some),
+            None => Ok(None),
         }
     }
 
     /// The chain of the variable `name`: its declared call's, else the argument's, whose call
     /// the wording leaves unwritten: `:string` at the load, the argument type's default
     /// formatter at resolution.
-    pub(crate) fn variable<'m>(&'m self, name: &'m str) -> Chain<'m> {
-        match self.call(name) {
-            Some(link) => self.chain(link),
-            None => Chain {
+    ///
+    /// # Errors
+    ///
+    /// As [`Declared::chain`].
+    pub(crate) fn variable(self, name: &'m str) -> Result<Chain<'m>, Undecoded> {
+        match self.declaration(name)? {
+            Some(chain) => Ok(chain),
+            None => Ok(Chain {
                 root: Root::Argument(name),
                 inner: Vec::new(),
-                outer: &STRING,
+                outer: STRING_CALL,
                 unwritten: true,
-            },
+            }),
         }
     }
 
     /// The chain a placeholder formats.
-    pub(crate) fn site<'m>(&'m self, site: &'m Site) -> Chain<'m> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Declared::chain`].
+    pub(crate) fn site(self, site: Site<'m>) -> Result<Chain<'m>, Undecoded> {
         match site {
-            Site::Call(link) => self.chain(link),
+            Site::Call(link) => self.chain(link, self.count),
             Site::Variable(name) => self.variable(name),
-            Site::Literal(text) => Chain {
+            Site::Literal(text) => Ok(Chain {
                 root: Root::Literal(text),
                 inner: Vec::new(),
-                outer: &STRING,
+                outer: STRING_CALL,
                 unwritten: false,
-            },
+            }),
         }
     }
 }
@@ -136,62 +286,230 @@ pub(crate) enum Root<'m> {
 }
 
 /// An option's value (spec/formatting.md, "Option Resolution").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Value {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Value<'m> {
     /// The literal written as the value.
-    Literal(Box<str>),
+    Literal(&'m str),
     /// The literal a declaration binds to the variable written as the value.
-    Bound(Box<str>),
+    Bound(&'m str),
     /// A variable no declaration binds to a literal: at resolution, the value of the declared
     /// call of this name, else the argument of this key.
-    Variable(Box<str>),
+    Variable(&'m str),
 }
 
-impl Value {
-    /// Its text when the load fixes it: a literal's, written or bound.
-    #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-    pub(crate) fn fixed(&self) -> Option<&str> {
+impl<'m> Value<'m> {
+    /// The variable it names; `None` for a literal.
+    #[cfg(feature = "write")]
+    pub(crate) const fn variable(self) -> Option<&'m str> {
         match self {
-            Self::Literal(text) | Self::Bound(text) => Some(text),
-            Self::Variable(_) => None,
+            Self::Variable(name) => Some(name),
+            Self::Literal(_) | Self::Bound(_) => None,
         }
+    }
+
+    #[cfg(feature = "load")]
+    /// The value as the load sees it: a literal, or a variable with the literal a declaration
+    /// binds to it.
+    pub(crate) const fn given(self) -> OptionValue<'m> {
+        match self {
+            Self::Literal(text) => OptionValue::Literal(text),
+            Self::Bound(text) => OptionValue::Variable(Some(text)),
+            Self::Variable(_) => OptionValue::Variable(None),
+        }
+    }
+
+    /// Writes a tag, `0` literal, `1` bound, `2` variable, then its text.
+    #[cfg(feature = "load")]
+    pub(crate) fn encode(self, out: &mut Writer) {
+        let (tag, text) = match self {
+            Self::Literal(text) => (0, text),
+            Self::Bound(text) => (1, text),
+            Self::Variable(name) => (2, name),
+        };
+        out.byte(tag);
+        out.str(text);
+    }
+
+    /// The value whose bytes `input` holds next.
+    fn read(input: &mut Reader<'m>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::Literal(input.str()?),
+            1 => Self::Bound(input.str()?),
+            2 => Self::Variable(input.str()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
     }
 }
 
 /// An option of a call.
-#[derive(Debug, Clone)]
-pub(crate) struct Opt {
-    pub(crate) name: Box<str>,
-    pub(crate) value: Value,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Opt<'m> {
+    pub(crate) name: &'m str,
+    pub(crate) value: Value<'m>,
 }
 
-/// A call: its function and its options, each name once, in the order written.
-#[derive(Debug, Clone)]
-pub(crate) struct Call {
+impl<'m> Opt<'m> {
+    /// Writes its name, then its value.
+    #[cfg(feature = "load")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.str(self.name);
+        self.value.encode(out);
+    }
+
+    /// The option whose bytes `input` holds next.
+    fn read(input: &mut Reader<'m>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            name: input.str()?,
+            value: Value::read(input)?,
+        })
+    }
+}
+
+/// A call's options, read where their bytes lie: their count, and their bytes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Options<'m> {
+    count: usize,
+    bytes: &'m [u8],
+}
+
+impl<'m> Options<'m> {
+    /// No option.
+    const NONE: Self = Self {
+        count: 0,
+        bytes: &[],
+    };
+
+    /// The options whose list `input` holds next.
+    fn read(input: &mut Reader<'m>) -> Result<Self, Undecoded> {
+        let count = input.count()?;
+        let ((), bytes) = input.span(|input| {
+            for _ in 0..count {
+                let _: Opt<'_> = Opt::read(input)?;
+            }
+            Ok(())
+        })?;
+        Ok(Self { count, bytes })
+    }
+
+    /// Each option, in the order written.
+    pub(crate) fn each(self) -> impl Iterator<Item = Result<Opt<'m>, Undecoded>> {
+        let mut input = Reader::new(self.bytes);
+        (0..self.count).map(move |_| Opt::read(&mut input))
+    }
+}
+
+/// The name of the option `u:dir`.
+pub(crate) const DIR: &str = "u:dir";
+
+/// The direction a `u:dir` text gives the value (spec/u-namespace.md): `ltr` and `rtl` theirs,
+/// `auto` none known, and `inherit` none, so the value stays unisolated; the outer `None` for a
+/// text that is no value of the option.
+pub(crate) fn dir(text: &str) -> Option<Option<Direction>> {
+    Some(match text {
+        "ltr" => Some(Direction::Ltr),
+        "rtl" => Some(Direction::Rtl),
+        "auto" => Some(Direction::Unknown),
+        "inherit" => None,
+        _ => return None,
+    })
+}
+
+/// A call: its function, the function's name as the wording writes it, its options outside the
+/// `u:` namespace, in the order written, and the value of its `u:dir` option.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Call<'m> {
     pub(crate) function: Function,
-    options: Vec<Opt>,
+    pub(crate) name: &'m str,
+    pub(crate) options: Options<'m>,
+    pub(crate) dir: Option<Value<'m>>,
 }
 
-impl Call {
-    /// The call of `function` with `options`.
-    pub(crate) const fn new(function: Function, options: Vec<Opt>) -> Self {
-        Self { function, options }
+impl<'m> Call<'m> {
+    /// The call of `function` without options, named `name`.
+    pub(crate) const fn bare(function: Function, name: &'m str) -> Self {
+        Self {
+            function,
+            name,
+            options: Options::NONE,
+            dir: None,
+        }
     }
 
-    /// Its options, in the order written: each name and its value.
-    #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-    pub(crate) fn options(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.options
-            .iter()
-            .map(|option| (&*option.name, &option.value))
+    /// The call whose bytes `input` holds next, naming what `decoding` holds: its function and
+    /// name, its options, each name and value, and its `u:dir` value.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    pub(crate) fn read(input: &mut Reader<'m>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        let (function, name) = decoding.function(input)?;
+        Ok(Self {
+            function,
+            name,
+            options: Options::read(input)?,
+            dir: input.option(Value::read)?,
+        })
     }
 
-    /// The value of its option `name`.
-    #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-    pub(crate) fn option(&self, name: &str) -> Option<&Value> {
-        self.options()
-            .find(|(given, _)| *given == name)
-            .map(|(_, value)| value)
+    /// Its options, each name and text: a literal as written, a variable's value from `scope`
+    /// (spec/formatting.md, "Option Resolution"). In a format's message, an option whose value
+    /// names an option of the format the call leaves without a value is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Unresolved`] for an argument the message does not give,
+    /// [`Failure::Option`] for a variable whose value fails, and [`Failure::Catalog`] for
+    /// options that break a rule of their encoding.
+    pub(crate) fn options<'s>(
+        &self,
+        scope: &'s Scope<'_>,
+    ) -> Result<Vec<(&'s str, &'s str)>, Failure>
+    where
+        'm: 's,
+    {
+        let mut options = Vec::with_capacity(self.options.count);
+        for option in self.options.each() {
+            let option = option.map_err(|rule| Failure::Catalog(undecoded(rule)))?;
+            if scope.omits(option.value) {
+                continue;
+            }
+            let text = scope
+                .text(option.value)
+                .map_err(|failure| failure.under(option.name))?;
+            options.push((option.name, text));
+        }
+        Ok(options)
+    }
+
+    /// The variables its options' values name, `u:dir`'s included, in the order written.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its options' bytes break.
+    #[cfg(feature = "write")]
+    pub(crate) fn variables(&self) -> Result<Vec<&'m str>, Undecoded> {
+        let mut variables = Vec::new();
+        for option in self.options.each() {
+            variables.extend(option?.value.variable());
+        }
+        variables.extend(self.dir.and_then(Value::variable));
+        Ok(variables)
+    }
+
+    /// The direction its `u:dir` option gives its value, `Some` when the option isolates the
+    /// value (spec/formatting.md, "Handling Bidirectional Text"); `None` for `inherit` and for
+    /// a call without the option.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Option`] for a variable whose text is none of `ltr`, `rtl`, `auto` and
+    /// `inherit`, and [`Failure::Unresolved`] for an argument the message does not give.
+    pub(crate) fn dir(&self, scope: &Scope<'_>) -> Result<Option<Direction>, Failure> {
+        let Some(value) = self.dir else {
+            return Ok(None);
+        };
+        let text = scope.text(value).map_err(|failure| failure.under(DIR))?;
+        dir(text).ok_or_else(|| Failure::Option(DIR.to_owned()))
     }
 }
 
@@ -200,68 +518,10 @@ impl Call {
 #[derive(Debug)]
 pub(crate) struct Chain<'m> {
     pub(crate) root: Root<'m>,
-    inner: Vec<&'m Call>,
-    pub(crate) outer: &'m Call,
+    inner: Vec<Call<'m>>,
+    pub(crate) outer: Call<'m>,
     /// An argument's chain whose call the wording does not write.
     unwritten: bool,
-}
-
-/// A call's resolved options: its function, and each option with its text, in the order written.
-#[derive(Debug)]
-pub(crate) struct CallTexts<'s> {
-    #[cfg_attr(
-        not(any(feature = "number", feature = "currency")),
-        expect(
-            dead_code,
-            reason = "only the numeric functions read a call's function"
-        )
-    )]
-    pub(crate) function: Function,
-    #[cfg_attr(
-        not(any(feature = "number", feature = "currency", feature = "date")),
-        expect(dead_code, reason = "`:string` reads no option")
-    )]
-    pub(crate) options: Vec<(&'s str, &'s str)>,
-}
-
-impl<'s> CallTexts<'s> {
-    /// The text of the option `name`.
-    #[cfg(feature = "date")]
-    pub(crate) fn option(&self, name: &str) -> Option<&'s str> {
-        self.options
-            .iter()
-            .find(|(given, _)| *given == name)
-            .map(|(_, text)| *text)
-    }
-}
-
-/// A chain's resolved options: those of the calls its operand's value applies, innermost first,
-/// and its own call's.
-#[derive(Debug)]
-#[cfg_attr(
-    not(any(feature = "number", feature = "currency", feature = "date")),
-    expect(dead_code, reason = "`:string` reads no option")
-)]
-pub(crate) struct Texts<'s> {
-    inner: Vec<CallTexts<'s>>,
-    outer: CallTexts<'s>,
-}
-
-impl<'s> Texts<'s> {
-    /// The calls' options, innermost first.
-    #[cfg(feature = "date")]
-    pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = &CallTexts<'s>> {
-        self.inner.iter().chain([&self.outer])
-    }
-
-    /// The innermost call's options, and those of the calls after it, in order.
-    #[cfg(any(feature = "number", feature = "currency"))]
-    pub(crate) fn innermost(&self) -> (&CallTexts<'s>, impl Iterator<Item = &CallTexts<'s>>) {
-        match self.inner.split_first() {
-            Some((first, rest)) => (first, rest.iter().chain(Some(&self.outer))),
-            None => (&self.outer, [].iter().chain(None)),
-        }
-    }
 }
 
 impl<'m> Chain<'m> {
@@ -274,7 +534,7 @@ impl<'m> Chain<'m> {
     }
 
     /// The chain with `call` for the call the wording leaves unwritten.
-    pub(crate) fn written(self, call: &'m Call) -> Self {
+    pub(crate) fn written(self, call: Call<'m>) -> Self {
         Self {
             outer: call,
             unwritten: false,
@@ -283,158 +543,103 @@ impl<'m> Chain<'m> {
     }
 
     /// The calls, innermost first.
-    pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = &'m Call> {
-        self.inner.iter().rev().copied().chain([self.outer])
+    #[cfg(feature = "load")]
+    pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = &Call<'m>> {
+        self.inner.iter().rev().chain([&self.outer])
     }
 
-    /// The function of the innermost call, whose operand is the root.
-    pub(crate) fn innermost(&self) -> Function {
-        self.inner.last().map_or(self.outer, |call| call).function
+    /// The calls before the outermost, innermost first: those that resolve the value the
+    /// outermost applies to.
+    pub(crate) fn inner(&self) -> impl Iterator<Item = &Call<'m>> {
+        self.inner.iter().rev()
     }
+}
 
-    /// The calls' resolved options, each option's text by `text`.
-    fn texts_by<'s, E>(
-        &self,
-        mut text: impl FnMut(&'m Opt) -> Result<&'s str, E>,
-    ) -> Result<Texts<'s>, E>
-    where
-        'm: 's,
-    {
-        let mut resolved = |call: &'m Call| {
-            let options = call
-                .options
-                .iter()
-                .map(|option| Ok((&*option.name, text(option)?)))
-                .collect::<Result<_, E>>()?;
-            Ok(CallTexts {
-                function: call.function,
-                options,
-            })
-        };
-        Ok(Texts {
-            inner: self
-                .inner
-                .iter()
-                .rev()
-                .map(|call| resolved(call))
-                .collect::<Result<_, E>>()?,
-            outer: resolved(self.outer)?,
-        })
-    }
+/// A failure at resolution, under the function of the call that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failed {
+    function: String,
+    pub(crate) failure: Failure,
+}
 
-    /// The calls' resolved options: a literal as written, a variable's value from `scope`
-    /// (spec/formatting.md, "Option Resolution").
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Unresolved`] for an argument the message does not give, and
-    /// [`Failure::Option`] for a variable whose value fails.
-    pub(crate) fn texts<'s>(&self, scope: &'s Scope<'m>) -> Result<Texts<'s>, Failure> {
-        self.texts_by(|option| {
-            scope
-                .text(&option.value)
-                .map_err(|failure| failure.under(&option.name))
-        })
-    }
-
-    /// The calls' resolved options when the load fixes every option's text; `None` when a
-    /// variable gives one.
-    #[cfg(any(feature = "number", feature = "currency"))]
-    pub(crate) fn fixed_texts(&self) -> Option<Texts<'m>> {
-        self.texts_by(|option| option.value.fixed().ok_or(())).ok()
-    }
-
-    /// The resolution error of `failure` in the message `id`: an operand's names the innermost
-    /// function, an option's the outermost.
-    pub(crate) fn error(&self, id: &str, failure: Failure) -> ResolveError {
+impl Failed {
+    /// The resolution error of the failure in the message `id`.
+    pub(crate) fn error(self, id: &str) -> ResolveError {
         let id = id.to_owned();
-        match failure {
-            Failure::Operand => ResolveError::Operand {
-                id,
-                function: self.innermost().name().to_owned(),
-            },
+        let function = self.function;
+        match self.failure {
+            Failure::Operand => ResolveError::Operand { id, function },
             Failure::Option(option) => ResolveError::Option {
                 id,
-                function: self.outer.function.name().to_owned(),
+                function,
                 option,
             },
             Failure::Unresolved(key) => ResolveError::Unresolved { id, key },
-            Failure::Unformatted(key, function) => ResolveError::Unformatted {
-                id,
-                key,
-                function: function.name().to_owned(),
-            },
-            Failure::Selector(function, refusal) => ResolveError::Selector {
-                id,
-                function: function.name().to_owned(),
-                refusal,
-            },
+            Failure::Selector => ResolveError::Selector { id, function },
+            Failure::Catalog(cause) => ResolveError::Catalog { id, cause },
         }
     }
 }
 
-/// Why a call does not format, select or give a value at resolution.
+/// Why a call does not resolve, format, select or give a value at resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// The function refuses the operand's text.
+    /// The function refuses the operand's value (Bad Operand).
     Operand,
-    /// The argument of this key takes no formatter of the function's name.
-    Unformatted(String, Function),
-    /// The argument type's default formatter refuses the use as a selector or a variant key.
-    Selector(Function, Refusal),
-    /// The function refuses an option's text, which a variable gives.
+    /// The function's selection of the value fails (Bad Selector).
+    Selector,
+    /// The function refuses an option's text, which a variable gives, or an option the
+    /// operand's value carries (Bad Option).
     Option(String),
     /// The argument of this key, which the message does not give: the operand's or an
-    /// option's.
+    /// option's (Unresolved Variable).
     Unresolved(String),
+    /// A catalog that breaks a rule of its format, read as the call resolves.
+    Catalog(CatalogError),
 }
 
 impl Failure {
     /// The failure of the option `name` whose variable's value failed so: an argument the value
     /// reads stays unresolved, and any other failure refuses the option.
-    fn under(self, name: &str) -> Self {
+    pub(crate) fn under(self, name: &str) -> Self {
         match self {
             Self::Unresolved(key) => Self::Unresolved(key),
-            Self::Operand | Self::Option(_) | Self::Unformatted(..) | Self::Selector(..) => {
-                Self::Option(name.to_owned())
-            }
+            Self::Catalog(cause) => Self::Catalog(cause),
+            Self::Operand | Self::Option(_) | Self::Selector => Self::Option(name.to_owned()),
+        }
+    }
+
+    /// The failure, at a call of `call`'s function.
+    pub(crate) fn at(self, call: &Call<'_>) -> Failed {
+        Failed {
+            function: call.name.to_owned(),
+            failure: self,
+        }
+    }
+
+    /// The failure at resolution of a function's refusal.
+    pub(crate) fn of(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Option { option } => Self::Option(option),
+            Refusal::Selector => Self::Selector,
+            Refusal::Operand | Refusal::Key { .. } => Self::Operand,
+        }
+    }
+
+    /// The failure of a call `refused`.
+    pub(crate) fn refused(refused: Refused) -> Self {
+        match refused {
+            Refused::Refusal(refusal) => Self::of(refusal),
+            Refused::Catalog(cause) => Self::Catalog(cause),
         }
     }
 }
 
-/// Why the load refuses a call chain.
-#[derive(Debug)]
-pub(crate) enum Refused {
-    /// The outermost function's options are defined by no module loaded so far.
-    #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-    Undefined,
-    /// The function refuses the call.
-    Call(Refusal),
-}
-
-impl From<Refusal> for Refused {
-    fn from(refusal: Refusal) -> Self {
-        Self::Call(refusal)
-    }
-}
-
-impl Refused {
-    /// The failure at resolution of the refusal of `function`, the default formatter of a
-    /// selector's argument type.
-    pub(crate) fn failure(self, function: Function) -> Failure {
-        match self {
-            #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-            Self::Undefined => Failure::Operand,
-            Self::Call(refusal) => Failure::Selector(function, refusal),
-        }
-    }
-
-    /// The fault of the refusal of a chain whose outermost function is `function`.
-    pub(crate) fn fault(self, function: Function) -> Fault {
-        match self {
-            #[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-            Self::Undefined => Fault::Undefined(function.name()),
-            Self::Call(refusal) => Fault::Call(function.name(), refusal),
-        }
+/// The fault of `refused` of a chain whose outermost call is `call`.
+#[cfg(feature = "load")]
+pub(crate) fn fault(call: &Call<'_>, refused: Refused) -> Fault {
+    match refused {
+        Refused::Refusal(refusal) => Fault::Call(call.name.to_owned(), refusal),
+        Refused::Catalog(cause) => Fault::Catalog(cause),
     }
 }

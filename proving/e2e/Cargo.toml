@@ -1,7 +1,7 @@
 [package]
 name = "siros-zkp-proving-e2e"
 version = "0.0.0"
-description = "Real proofs of both nym_auth systems through the presenter and the Verifier"
+description = "Real proofs of both nym_auth systems through the presenter, the engine and the Verifier"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dev-dependencies]
-siros-codec = { workspace = true }
-siros-dcql = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve", "cbor"] }
 siros-mdoc = { workspace = true }
 siros-trust = { workspace = true }
 siros-zkp-req = { workspace = true }
@@ -20,6 +19,22 @@ siros-zkp-backend-longfellow = { workspace = true }
 siros-zkp-backend-vega = { workspace = true }
 serde_json = { workspace = true }
 zeroize = "1.8.1"
+# engine-oid4vp's flow and its test harness (`tests/common`), which `engine_v07` runs with the 0.7
+# prover.
+engine-oid4vp = { path = "../../crates/engine-oid4vp" }
+engine-core = { path = "../../crates/engine-core" }
+engine-ports = { path = "../../crates/engine-ports" }
+wmp-core = { path = "../../crates/wmp-core" }
+siros-testkit = { path = "../../crates/siros-testkit", features = ["paso"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+async-trait = "0.1"
+serde_urlencoded = "=0.7.1"
+base64 = "0.23.1"
+p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa"] }
+# The circuit evaluation the ZK prover runs first, over the circuits' fields: the item tests judge
+# each circuit apart.
+runtime-algebra = { workspace = true }
+runtime-sumcheck = { workspace = true }
 
 [lints]
 workspace = true

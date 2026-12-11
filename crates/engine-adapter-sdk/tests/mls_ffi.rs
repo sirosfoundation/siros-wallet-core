@@ -174,7 +174,7 @@ fn unknown_group_operations_refuse() {
     // An empty identity mints fine (the member names itself nothing — MLS
     // basic credentials carry it); NOT a refusal surface. The guard here
     // is the constructor's fallibility itself (a keypair failure refuses).
-    let _ = WmpMls::new(String::new()).expect("an empty identity mints");
+    WmpMls::new(String::new()).expect("an empty identity mints");
 }
 
 #[test]

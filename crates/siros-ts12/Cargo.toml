@@ -1,0 +1,36 @@
+[package]
+name = "siros-ts12"
+version = "0.1.0"
+description = "TS12's transaction data for the SIROS wallet: payment and login display definitions written as PaSO metadata at registration, and the wallet's profile of siros-paso's engine with TS12's settings and phase 2"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["resolve"]
+# The wallet's profile: phase 2's revalidation of the https images, the authentication need and the
+# Key Binding JWT's claims.
+resolve = ["siros-openid4vp/resolve", "siros-paso/resolve", "dep:siros-i18n"]
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["transaction-data"] }
+siros-paso = { path = "../siros-paso", default-features = false, features = ["scheme"] }
+siros-explain = { workspace = true }
+# The context `Profile::bind` renders through.
+siros-i18n = { workspace = true, optional = true }
+siros-syntax = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+siros-paso = { path = "../siros-paso", default-features = false, features = ["scheme", "test-util"] }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+siros-testkit = { workspace = true, features = ["paso"] }
+siros-i18n = { workspace = true }
+siros-sdjwt = { workspace = true }
+
+[lints]
+workspace = true

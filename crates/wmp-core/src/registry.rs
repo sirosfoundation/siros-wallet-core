@@ -43,6 +43,38 @@ struct Inner {
     next_gen: u64,
 }
 
+impl Inner {
+    /// Reserves `flow_id` in `session_id`, and answers whether it did. The
+    /// id is not available while another start of it runs, while a route
+    /// holds it, or once the session used it, live or ended (wmp-core
+    /// §6.2). A route is a claim, another session's flow, a route still in
+    /// use, or a flow of this session: none of them is replaced.
+    fn reserve(&mut self, flow_id: &str, session_id: &str) -> bool {
+        let used = self
+            .used_flows
+            .get(session_id)
+            .is_some_and(|used| used.contains_key(flow_id));
+        if used || self.starting.contains_key(flow_id) || self.flows.contains_key(flow_id) {
+            return false;
+        }
+        self.used_flows
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(flow_id.to_owned(), ());
+        self.starting.insert(
+            flow_id.to_owned(),
+            StartState {
+                session: session_id.to_owned(),
+                queue: Vec::new(),
+                progress: 0,
+                terminal: 0,
+                cancel: 0,
+            },
+        );
+        true
+    }
+}
+
 /// The route of one flow instance. `gen` identifies the instance: a flow_id
 /// reused after the flow ended gets a new generation, so a message or a
 /// cleanup that belongs to the old instance cannot touch the new one.
@@ -99,11 +131,14 @@ pub(crate) enum DeferKind {
     Cancel,
 }
 
+/// An operation held while a flow starts.
+type HeldOp = Box<dyn FnOnce() + Send + Sync>;
+
 /// One held operation, with the route's generation baked in.
 struct DeferredOp {
     #[allow(dead_code)]
     kind: DeferKind,
-    op: Box<dyn FnOnce() + Send + Sync>,
+    op: HeldOp,
 }
 
 /// What [`Registry::begin_start`] decided.
@@ -138,13 +173,17 @@ impl Registry {
         }
     }
 
+    /// The write lock. A poisoned lock answers `-32603`.
+    fn write_lock(&self) -> Result<std::sync::RwLockWriteGuard<'_, Inner>, HandlerError> {
+        self.inner
+            .write()
+            .map_err(|_| HandlerError::Internal("registry lock".into()))
+    }
+
     /// Adds a profile and registers its handlers. Conflicts with
     /// already-registered handlers are errors.
     pub fn register(&self, profile: Arc<dyn Profile>) -> Result<(), HandlerError> {
-        let mut inner = self
-            .inner
-            .write()
-            .map_err(|_| HandlerError::Internal("registry lock".into()))?;
+        let mut inner = self.write_lock()?;
         for flow_type in profile.flow_types() {
             if inner.flow_handlers.contains_key(&flow_type) {
                 return Err(HandlerError::Internal(
@@ -266,52 +305,38 @@ impl Registry {
     /// created no flow, so its id is returned to the session; every start
     /// that publishes a flow, or a claim that takes the id, keeps it for
     /// good.
+    ///
+    /// A poisoned lock answers `-32603`.
     pub(crate) fn begin_start(
         &self,
         flow_id: &str,
         session_id: &str,
         start_id: [u8; 32],
-    ) -> StartOutcome {
-        let Ok(mut inner) = self.inner.write() else {
-            return StartOutcome::Refused;
-        };
-        if inner.starting.contains_key(flow_id) {
-            return StartOutcome::Refused;
+    ) -> Result<StartOutcome, HandlerError> {
+        let mut inner = self.write_lock()?;
+        let repeated = !inner.starting.contains_key(flow_id)
+            && inner.flows.get(flow_id).is_some_and(|entry| {
+                entry.managed && entry.start_id == start_id && !entry.terminal
+            });
+        if repeated {
+            return Ok(StartOutcome::Duplicate);
         }
-        if let Some(entry) = inner.flows.get(flow_id) {
-            if entry.managed && entry.start_id == start_id && !entry.terminal {
-                return StartOutcome::Duplicate;
-            }
-            // Live under this id — a claim, another session's flow, a
-            // route in use, or a flow of this session. All of them are
-            // uses of it (wmp-core §6.1): none is replaced.
-            return StartOutcome::Refused;
-        }
-        if inner
-            .used_flows
-            .get(session_id)
-            .is_some_and(|used| used.contains_key(flow_id))
-        {
-            // The id was used by an ended flow of this session (§6.1:
-            // live or ended).
-            return StartOutcome::Refused;
-        }
-        inner
-            .used_flows
-            .entry(session_id.to_owned())
-            .or_default()
-            .insert(flow_id.to_owned(), ());
-        inner.starting.insert(
-            flow_id.to_owned(),
-            StartState {
-                session: session_id.to_owned(),
-                queue: Vec::new(),
-                progress: 0,
-                terminal: 0,
-                cancel: 0,
-            },
-        );
-        StartOutcome::Reserved
+        Ok(if inner.reserve(flow_id, session_id) {
+            StartOutcome::Reserved
+        } else {
+            StartOutcome::Refused
+        })
+    }
+
+    /// Reserves `flow_id` in `session_id` for a flow that moves into the
+    /// session. The moved flow then holds the id there, as a started flow
+    /// does (wmp-core §6.2). The rule of [`Registry::begin_start`] applies,
+    /// and the reservation ends as a start's does. Answers whether it
+    /// reserved the id.
+    ///
+    /// A poisoned lock answers `-32603`.
+    pub(crate) fn begin_move(&self, flow_id: &str, session_id: &str) -> Result<bool, HandlerError> {
+        Ok(self.write_lock()?.reserve(flow_id, session_id))
     }
 
     /// Publishes the flow of a start that [`Registry::begin_start`]
@@ -382,12 +407,7 @@ impl Registry {
     /// order and are bounded: progress beyond [`MAX_DEFERRED_PROGRESS`] is
     /// dropped, and of terminal notifications (and of cancels) the first is
     /// kept.
-    pub(crate) fn defer_while_starting(
-        &self,
-        flow_id: &str,
-        kind: DeferKind,
-        op: Box<dyn FnOnce() + Send + Sync>,
-    ) -> bool {
+    pub(crate) fn defer_while_starting(&self, flow_id: &str, kind: DeferKind, op: HeldOp) -> bool {
         let Ok(mut inner) = self.inner.write() else {
             return false;
         };
@@ -421,41 +441,46 @@ impl Registry {
     /// The messages held for `flow_id` in arrival order; with none left it
     /// ends the reservation (`done` is true), so nothing is applied out of
     /// order.
-    pub(crate) fn take_deferred(
-        &self,
-        flow_id: &str,
-    ) -> (Vec<Box<dyn FnOnce() + Send + Sync>>, bool) {
-        let Ok(mut inner) = self.inner.write() else {
-            return (Vec::new(), true);
-        };
-        let Some(state) = inner.starting.get_mut(flow_id) else {
-            return (Vec::new(), true);
-        };
+    ///
+    /// A poisoned lock, and a `flow_id` that no start reserved, answer
+    /// `-32603`.
+    pub(crate) fn take_deferred(&self, flow_id: &str) -> Result<(Vec<HeldOp>, bool), HandlerError> {
+        let mut inner = self.write_lock()?;
+        let state = inner
+            .starting
+            .get_mut(flow_id)
+            .ok_or_else(|| unreserved(flow_id))?;
         if state.queue.is_empty() {
             inner.starting.remove(flow_id);
-            return (Vec::new(), true);
+            return Ok((Vec::new(), true));
         }
-        let ops: Vec<Box<dyn FnOnce() + Send + Sync>> = std::mem::take(&mut state.queue)
+        let ops: Vec<HeldOp> = std::mem::take(&mut state.queue)
             .into_iter()
             .map(|op| op.op)
             .collect();
-        (ops, false)
+        Ok((ops, false))
     }
 
     /// Ends the reservation of a start that failed, dropping what was held
     /// for it. The start created no flow, so its id returns to the
     /// session for a clean retry (wmp-core §6.1: an id is used by a flow,
     /// live or ended — not by a start that was refused).
-    pub(crate) fn discard_start(&self, flow_id: &str) {
-        if let Ok(mut inner) = self.inner.write() {
-            if let Some(state) = inner.starting.remove(flow_id) {
-                if !inner.flows.contains_key(flow_id) {
-                    if let Some(used) = inner.used_flows.get_mut(&state.session) {
-                        used.remove(flow_id);
-                    }
-                }
+    ///
+    /// A poisoned lock, and a `flow_id` that no start reserved, answer
+    /// `-32603`.
+    pub(crate) fn discard_start(&self, flow_id: &str) -> Result<(), HandlerError> {
+        let mut inner = self.write_lock()?;
+        let state = inner
+            .starting
+            .remove(flow_id)
+            .ok_or_else(|| unreserved(flow_id))?;
+        if !inner.flows.contains_key(flow_id) {
+            // A session that closed while the start ran holds no ids.
+            if let Some(used) = inner.used_flows.get_mut(&state.session) {
+                used.remove(flow_id);
             }
         }
+        Ok(())
     }
 
     /// Drops `session_id`'s used-flow-id memory, for a session that ended:
@@ -662,6 +687,11 @@ impl Registry {
         }
         Ok(None)
     }
+}
+
+/// The `-32603` of a start's end for a `flow_id` that no start reserved.
+fn unreserved(flow_id: &str) -> HandlerError {
+    HandlerError::Internal(format!("no start of flow {flow_id:?} is reserved").into())
 }
 
 impl Default for Registry {

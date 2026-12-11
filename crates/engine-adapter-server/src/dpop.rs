@@ -228,7 +228,7 @@ impl DpopVerifier {
     /// Verifies a DPoP proof presented with an access token — RFC
     /// 9449 §7.1's form: `Authorization: DPoP <access_token>` with the
     /// proof in the `DPoP` header (#297). The checks are
-    /// [`verify_session_proof`]'s (with RFC 9449's own `dpop+jwt`
+    /// [`DpopVerifier::verify_session_proof`]'s (with RFC 9449's own `dpop+jwt`
     /// `typ`), plus §4.3 step 12:
     ///
     /// * the proof's `ath` claim equals the base64url SHA-256 of the
@@ -352,8 +352,7 @@ impl DpopVerifier {
                 // Without anchors configured, #274's documented posture
                 // stands (possession of the leaf's key).
                 if !self.anchors.is_empty() {
-                    self.vouching_anchor(&chain, request.now)
-                        .ok_or(ProofError::UntrustedChain)?;
+                    self.vouching_anchor(&chain, request.now)?;
                 }
                 let leaf = chain.first().ok_or(ProofError::UntrustedChain)?.clone();
                 let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&leaf)
@@ -510,52 +509,60 @@ impl DpopVerifier {
     /// registry-limited ECDSA families this verifier itself serves —
     /// anything else fails closed), every certificate's validity window
     /// enclosing `now`, and the leaf's identifiers all inside that
-    /// anchor's entries. `None` is a refused proof; the anchor that
-    /// vouched names nothing back to the caller — the rule is pass/refuse.
+    /// anchor's entries. The anchor that vouched names nothing back to the
+    /// caller — the rule is pass/refuse. A refused chain answers
+    /// [`ProofError::UntrustedChain`], or a link's own refusal
+    /// ([`verify_link_signature`]).
     ///
     /// No chain verification (revocation, name constraints, path
     /// construction per RFC 5280 §6.1) beyond the link signatures and the
     /// pinned-root match: the roots are pinned DER certificates, and a
     /// chain terminates in one or it does not vouch at all — the trust
     /// decision the anchor configuration states.
-    fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Option<()> {
+    fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Result<(), ProofError> {
         use x509_cert::der::Decode;
         let parsed: Vec<x509_cert::Certificate> = chain
             .iter()
             .map(|der| x509_cert::Certificate::from_der(der).ok())
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>()
+            .ok_or(ProofError::UntrustedChain)?;
         // Every link: certificate i signed by certificate i+1's key
         // (RFC 5280 §6.1.2's chaining), every window enclosing now
         // (§6.1.3 g).
         for pair in parsed.windows(2) {
-            let [cert, issuer] = pair.first_chunk::<2>()?;
-            if !window_encloses(cert, now) || !window_encloses(issuer, now) {
-                return None;
+            let [cert, issuer] = pair.first_chunk::<2>().ok_or(ProofError::UntrustedChain)?;
+            let enclosed = window_encloses(cert, now)
+                .zip(window_encloses(issuer, now))
+                .ok_or(ProofError::UntrustedChain)?;
+            if enclosed != (true, true) {
+                return Err(ProofError::UntrustedChain);
             }
             verify_link_signature(cert, issuer)?;
         }
         // The terminal must BE one of the anchor's pinned roots (DER
         // equality), and the leaf's identifiers must be inside that
         // anchor's entries (§8.2.2: an empty list vouches for nothing).
-        let terminal = chain.last()?;
-        let leaf = &parsed.first()?;
+        let terminal = chain.last().ok_or(ProofError::UntrustedChain)?;
+        let leaf = &parsed.first().ok_or(ProofError::UntrustedChain)?;
+        let identifiers = identifiers_of(leaf).ok_or(ProofError::UntrustedChain)?;
         for anchor in &self.anchors {
             let vouches = anchor.roots.iter().any(|root| root == terminal)
                 && !anchor.identifiers.0.is_empty()
-                && identifiers_of(leaf)
+                && identifiers
                     .iter()
                     .all(|identifier| anchor.identifiers.vouches_for(identifier));
             if vouches {
-                return Some(());
+                return Ok(());
             }
         }
-        None
+        Err(ProofError::UntrustedChain)
     }
 }
 
 /// Whether a certificate's validity window encloses `now` (RFC 5280
-/// §6.1.3 g), unix seconds.
-fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
+/// §6.1.3 g), unix seconds. `None` for a `now` before the epoch, which no
+/// window is read against.
+fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> Option<bool> {
     let not_before = certificate
         .tbs_certificate
         .validity
@@ -567,28 +574,23 @@ fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
         .not_after
         .to_system_time();
     let now_time = std::time::SystemTime::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(
-            u64::try_from(now).unwrap_or(0),
-        ))
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    now_time >= not_before && now_time <= not_after
+        .checked_add(std::time::Duration::from_secs(u64::try_from(now).ok()?))?;
+    Some(now_time >= not_before && now_time <= not_after)
 }
 
 /// The WMP participant identifiers a certificate's subject alternative
 /// names spell (wmp-core §8.2.2 with §7.4's forms): DNS names as
-/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`.
-fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
+/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`. The extension is
+/// found by its OID (RFC 5280 §4.2.1.6), as [`leaf_san_uri`] finds it: an
+/// IssuerAltName (§4.2.1.7) spells the same `GeneralNames`, and names the
+/// issuer. `None` when the extensions do not decode.
+fn identifiers_of(leaf: &x509_cert::Certificate) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let san: Option<x509_cert::ext::pkix::SubjectAltName> = leaf
         .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|extensions| {
-            extensions.iter().find_map(|extension| {
-                use x509_cert::der::Decode;
-                x509_cert::ext::pkix::SubjectAltName::from_der(extension.extn_value.as_bytes()).ok()
-            })
-        });
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .ok()?
+        .map(|(_, san)| san);
     if let Some(san) = san {
         for name in san.0.iter() {
             match name {
@@ -602,45 +604,100 @@ fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
             }
         }
     }
-    out
+    Some(out)
 }
 
-/// Verifies one chain link: `certificate`'s signature under `issuer`'s
-/// key (RFC 5280 §6.1.2/§6.1.3), the ECDSA families this verifier
-/// itself serves (P-256 with SHA-256, P-384 with SHA-384 — wmp-core
-/// §5.4a's registry-limited posture, everything else failing closed).
+/// Verifies one chain link (RFC 5280 §6.1.3 a.1): `certificate`'s signature
+/// under `issuer`'s key, by the algorithm the certificate states in
+/// `signatureAlgorithm` (§4.1.1.2), which must equal its TBS `signature`
+/// (§4.1.2.3). The verifier serves ECDSA (RFC 5758 §3.2) under an issuer
+/// key on P-256 with SHA-256, and on P-384 with SHA-384 (RFC 5480
+/// §2.1.1.1): ES256's and ES384's pairings (RFC 7518 §3.4), wmp-core
+/// §5.4a's registry-limited posture.
+///
+/// # Errors
+///
+/// [`ProofError::CrossPairedLink`] for P-256 with SHA-384 or P-384 with
+/// SHA-256. [`ProofError::UntrustedChain`] for every other refused link,
+/// an unreadable signature or key included.
 fn verify_link_signature(
     certificate: &x509_cert::Certificate,
     issuer: &x509_cert::Certificate,
-) -> Option<()> {
+) -> Result<(), ProofError> {
+    use sha2::Digest as _;
+    use x509_cert::der::oid::db::rfc5912::{
+        ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_256_R_1, SECP_384_R_1,
+    };
     use x509_cert::der::Encode;
-    let tbs = certificate.tbs_certificate.to_der().ok()?;
-    let signature = certificate.signature.as_bytes().unwrap_or(&[]);
-    let spki_bytes = issuer
-        .tbs_certificate
-        .subject_public_key_info
+    /// The curve of an issuer key, or the digest of a signature algorithm.
+    #[derive(PartialEq)]
+    enum Size {
+        Bits256,
+        Bits384,
+    }
+    let algorithm = &certificate.signature_algorithm;
+    if certificate.tbs_certificate.signature != *algorithm {
+        return Err(ProofError::UntrustedChain);
+    }
+    let digest = if algorithm.oid == ECDSA_WITH_SHA_256 {
+        Size::Bits256
+    } else if algorithm.oid == ECDSA_WITH_SHA_384 {
+        Size::Bits384
+    } else {
+        return Err(ProofError::UntrustedChain);
+    };
+    let signature = certificate
+        .signature
+        .as_bytes()
+        .ok_or(ProofError::UntrustedChain)?;
+    let spki = &issuer.tbs_certificate.subject_public_key_info;
+    if spki.algorithm.oid != ID_EC_PUBLIC_KEY {
+        return Err(ProofError::UntrustedChain);
+    }
+    let named = spki
+        .algorithm
+        .parameters
+        .as_ref()
+        .ok_or(ProofError::UntrustedChain)?
+        .decode_as::<x509_cert::der::oid::ObjectIdentifier>()
+        .map_err(|_| ProofError::UntrustedChain)?;
+    let curve = if named == SECP_256_R_1 {
+        Size::Bits256
+    } else if named == SECP_384_R_1 {
+        Size::Bits384
+    } else {
+        return Err(ProofError::UntrustedChain);
+    };
+    if curve != digest {
+        return Err(ProofError::CrossPairedLink);
+    }
+    let key = spki
         .subject_public_key
         .as_bytes()
-        .unwrap_or(&[]);
-    // The SPKI's curve names the family; the signature algorithm names
-    // the digest (RFC 5280 §4.1.2.3).
-    let signed_by_p256 = || -> Option<()> {
-        use p256::ecdsa::signature::Verifier as _;
-        use p256::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
-        let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    let signed_by_p384 = || -> Option<()> {
-        use p384::ecdsa::signature::Verifier as _;
-        use p384::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
-        let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    signed_by_p256.or(signed_by_p384)
+        .ok_or(ProofError::UntrustedChain)?;
+    let tbs = certificate
+        .tbs_certificate
+        .to_der()
+        .map_err(|_| ProofError::UntrustedChain)?;
+    let verified = match curve {
+        Size::Bits256 => {
+            use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
+            use p256::ecdsa::{Signature, VerifyingKey};
+            let key = VerifyingKey::from_sec1_bytes(key).map_err(|_| ProofError::UntrustedChain)?;
+            let signature =
+                Signature::from_der(signature).map_err(|_| ProofError::UntrustedChain)?;
+            key.verify_prehash(&sha2::Sha256::digest(&tbs), &signature)
+        }
+        Size::Bits384 => {
+            use p384::ecdsa::signature::hazmat::PrehashVerifier as _;
+            use p384::ecdsa::{Signature, VerifyingKey};
+            let key = VerifyingKey::from_sec1_bytes(key).map_err(|_| ProofError::UntrustedChain)?;
+            let signature =
+                Signature::from_der(signature).map_err(|_| ProofError::UntrustedChain)?;
+            key.verify_prehash(&sha2::Sha384::digest(&tbs), &signature)
+        }
+    };
+    verified.map_err(|_| ProofError::UntrustedChain)
 }
 
 /// A proof that passed every check of [`DpopVerifier::verify_proof`]:

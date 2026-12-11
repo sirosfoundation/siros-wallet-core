@@ -1,0 +1,51 @@
+[package]
+name = "engine-oid4vp-legacy"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "main's OpenID4VP flow of the engine, moved from engine-core as it is: the path a host that answers no core port takes, and the path the dispatcher restarts a flow on for a width rule"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-ports = { path = "../engine-ports" }
+wmp-core = { path = "../wmp-core" }
+# The core's reading of the Response URI's redirect_uri: its response_code
+# (OpenID4VP 1.0 §13.3, issue #239).
+siros-openid4vp = { workspace = true, features = ["uri"] }
+# nym_auth's non-disclosure rule (nym_auth rulebook, "Non-disclosure"), as the core path applies it,
+# and the RFC 7638 thumbprint of the Verifier's encryption key (#351): siros-mdoc's `Thumbprint`.
+siros-mdoc = { workspace = true }
+# The host of an endpoint the End-User's act names (issue #336).
+fluent-uri = { workspace = true }
+jose-rs = { version = "0.13.1", default-features = false }
+# jose-rs's crypto backend, pinned the same way jose-rs pins it
+# (rustcrypto only, no pkcs11).
+kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
+# The x509 SAN binding (issue #129): parsing the leaf certificate's
+# SubjectAltName entries for the x509_san_dns / x509_san_uri scheme
+# verification (OpenID4VP 1.0 §5, §5.1).
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rustc-hash = { workspace = true }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+# The SAN binding tests (#129): generating self-signed certificates
+# with SubjectAltName DNS / URI entries for the x509 scheme arms.
+rcgen = "0.14"
+# The x5c header entries: standard-alphabet base64 (RFC 7515 §4.1.6),
+# unlike the JOSE segments' base64url.
+base64 = "0.23"
+# The TS12 suite's verifier-side digest, computed by another
+# implementation than the wallet's kryptering path.
+sha2 = "0.11"
+
+[lints]
+workspace = true

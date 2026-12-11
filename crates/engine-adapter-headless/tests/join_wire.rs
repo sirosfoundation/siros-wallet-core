@@ -16,6 +16,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 /// The stub relay: captures the one request the join sends — its exact
@@ -77,7 +79,7 @@ async fn the_join_posts_the_endpoint_as_named_and_the_negotiable_create() {
     // own contract (wmp-invitation 2.2).
     let invite = format!(
         "wmp://invite?data={}",
-        siros_codec::base64url::encode(
+        URL_SAFE_NO_PAD.encode(
             json!({
                 "provider": "the-round-relay",
                 "sender": "x509:san:dns:relay.example",

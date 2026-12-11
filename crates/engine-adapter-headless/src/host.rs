@@ -8,38 +8,20 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use siros_ts12::AmrMethod;
 
-use siros_dcql::{ClaimPath, DcqlQuery, QueryId};
-use siros_oid4vp::{ResponseMode, TransactionDataItem};
-use siros_sdjwt::SdJwt;
-use siros_sdjwt::{Audience, KbNonce, NumericDate};
-use siros_transaction_data::{Amr, Binding, Entry, EntryPosition, Jti, KbJwtInputs, Rulebook};
-
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
-    DpopProofResult, Host, HostError, MatchParams, MatchResult, SignParams, SignResult,
-    SigningKeyParams, SigningKeyResult, VpParams, VpResult, VpSelection,
+    DpopProofResult, Host, HostError, MatchParams, MatchResult, SignParams, SignPurpose,
+    SignResult, SigningKeyParams, SigningKeyResult, VpParams, VpResult, VpSelection,
 };
 
 use crate::policy::ConsentPolicy;
 use crate::store::SealedStore;
 use crate::wscd::Wscd;
 use siros_wscd_manager::Algorithm;
-
-/// The JWS algorithm a WSCD key signs a holder JWT with; an algorithm without one is refused.
-fn jws_algorithm(
-    algorithm: Algorithm,
-) -> Result<siros_codec::signature::SignatureAlgorithm, HostError> {
-    match algorithm {
-        Algorithm::ES256 => Ok(siros_codec::signature::SignatureAlgorithm::Es256),
-        Algorithm::ES384 => Ok(siros_codec::signature::SignatureAlgorithm::Es384),
-        other => Err(HostError::Cannot(format!(
-            "the headless holder signs no {} holder JWT",
-            other.as_str()
-        ))),
-    }
-}
 
 /// The engine asks this host to sign with the named key; the WSCD signs,
 /// the private key never leaves it.
@@ -65,7 +47,7 @@ impl HeadlessHost {
 
     /// The host whose TS12 presentations claim the standing factors
     /// `amr` (EC TS12 v1.0.1 §3.6: at least two authentication
-    /// categories — [`Amr::new`] refuses fewer at construction, so a
+    /// categories — [`parse_amr_factors`] refuses fewer, so a
     /// one-factor policy is a load error, never a runtime surprise).
     pub fn with_amr(
         store: Arc<SealedStore>,
@@ -82,6 +64,43 @@ impl HeadlessHost {
     }
 }
 
+/// Checks that `to_sign` is a JWS Signing Input (RFC 7515 §5.1):
+/// `BASE64URL(header) '.' BASE64URL(payload)`, both JSON objects, and the header's `typ` and `alg`
+/// are `typ` and `alg`.
+fn jws_signing_input(to_sign: &[u8], typ: &str, alg: &str) -> Result<(), HostError> {
+    let refused = |why: &str| {
+        Err(HostError::Cannot(format!(
+            "the {typ} sign ask's bytes: {why}"
+        )))
+    };
+    let Ok(text) = std::str::from_utf8(to_sign) else {
+        return refused("not UTF-8");
+    };
+    let Some((header, payload)) = text.split_once('.') else {
+        return refused("no '.' separates the header and the payload");
+    };
+    let object = |segment: &str| {
+        URL_SAFE_NO_PAD
+            .decode(segment)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+            .filter(serde_json::Value::is_object)
+    };
+    let Some(header) = object(header) else {
+        return refused("the header is no base64url JSON object");
+    };
+    if object(payload).is_none() {
+        return refused("the payload is no base64url JSON object");
+    }
+    if header.get("typ").and_then(serde_json::Value::as_str) != Some(typ) {
+        return refused("the header's typ differs");
+    }
+    if header.get("alg").and_then(serde_json::Value::as_str) != Some(alg) {
+        return refused("the header's alg is not the ask's algorithm");
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl Host for HeadlessHost {
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
@@ -92,7 +111,25 @@ impl Host for HeadlessHost {
         }
     }
 
+    /// Signs an issuance's JWS: the key proof (OpenID4VCI 1.0 Appendix F.1) or the client
+    /// assertion (RFC 7523 §2.2). The headless holder's presentations go through `request_vp`,
+    /// which its presenter signs, so every other purpose is refused. The bytes must be the
+    /// purpose's JWS Signing Input, whose header names the purpose's `typ` and the ask's `alg`.
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        let typ = match params.purpose {
+            SignPurpose::KeyProof => "openid4vci-proof+jwt",
+            SignPurpose::ClientAssertion => "JWT",
+            SignPurpose::DpopProof
+            | SignPurpose::SdJwtKeyBinding
+            | SignPurpose::MdocDeviceAuthentication
+            | SignPurpose::ZkpStatement => {
+                return Err(HostError::Cannot(format!(
+                    "the headless holder signs no {:?}",
+                    params.purpose
+                )));
+            }
+        };
+        jws_signing_input(&params.to_sign, typ, &params.algorithm)?;
         let kid = params.key_id.as_deref().unwrap_or_default();
         let signature = self
             .wscd
@@ -227,93 +264,7 @@ impl Host for HeadlessHost {
     }
 
     async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
-        // The VP for one selected SD-JWT credential: the disclosures the
-        // query's claims select, then the KB-JWT (aud = the client_id,
-        // nonce = the request's) signed by the WSCD-held binding key.
-        let selection = params
-            .selections
-            .first()
-            .ok_or_else(|| HostError::Cannot("the vp ask selected nothing".to_owned()))?;
-        let record = self
-            .store
-            .get(&selection.credential_id)
-            .map_err(|e| HostError::Cannot(e.to_string()))?
-            .ok_or_else(|| {
-                HostError::Cannot(format!(
-                    "the selected credential {} is not in the store",
-                    selection.credential_id
-                ))
-            })?;
-        if record.format != "dc+sd-jwt" {
-            return Err(HostError::Cannot(format!(
-                "the headless presenter speaks dc+sd-jwt (got {})",
-                record.format
-            )));
-        }
-        let sd_jwt = SdJwt::parse(&record.credential)
-            .map_err(|e| HostError::Cannot(format!("the stored credential does not parse: {e}")))?;
-
-        // The claims the match read from the query: the selection's own
-        // disclosed_claims list (each a full DCQL claim path, the same
-        // shape the engine gave the match ask).
-        let pointers: Vec<ClaimPath> = selection
-            .disclosed_claims
-            .iter()
-            .filter_map(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-            .filter_map(|v| ClaimPath::parse(&v).ok())
-            .collect();
-        let presentation = sd_jwt
-            .select(&pointers)
-            .map_err(|e| HostError::Cannot(format!("the disclosure selection failed: {e}")))?;
-        // The transaction binding (wmp-openid4x §3.2.5; EC TS12 v1.0.1
-        // §3.6): the served entries' claims ride the KB. A refusal is
-        // the transaction refusal — the engine answers the verifier
-        // `invalid_transaction_data` (§2.3), never a presentation that
-        // binds nothing; the reason stays on stderr, the operator's
-        // only trail (#472: never the wallet's free-form reason to the
-        // verifier).
-        let extra = match self.transaction_claims(&params, selection) {
-            Ok(claims) => claims,
-            Err(reason) => {
-                eprintln!("headless-holder: the transaction binding refused: {reason}");
-                return Ok(VpResult {
-                    vp_token: String::new(),
-                    refusal: Some(engine_ports::SignRefusal::unsupported_transaction_data()),
-                });
-            }
-        };
-        let iat = NumericDate::of(
-            now().ok_or_else(|| HostError::Cannot("the clock is unreadable".to_owned()))?,
-        )
-        .map_err(|_| HostError::Cannot("the clock is before the epoch".to_owned()))?;
-        // The KB-JWT is signed in the binding key's own algorithm.
-        let key_algorithm = self
-            .wscd
-            .key_algorithm(&record.binding_kid)
-            .await
-            .map_err(|e| HostError::Cannot(e.to_string()))?;
-        let algorithm = jws_algorithm(key_algorithm)?;
-        let binding = presentation
-            .key_binding(
-                algorithm,
-                iat,
-                &Audience::new(&params.audience),
-                &KbNonce::new(&params.nonce),
-                &extra,
-            )
-            .map_err(|e| HostError::Cannot(format!("the key binding failed: {e}")))?;
-        let signature = self
-            .wscd
-            .sign(&record.binding_kid, binding.signing_input())
-            .await
-            .map_err(|e| HostError::Cannot(e.to_string()))?;
-        let signature = siros_codec::signature::Signature::parse(algorithm, &signature)
-            .map_err(|e| HostError::Cannot(format!("the KB signature: {e}")))?;
-        let sd_jwt_kb = binding.assemble(&signature);
-        Ok(VpResult {
-            vp_token: sd_jwt_kb,
-            refusal: None,
-        })
+        crate::presenter::present(&self.store, &self.wscd, self.amr.as_ref(), &params).await
     }
 
     async fn request_dpop_proof(
@@ -335,112 +286,17 @@ impl Host for HeadlessHost {
     }
 }
 
-impl HeadlessHost {
-    /// The KB-JWT claims the served transaction data binds (wmp-openid4x
-    /// §3.2.5; EC TS12 v1.0.1 §3.6), the binding rule's own
-    /// implementation ([`Binding::kb_jwt_claims`] — linked, never copied):
-    ///
-    /// - No entries: none — the standard KB, unchanged (the verifier's
-    ///   own check refuses a KB that carries hashes it did not serve,
-    ///   the inverse of the no-binding refusal: the composition holds
-    ///   both ways).
-    /// - Entries: the claims of the entry the presented credential takes
-    ///   — the FIRST in the verifier's order that names its query id
-    ///   (PaSO Core §7.4.2's first-match rule) — `transaction_data_hashes`
-    ///   over the entry's raw bytes exactly as received (§3.2.5
-    ///   requirement 1: hash raw, never a re-serialization),
-    ///   `transaction_data_hashes_alg` when the entry carried it
-    ///   (OpenID4VP 1.0 B.3.3.1), and, under a TS12 rulebook, §3.6's
-    ///   `jti` (fresh from the entropy source — the Authentication
-    ///   Code), `response_mode` (the request's own value) and `amr`
-    ///   (the standing policy's factors).
-    ///
-    /// Every failure refuses the ask, and the caller answers the verifier
-    /// `invalid_transaction_data` (§2.3, requirement 3: the wallet fails
-    /// the sub-flow on an entry it cannot validate, never a presentation
-    /// that binds nothing) — the returned reason is the operator's, on
-    /// stderr.
-    fn transaction_claims(
-        &self,
-        params: &VpParams,
-        selection: &VpSelection,
-    ) -> Result<Vec<(String, Value)>, String> {
-        if params.transaction_data.is_empty() {
-            return Ok(Vec::new());
-        }
-        // §3.2.5 requirement 2: the wallet decodes and validates each
-        // `raw` itself, against the request's own query — the entry
-        // parse is the rulebook's (T1), and the ask's entries ride
-        // beside the query that admits them.
-        let query = params
-            .dcql_query
-            .as_ref()
-            .and_then(|query| DcqlQuery::parse(query).ok())
-            .ok_or_else(|| {
-                "the ask carries transaction data but no DCQL query to validate it against"
-                    .to_owned()
-            })?;
-        let presented = QueryId::parse(&selection.credential_query_id).map_err(|_| {
-            format!(
-                "the presented selection names no DCQL query id: {}",
-                selection.credential_query_id
-            )
-        })?;
-        let mut taken: Option<Entry> = None;
-        for (at, raw) in params.transaction_data.iter().enumerate() {
-            let item = TransactionDataItem::new(raw.clone());
-            let entry = Entry::parse(EntryPosition::new(at), &item, &query)
-                .map_err(|refusal| format!("the entry at {at}: {refusal}"))?;
-            if taken.is_none() && entry.names(&presented) {
-                taken = Some(entry);
-            }
-        }
-        let entry = taken.ok_or_else(|| {
-            format!(
-                "no served entry names the presented query {} — nothing to bind",
-                selection.credential_query_id
-            )
-        })?;
-        let claims =
-            Binding::new(&entry, Rulebook::of_type(entry.type_id())).kb_jwt_claims(|| {
-                // §3.6's REQUIRED claims, asked for only under a TS12
-                // rulebook (the binding rule calls this closure there
-                // and only there).
-                let mut random = [0u8; 16];
-                jti_entropy(&mut random)
-                    .ok_or_else(|| "the entropy source is unreadable".to_owned())?;
-                let response_mode = params
-                .verified_request
-                .as_ref()
-                .and_then(|request| ResponseMode::named(&request.response_mode))
-                .ok_or_else(|| {
-                    "the request's response_mode is absent or unknown (EC TS12 §3.6 requires it)"
-                        .to_owned()
-                })?;
-                let amr = self.amr.clone().ok_or_else(|| {
-                "no standing amr policy is configured — the holder claims no factor it cannot back"
-                    .to_owned()
-            })?;
-                Ok::<siros_transaction_data::KbJwtInputs, String>(KbJwtInputs::new(
-                    Jti::new(random),
-                    response_mode,
-                    amr,
-                ))
-            })?;
-        Ok(claims)
-    }
-}
+/// The standing amr policy (EC TS12 v1.0.1 §3.6): the methods the deployment's custody and
+/// policy posture back, in the configured order, of two categories at least.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Amr(Vec<AmrMethod>);
 
-/// 16 fresh bytes from the operating system's entropy source — the
-/// KB-JWT's `jti`, EC TS12 v1.0.1 §3.6's fresh random Authentication Code
-/// (RFC 7519 §4.1.7). An unreadable source refuses the sign (never a
-/// zeroed `jti` — a fresh value the wallet cannot back is worse than
-/// none).
-fn jti_entropy(bytes: &mut [u8; 16]) -> Option<()> {
-    use std::io::Read as _;
-    let file = std::fs::File::open("/dev/urandom").ok()?;
-    let mut file = file;
-    file.read_exact(bytes).ok()
+impl Amr {
+    /// The methods, in the configured order.
+    #[must_use]
+    pub fn factors(&self) -> &[AmrMethod] {
+        &self.0
+    }
 }
 
 /// The standing amr policy's configuration text (EC TS12 v1.0.1 §3.6):
@@ -460,7 +316,6 @@ fn jti_entropy(bytes: &mut [u8; 16]) -> Option<()> {
 ///
 /// The reason the text is no amr policy.
 pub fn parse_amr_factors(text: &str) -> Result<Option<Amr>, String> {
-    use siros_transaction_data::{Factor, Inherence, Knowledge, Possession};
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -472,62 +327,44 @@ pub fn parse_amr_factors(text: &str) -> Result<Option<Amr>, String> {
             let (category, method) = factor
                 .split_once(':')
                 .ok_or_else(|| format!("the amr factor {factor:?} is no `category:method` pair"))?;
-            match (category, method) {
-                ("knowledge", "pin_less_than_6_digits") => {
-                    Ok(Factor::Knowledge(Knowledge::PinLessThan6Digits))
-                }
-                ("knowledge", "pin_6_or_more_digits") => {
-                    Ok(Factor::Knowledge(Knowledge::Pin6OrMoreDigits))
-                }
-                ("knowledge", "passphrase_less_than_8_chars") => {
-                    Ok(Factor::Knowledge(Knowledge::PassphraseLessThan8Chars))
-                }
-                ("knowledge", "passphrase_8_to_11_chars") => {
-                    Ok(Factor::Knowledge(Knowledge::Passphrase8To11Chars))
-                }
-                ("knowledge", "passphrase_12_or_more_chars") => {
-                    Ok(Factor::Knowledge(Knowledge::Passphrase12OrMoreChars))
-                }
-                ("knowledge", "pattern") => Ok(Factor::Knowledge(Knowledge::Pattern)),
-                ("knowledge", "other") => Ok(Factor::Knowledge(Knowledge::Other)),
-                ("possession", "key_in_remote_wscd") => {
-                    Ok(Factor::Possession(Possession::KeyInRemoteWscd))
-                }
-                ("possession", "key_in_local_external_wscd") => {
-                    Ok(Factor::Possession(Possession::KeyInLocalExternalWscd))
-                }
-                ("possession", "key_in_local_internal_wscd") => {
-                    Ok(Factor::Possession(Possession::KeyInLocalInternalWscd))
-                }
-                ("possession", "key_in_local_native_wscd") => {
-                    Ok(Factor::Possession(Possession::KeyInLocalNativeWscd))
-                }
-                ("possession", "other") => Ok(Factor::Possession(Possession::Other)),
-                ("inherence", "fingerprint_device") => {
-                    Ok(Factor::Inherence(Inherence::FingerprintDevice))
-                }
-                ("inherence", "fingerprint_external") => {
-                    Ok(Factor::Inherence(Inherence::FingerprintExternal))
-                }
-                ("inherence", "face_device") => Ok(Factor::Inherence(Inherence::FaceDevice)),
-                ("inherence", "face_external") => Ok(Factor::Inherence(Inherence::FaceExternal)),
-                ("inherence", "other") => Ok(Factor::Inherence(Inherence::Other)),
-                _ => Err(format!(
-                    "{category:?}:{method:?} is no factor of EC TS12 v1.0.1 §3.6"
-                )),
-            }
+            METHODS
+                .into_iter()
+                .find(|known| known.category().name() == category && known.name() == method)
+                .ok_or_else(|| {
+                    format!("{category:?}:{method:?} is no factor of EC TS12 v1.0.1 §3.6")
+                })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let amr = Amr::new(factors).map_err(|_| {
-        "the amr policy's factors cover fewer than two categories (EC TS12 v1.0.1 §3.6)".to_owned()
-    })?;
-    Ok(Some(amr))
+    let first = factors.first().map(|factor| factor.category());
+    if !factors
+        .iter()
+        .any(|factor| Some(factor.category()) != first)
+    {
+        return Err(
+            "the amr policy's factors cover fewer than two categories (EC TS12 v1.0.1 §3.6)"
+                .to_owned(),
+        );
+    }
+    Ok(Some(Amr(factors)))
 }
 
-fn now() -> Option<siros_codec::date::DateTime> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    siros_codec::date::DateTime::from_unix(secs)
-}
+/// EC TS12 v1.0.1 §3.6's 17 methods.
+const METHODS: [AmrMethod; 17] = [
+    AmrMethod::PinLessThan6Digits,
+    AmrMethod::Pin6OrMoreDigits,
+    AmrMethod::PassphraseLessThan8Chars,
+    AmrMethod::Passphrase8To11Chars,
+    AmrMethod::Passphrase12OrMoreChars,
+    AmrMethod::Pattern,
+    AmrMethod::OtherKnowledge,
+    AmrMethod::KeyInRemoteWscd,
+    AmrMethod::KeyInLocalExternalWscd,
+    AmrMethod::KeyInLocalInternalWscd,
+    AmrMethod::KeyInLocalNativeWscd,
+    AmrMethod::OtherPossession,
+    AmrMethod::FingerprintDevice,
+    AmrMethod::FingerprintExternal,
+    AmrMethod::FaceDevice,
+    AmrMethod::FaceExternal,
+    AmrMethod::OtherInherence,
+];

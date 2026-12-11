@@ -7,12 +7,12 @@
 //! multiplicity. The rulebook owns the vocabulary: the function identifiers, the named
 //! `pseudonym` configurations with their `verifier_context` rules, the PRFs it defines and
 //! for which forms, and the mapping of the pattern's [`GrammarFault`]s to its own rules —
-//! for nym_auth, the very [`CatalogueRule`]s the hand-written reference produces (the
+//! for nym_auth, the very [`CatalogueRule`](crate::catalogue::CatalogueRule)s the hand-written reference produces (the
 //! byte-equivalence bar of #198).
 
-use serde_json::{Map, Value};
-use siros_codec::date::Date;
-use siros_dcql::HolderBinding;
+use crate::date::Date;
+use siros_openid4vp::json::{Node, Object};
+use siros_openid4vp::request::HolderBinding;
 use siros_zkp_req::{ItemIndex, QueryOption, ReqItem, ReqSetIndex, ReturnHandle, ZkpReqQuery};
 
 use crate::age::{AgeRange, Bounds, RangeError};
@@ -137,7 +137,7 @@ pub enum ConfigFault {
 }
 
 /// A rule of the standard grammar that a query breaks. The rulebook maps each fault to its
-/// own rule ([`Rulebook::rule_of`]); for nym_auth, to the [`CatalogueRule`] the reference
+/// own rule ([`Rulebook::rule_of`]); for nym_auth, to the [`CatalogueRule`](crate::catalogue::CatalogueRule) the reference
 /// gives the same break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrammarFault {
@@ -226,12 +226,12 @@ impl<R: Rulebook + ?Sized> Query<R> {
     /// # Errors
     ///
     /// [`Rulebook::Rule`]: the first rule the query breaks — for nym_auth, the first
-    /// [`CatalogueRule`].
+    /// [`CatalogueRule`](crate::catalogue::CatalogueRule).
     pub fn read(query: ZkpReqQuery) -> Result<Read<R>, R::Rule> {
         let Some(form) = R::form_of(query.credential_type())? else {
             return Ok(Read::OtherType);
         };
-        if query.holder_binding() == HolderBinding::Optional {
+        if query.holder_binding() == HolderBinding::Waived {
             return Err(R::rule_of(GrammarFault::HolderBindingWaived));
         }
         let mut items = Vec::with_capacity(query.items().len());
@@ -351,7 +351,7 @@ fn check_option<R: Rulebook + ?Sized>(option: &QueryOption, items: &[Item]) -> R
 /// configuration that takes one, `verifier_context`.
 fn read_pseudonym<R: Rulebook + ?Sized>(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     form: R::Form,
 ) -> Result<Pseudonym, R::Rule> {
     const KNOWN: &[&str] = &["config", "ver", "prf", "verifier_context"];
@@ -365,15 +365,17 @@ fn read_pseudonym<R: Rulebook + ?Sized>(
                 R::rule_of(GrammarFault::VerifierContextInvalid { item: index, fault })
             }
         })?;
-    match params.get("ver").map(Value::as_u64) {
-        Some(Some(1)) => {}
-        Some(Some(_)) => {
+    // nym_auth catalogue, "Parameters": `ver` is an integer, and any integer other than 1,
+    // whatever its size, makes the query invalid.
+    match params.get("ver") {
+        Some(Node::Number(ver)) if ver.as_u64() == Some(1) => {}
+        Some(Node::Number(ver)) if ver.is_integer() => {
             return Err(R::rule_of(GrammarFault::VerInvalid {
                 item: index,
                 fault: ParamFault::Value,
             }));
         }
-        Some(None) => {
+        Some(_) => {
             return Err(R::rule_of(GrammarFault::VerInvalid {
                 item: index,
                 fault: ParamFault::WrongType,
@@ -398,17 +400,17 @@ fn read_pseudonym<R: Rulebook + ?Sized>(
 /// A parameter the function does not define.
 fn only_params<R: Rulebook + ?Sized>(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     known: &[&str],
 ) -> Result<(), R::Rule> {
-    if params.keys().any(|k| !known.contains(&k.as_str())) {
+    if params.names().any(|k| !known.contains(&k)) {
         return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
     }
     Ok(())
 }
 
 /// The string parameter `name`.
-fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str, ParamFault> {
+fn text_param<'p>(params: &'p Object<'_>, name: &str) -> Result<&'p str, ParamFault> {
     params
         .get(name)
         .ok_or(ParamFault::Absent)?
@@ -421,12 +423,12 @@ fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str,
 /// the deployed verifier chains emit. One form per item, never mixed; at least one bound.
 fn read_age_check<R: Rulebook + ?Sized>(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
 ) -> Result<AgeCheck, R::Rule> {
     if let Some(range) = params.get("range") {
         // The `range` form. A bound parameter beside it is a parameter the form
         // does not define.
-        if params.keys().any(|k| k != "range") {
+        if params.names().any(|k| k != "range") {
             return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
         }
         let syntax = |fault: ParamFault| GrammarFault::RangeSyntax { item: index, fault };
@@ -440,10 +442,10 @@ fn read_age_check<R: Rulebook + ?Sized>(
         return Ok(AgeCheck::Range(range));
     }
     // The bound form: `ge` and/or `le` as full dates, inclusive.
-    if params.keys().any(|k| k != "ge" && k != "le") {
+    if params.names().any(|k| k != "ge" && k != "le") {
         return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
     }
-    let bound = |value: Option<&Value>, name: &'static str| -> Result<Option<Date>, R::Rule> {
+    let bound = |value: Option<&Node<'_>>, name: &'static str| -> Result<Option<Date>, R::Rule> {
         match value {
             None => Ok(None),
             Some(text) => {

@@ -16,14 +16,15 @@ mod support;
 
 use ciborium::value::Value as Ciborium;
 use serde_json::{json, Value};
-use siros_codec::date::DateTime;
-use siros_codec::key::EcKey;
-use siros_mdoc::Mdoc;
-use siros_oid4vp::jwk_thumbprint;
+use siros_mdoc::stored::StoredMdoc;
 use siros_zkp_catalogues::attestation::TestedAttestation;
 use siros_zkp_catalogues::catalogue::MDOC_DOCTYPE;
+use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::key::EcKey;
+use siros_zkp_catalogues::layout::Attested;
 use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::prover::ProofOutput;
+use siros_zkp_catalogues::request_object::jwk_thumbprint;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
@@ -68,12 +69,15 @@ fn assert_agrees(reference: &str, theirs: &Value, ours: &Value, elsewhere: &[&st
 /// The credential as this crate reads it, under readdit's names.
 fn our_credential(facts: &Value) -> Value {
     let data = facts["inputs"]["credential"].as_str().unwrap();
-    let attestation = match TestedAttestation::of(&Mdoc::parse(data).unwrap(), proof_time(facts)) {
-        Ok(attestation) => attestation,
-        Err(unusable) => panic!("the credential fails its tests: {unusable:?}"),
-    };
+    let attestation =
+        match TestedAttestation::of(&StoredMdoc::parse(data).unwrap(), proof_time(facts)) {
+            Ok(attestation) => attestation,
+            Err(unusable) => panic!("the credential fails its tests: {unusable:?}"),
+        };
     let credential = attestation.credential();
-    let mdoc = credential.mdoc();
+    let Attested::V1(mdoc) = credential.attested() else {
+        panic!("readdit's credential holds the v1 items");
+    };
     json!({
         "sig_structure": hex(mdoc.sig_structure().as_bytes()),
         "issuer_signature": hex(mdoc.issuer_signature().as_bytes()),
@@ -102,12 +106,17 @@ fn prepared_for(facts: &Value, system: NymAuthSystem) -> Prepared {
     assert_eq!(proof_time(facts).unix(), NOW);
     assert_eq!(
         unhex(&inputs["jwk_thumbprint"]),
-        jwk_thumbprint(&encryption_jwk()).unwrap().as_bytes()
+        jwk_thumbprint(&encryption_jwk())
+            .unwrap()
+            .as_bytes()
+            .to_vec()
     );
     let query = query(Some("18+"), true);
-    let request = verified_request(&query, NONCE);
+    let request = signed_request(&query, NONCE);
     let data = inputs["credential"].as_str().unwrap();
-    prepared(system, &query, data, &SEED, &request).unwrap()
+    request
+        .authenticated(|request| prepared(system, &query, data, &SEED, request))
+        .unwrap()
 }
 
 /// A prover's output with the pseudonym readdit computed. The presenter assembles a
@@ -196,7 +205,8 @@ fn the_draft_presentation_carries_readdits_v0_4_values() {
     let ours = prepared_for(&facts, NymAuthSystem::LongfellowV1)
         .assemble(&output)
         .unwrap()
-        .encode();
+        .encode()
+        .unwrap();
     let ours: Ciborium = ciborium::from_reader(ours.as_slice()).unwrap();
     let v0_4 = unhex(&facts["longfellow"]["presentation_v0_4"]);
     let v0_4: Ciborium = ciborium::from_reader(v0_4.as_slice()).unwrap();

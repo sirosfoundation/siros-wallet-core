@@ -1,4 +1,4 @@
-//! The engine's [`MlsHandler`] bridge: the `wmp.mls.*` handler methods
+//! The engine's [`MlsHandler`](wmp_core::mls::MlsHandler) bridge: the `wmp.mls.*` handler methods
 //! mapped onto the [`OpenMlsProvider`]. The engine registers
 //! [`wmp_core::mls::MlsProfile`] over this handler (the same registration
 //! shape as the MCP tool profile); the handler owns the session→group
@@ -45,8 +45,6 @@
 //! records: one group answers, none answers `-31022`, several answer
 //! `-31004` (the method cannot say which).
 
-use std::collections::BTreeMap;
-
 use wmp_core::error::RpcError;
 use wmp_core::error::{
     ERR_CAPABILITY_NOT_SUPPORTED, ERR_GROUP_NOT_FOUND, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS,
@@ -66,7 +64,11 @@ use crate::OpenMlsProvider;
 /// `(session, group)` → epoch records — the session→group mapping
 /// wmp-mls §9.4 names ("the relay that hosts the session knows the
 /// mapping") with the group's epoch as this handler last saw it.
-type Records = BTreeMap<(String, String), i64>;
+#[expect(
+    clippy::disallowed_types,
+    reason = "a session's groups list in group order"
+)]
+type Records = std::collections::BTreeMap<(String, String), i64>;
 
 /// The engine's MLS handler: one provider per engine instance (the
 /// engine's own member identity) and the session→group records — the
@@ -89,7 +91,7 @@ impl EngineMlsHandler {
     pub fn new(provider: OpenMlsProvider) -> Self {
         Self {
             provider,
-            records: std::sync::Mutex::new(BTreeMap::new()),
+            records: std::sync::Mutex::new(Records::new()),
         }
     }
 

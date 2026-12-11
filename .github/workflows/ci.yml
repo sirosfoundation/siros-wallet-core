@@ -25,8 +25,31 @@ jobs:
         # The conformance runner loads the vectors from the sibling
         # checkout (docs/runner-contract.md): with it present, the
         # repository's scenarios run in CI, not just the self-tests.
-        # The vectors repository is public — the clone needs no token.
-        run: git clone --depth 1 https://github.com/sirosfoundation/engine-vectors.git "$(dirname "$GITHUB_WORKSPACE")/engine-vectors"
+        # The vectors repository is public — the fetch needs no token.
+        # CI runs the revision the engine was last checked against: a
+        # vector the vectors repository adds or revises reaches CI with
+        # the change that moves this pin.
+        # 2506353d is engine-vectors' branch d7, "vectors: each VCI
+        # credential configuration names its format (OpenID4VCI 1.0
+        # §12.2.4)". It sits on d6's a3fff413, "vectors: the
+        # optional-key vector asserts the plain request leaves the key out
+        # (json_absent)", afcdc80d, "vectors: an issuer without
+        # a request key, under a required and an optional response key
+        # (OpenID4VCI 1.0 §8.2)", f659adbc, "fix: a response key rides an
+        # encrypted Credential Request (OpenID4VCI 1.0 §8.2)", and rc2/d5
+        # 300efe97, "fix: d.vp.jarm-refusal-not-sent sends the plain error
+        # (OpenID4VP 1.0 §8.3.1)", on top of a6801b68 (engine-vectors PR
+        # #8). This pin needs the engine-vectors pull request that
+        # carries the five commits and opens beside this one: the fetch
+        # below finds the revision once it is pushed.
+        env:
+          ENGINE_VECTORS_REV: 2506353d19cb116559c3e66d1b46d6220b1e6ddb
+        run: |
+          set -euo pipefail
+          dir="$(dirname "$GITHUB_WORKSPACE")/engine-vectors"
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth 1 https://github.com/sirosfoundation/engine-vectors.git "$ENGINE_VECTORS_REV"
+          git -C "$dir" checkout -q FETCH_HEAD
       - name: Checkout wmp (sibling checkout)
         # wmp-core's conformance harness loads the wmp repository's
         # vectors from the sibling checkout the same way
@@ -37,7 +60,11 @@ jobs:
         run: git clone --depth 1 https://github.com/sirosfoundation/wmp.git "$(dirname "$GITHUB_WORKSPACE")/wmp"
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The circuit stores' tests read the pinned artifacts. The script checks each pin.
+      - run: proving/scripts/fetch-artifacts.sh
       - run: cargo test --locked --workspace --all-features
+      - name: PaSO and TS12 as the matcher renders them, without styled texts
+        run: cargo test --locked -p siros-paso -p siros-ts12 --no-default-features
 
   # The npm package composition: the wasm-pack build composed with the
   # npm metadata overlay must produce a publishable tarball — the
@@ -105,6 +132,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/rust-toolchain
       - run: cargo fmt --all -- --check
+      - name: Tests outside the source files, no message source in the crates, errors and statements (I27, I28)
+        run: cargo xtask layout
 
   clippy:
     name: Clippy
@@ -114,17 +143,33 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - name: The errors, syntax and message libraries without their default features
-        run: cargo clippy --locked -p siros-derive-internals -p siros-explain -p siros-explain-derive -p siros-syntax -p siros-i18n -p siros-i18n-derive --lib --no-default-features -- -D warnings
+      - run: cargo clippy --locked --workspace --lib --no-default-features -- -D warnings
       # The clippy steps enforce the lints each crate root denies outside its
       # tests; the script fails on a root without them and on an allow of them
       # outside the tests, and finds the panics no lint covers.
       - name: No panic outside the tests
         run: python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
-      - name: The errors, syntax and message crates' documentation builds
-        run: cargo doc --no-deps --locked --all-features -p siros-derive-internals -p siros-explain -p siros-explain-derive -p siros-syntax -p siros-i18n -p siros-i18n-derive -p siros-cldr
+      - name: The documentation builds
+        run: cargo doc --workspace --no-deps --locked --all-features
         env:
           RUSTDOCFLAGS: -D warnings
+
+  builds:
+    name: Builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Each build of the design's section 4.11 compiles none of the crates and crate features
+      # its row excludes (I39), and siros-i18n with exactly the features its row gives; each
+      # crate builds alone, documents alone with rustdoc's warnings denied, both with and without
+      # its default features, and names the workspace crates its row gives (I25).
+      # `xtask builds` reads each probe's tree offline over the workspace's Cargo.lock, so the
+      # locked crates are downloaded first.
+      - run: cargo fetch --locked
+      - run: cargo xtask builds
+      - run: cargo xtask alone
 
   mini-wallet:
     # The library's own suite (10+ node tests: the storage contract, the
@@ -147,15 +192,17 @@ jobs:
 
   per-merge:
     name: Per-merge tier
-    # siros-i18n's ignored tests: its differentials against ICU4X 2.4 over CLDR 49.0.0 (dates,
-    # times and years; plural categories, numbers and amounts in every currency).
+    # The ignored tests: siros-i18n-formats' differentials against ICU4X 2.4 over CLDR 49.0.0
+    # (I35's dates, times and years, I36's numbers, plural categories and amounts in every
+    # currency), the integration's dressed run and
+    # the route's I2 at the model's size, and I5 at 1,000 replays.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - run: cargo test --locked -p siros-i18n --all-features -- --ignored
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked --workspace --all-features -- --ignored
 
   wasm:
     name: WASM (browser engine, Node)
@@ -168,6 +215,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A lint can fire on one target alone: a type's size, or a std type's Drop.
+      - name: Clippy on the browser's target
+        run: cargo clippy --locked -p engine-adapter-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Install wasm-pack
         run: curl -sSLf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
       - name: The browser smoke (Node's JS event loop)
@@ -185,6 +235,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: proving
+      - name: The lock file holds what the manifests name
+        run: cargo metadata --locked --format-version 1 > /dev/null
       # The circuit artifacts before any build step: the wasm pin-retry
       # tests embed the pinned bytes at COMPILE time (include_bytes! —
       # wasm has no std::fs), so clippy's --all-targets build needs them
@@ -214,38 +266,66 @@ jobs:
       # zstd-sys compiles C for wasm32 with clang.
       - run: cargo clippy --locked -p siros-zkp-req-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo build --locked -p siros-zkp-req-wasm --target wasm32-unknown-unknown --release
+      # The wasm tests embed the pinned artifacts at compile time, and run on Node.
+      - run: scripts/fetch-artifacts.sh
+      - name: Install wasm-pack
+        run: curl -sSLf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - run: wasm-pack test --node siros-zkp-req-wasm
 
   msrv:
     name: Minimum supported Rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # `rustup toolchain install` installs the MSRV; RUSTUP_TOOLCHAIN makes cargo
-      # use it over the pin in rust-toolchain.toml.
-      # 2026-11-26 (#115): 1.89 -> 1.94 — the openmls 0.10 line declares 1.94.
-      - name: Install the MSRV toolchain
-        run: |
-          rustup toolchain install 1.94 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.94" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --locked --workspace
-      - name: Each crate, with and without its default features
+      # A crate's floor is its `rust-version`: the workspace's 1.89, or the one
+      # its own manifest raises. `rustup toolchain install` installs each floor.
+      # RUSTUP_TOOLCHAIN makes cargo use a floor over the pin in
+      # rust-toolchain.toml.
+      - name: Install the MSRV toolchains
         run: |
           set -euo pipefail
-          crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name')
-          for crate in $crates; do
-            cargo check --locked -p "$crate"
-            cargo check --locked -p "$crate" --no-default-features
+          rustup toolchain install 1.89 --profile minimal
+          floors=$(RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '[.packages[].rust_version] | unique | .[]')
+          for floor in $floors; do
+            rustup toolchain install "$floor" --profile minimal
           done
-      - name: The errors, syntax and message crates, with and without their default features, warnings denied
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The workspace on 1.89, less the crates with a higher floor
+        env:
+          RUSTUP_TOOLCHAIN: "1.89"
+        run: |
+          set -euo pipefail
+          excluded=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.rust_version != "1.89") | "--exclude=" + .name')
+          cargo check --locked --workspace $excluded
+      - name: Each crate on its floor, with and without its default features
         env:
           RUSTFLAGS: -D warnings
         run: |
           set -euo pipefail
-          for crate in siros-derive-internals siros-explain siros-explain-derive siros-syntax siros-i18n siros-i18n-derive siros-cldr; do
-            cargo check --locked -p "$crate"
-            cargo check --locked -p "$crate" --no-default-features
-          done
+          RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | .name + " " + .rust_version' > "$RUNNER_TEMP/floors.txt"
+          while read -r crate floor; do
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate"
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate" --no-default-features
+          done < "$RUNNER_TEMP/floors.txt"
+      # The `mls` feature builds wmp-mls, so it needs the higher of the
+      # crate's floor and wmp-mls's floor.
+      - name: Each mls feature on wmp-mls's floor
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          set -euo pipefail
+          RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          mls_floor=$(jq -r '.packages[] | select(.name == "wmp-mls") | .rust_version' "$RUNNER_TEMP/metadata.json")
+          jq -r '.packages[] | select(.features | has("mls")) | .name + " " + .rust_version' \
+            "$RUNNER_TEMP/metadata.json" > "$RUNNER_TEMP/mls.txt"
+          test -s "$RUNNER_TEMP/mls.txt"
+          while read -r crate floor; do
+            floor=$(printf '%s\n%s\n' "$floor" "$mls_floor" | sort -V | tail -n 1)
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate" --features mls
+          done < "$RUNNER_TEMP/mls.txt"
 
   kotlin-smoke:
     name: UniFFI async smoke (JVM)

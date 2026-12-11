@@ -1,21 +1,42 @@
 [package]
 name = "siros-sdjwt"
-version = "0.11.0"
-description = "SD-JWT VC for the SIROS wallet core: the stored credential, disclosure selection, and the presentation with its KB-JWT signing input"
-publish = false
-edition.workspace = true
+version = "0.1.0"
+description = "The SD-JWT VC format plug-in of the SIROS wallet core: OpenID4VP 1.0 B.3, dc+sd-jwt"
+edition = "2024"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
+publish = false
+
+[features]
+default = ["resolve"]
+# The registration's side: the statements of a credential's card (`plugins::Statements`), which
+# the registration writer pre-renders.
+register = ["siros-openid4vp/register", "dep:siros-i18n"]
+# Phase 2: the presentation.
+resolve = ["siros-openid4vp/resolve", "dep:base64", "dep:rustc-hash", "dep:sha2"]
 
 [dependencies]
-rustc-hash = { workspace = true }
-serde_json = { workspace = true }
-sha2 = "0.10.9"
-siros-codec = { workspace = true, features = ["json"] }
-siros-dcql = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["claims"] }
+base64 = { workspace = true, optional = true }
+rustc-hash = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
+siros-explain = { workspace = true }
+siros-syntax = { workspace = true }
+# The statements' types, `siros_i18n::Message` and `siros_i18n::Schemas` (feature `register`).
+siros-i18n = { workspace = true, optional = true }
+
+[dev-dependencies]
+siros-sdjwt = { path = ".", features = ["resolve"] }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+siros-testkit = { workspace = true }
+siros-i18n = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
 
 [lints]
 workspace = true

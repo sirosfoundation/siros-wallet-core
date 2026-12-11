@@ -13,6 +13,7 @@ description = "The vector runner: loads the engine-vectors repository's scenario
 wmp-core = { path = "../wmp-core" }
 engine-ports = { path = "../engine-ports" }
 engine-core = { path = "../engine-core" }
+engine-oid4vp = { path = "../engine-oid4vp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

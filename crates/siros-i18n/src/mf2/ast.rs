@@ -4,11 +4,13 @@
 
 use std::borrow::Cow;
 
-/// A message: its declarations and its body.
+/// A message: its declarations and its body; under `check`, the first of its texts outside NFC.
 #[derive(Debug)]
 pub(crate) struct Message<'s> {
     pub(crate) declarations: Vec<Declaration<'s>>,
     pub(crate) body: Body<'s>,
+    #[cfg(feature = "check")]
+    pub(crate) unnormalized: Option<crate::mf2::nfc::Unnormalized>,
 }
 
 /// A declaration.

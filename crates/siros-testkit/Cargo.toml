@@ -1,0 +1,51 @@
+[package]
+name = "siros-testkit"
+version = "0.1.0"
+description = "Test plug-ins, deterministic doubles of the core's host modules, the Verifier's encoders and test certificates, for the tests of the SIROS wallet core crates"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The doubles of every mechanism the core holds.
+siros-openid4vp = { workspace = true, features = [
+    "resolve",
+    "dc-api",
+    "request-decryption",
+    "cbor",
+    "sha3",
+    "blake2",
+    "k12",
+    "sri",
+    "claims",
+    "register",
+] }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+rustc-hash = { workspace = true }
+hmac = { workspace = true }
+thiserror = { workspace = true }
+siros-explain = { workspace = true }
+siros-syntax = { workspace = true, features = ["write"] }
+# The test app's contexts, with the functions its wording calls, and the catalogs it writes.
+siros-i18n = { workspace = true, features = ["derive", "write"] }
+siros-i18n-formats = { workspace = true, features = ["write"] }
+# The type of a document number, which the test app's formatters take.
+siros-qes = { path = "../siros-qes" }
+siros-paso = { path = "../siros-paso", optional = true, default-features = false }
+p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
+# The test holder key on P-384, which signs as a wallet's ES384 key signs.
+p384 = { workspace = true, features = ["ecdsa"] }
+aes-gcm = { workspace = true }
+miniz_oxide = { workspace = true }
+
+[features]
+# The schemas of siros-paso's value types in the test app's builder.
+paso = ["dep:siros-paso"]
+
+[lints]
+workspace = true

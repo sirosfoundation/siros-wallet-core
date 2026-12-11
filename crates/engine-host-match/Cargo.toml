@@ -2,24 +2,51 @@
 name = "engine-host-match"
 version = "0.1.0"
 edition = "2021"
-description = "The engine Host port's match half, shared by the adapter hosts (the headless holder, the CLI wallet): MatchParams in, the presentation core's Matching over the wallet state, MatchResult out — the Sign effects never cross (they stay behind the WSCD/Host port)"
+description = "A host's stored credentials as the presentation core's wallet: the registrations, issuer facts and usability of the engine's request_wallet answer, from a credential store or the private data container's wallet state"
 license = "BSD-2-Clause"
+rust-version.workspace = true
 
 [dependencies]
 engine-ports = { path = "../engine-ports" }
-siros-codec = { path = "../siros-codec" }
-siros-credential = { path = "../siros-credential", features = ["chain"] }
-siros-dcql = { path = "../siros-dcql" }
-siros-oid4vp = { path = "../siros-oid4vp" }
-siros-presentation = { path = "../siros-presentation", features = ["wallet"] }
-siros-transaction-data = { path = "../siros-transaction-data" }
-siros-trust = { path = "../siros-trust" }
-siros-wallet-state = { path = "../siros-wallet-state" }
-siros-zkp-catalogues = { path = "../siros-zkp-catalogues" }
-serde_json = "1"
+# The registration of each format the core reads: SD-JWT VC, mdoc, and nym_auth under zkp_req;
+# the claims kit's display metadata the host resolved beside a credential.
+siros-openid4vp = { workspace = true, features = ["resolve", "claims"] }
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+# The `ts12` document of an SCA attestation, from its Type Metadata (TS12 §3, §4.1).
+siros-ts12 = { path = "../siros-ts12", default-features = false }
+siros-syntax = { workspace = true }
+# The issuer facts at registration (TR3) and the least-used instance of a batch (C5).
+siros-trust = { workspace = true }
+siros-wallet-state = { workspace = true }
+base64 = { workspace = true }
 thiserror = "2"
+# The signatures the engine verifies under a holder key (`signature`): ECDSA on P-256, P-384,
+# P-521, secp256k1 and the brainpool r1 curves over SHA-2 (RFC 7518 §3.4; RFC 8812 §3.2;
+# RFC 9053 §2.1; RFC 9864 §2.1), Ed25519 and Ed448 (RFC 8032), and ML-DSA (FIPS 204; RFC 9964).
+# kryptering links each at the same version; siros-brainpool holds brainpoolP320r1 and
+# brainpoolP512r1, which no RustCrypto crate implements.
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+p256 = { workspace = true, features = ["ecdsa"] }
+p384 = { workspace = true, features = ["ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"] }
+bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"] }
+siros-brainpool = { workspace = true }
+ed25519-dalek = { version = "3", default-features = false }
+ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["signing"] }
+ml-dsa = { version = "0.1.2", default-features = false }
+sha2 = { workspace = true }
 
 [dev-dependencies]
-siros-presentation = { path = "../siros-presentation", features = ["test-fixtures"] }
-siros-wallet-state = { path = "../siros-wallet-state" }
 serde_json = "1"
+siros-testkit = { workspace = true }
+# `cbor` encodes the `COSE_Key`s of `signature`'s rows.
+siros-openid4vp = { workspace = true, features = ["resolve", "dc-api", "claims", "cbor"] }
+siros-mdoc = { workspace = true, features = ["test-util"] }
+# The holder keys and signatures of `signature`'s rows, each made by its algorithm's crate.
+bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
+elliptic-curve = { version = "0.14", default-features = false, features = ["arithmetic", "sec1"] }

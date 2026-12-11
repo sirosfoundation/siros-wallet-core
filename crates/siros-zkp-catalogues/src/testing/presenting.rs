@@ -1,26 +1,34 @@
-//! The Holder's side as the plan drives it: the Verifier's signed request through intake, the
+//! The Holder's side as the plan drives it: the Verifier's signed request through the core, the
 //! credential tested, its Document Signer admitted for the query, the answer of the first option
 //! with a usable pair, the prepared presentation, the device signature and the proof.
 
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::date::DateTime;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use der::asn1::{Ia5String, UtcTime};
 use der::Encode;
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, Signature, SigningKey};
-use rand_core::{CryptoRng, RngCore};
-use serde_json::{json, Map, Value};
-use siros_codec::base64url;
-use siros_codec::date::DateTime;
-use siros_dcql::CredentialQuery;
-use siros_mdoc::{Mdoc, MdocError};
-use siros_oid4vp::{
-    Effect, EffectResult, IntakeState, Step, TrustAnswer, Verdict, VerifiedRequest,
-};
-use siros_trust::{
-    AdmittedIssuer, ChainRefusal, IssuerChain, QueryAuthorities, TrustStore, Unadmitted,
-};
+use serde_json::value::RawValue;
+use serde_json::{json, Value};
+use siros_mdoc::stored::{MdocError, StoredMdoc};
+use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig};
+use siros_openid4vp::envelope::Envelope;
+use siros_openid4vp::host::{CoreHost, Seconds, Timestamp};
+use siros_openid4vp::jose::Skew;
+use siros_openid4vp::json::Object;
+use siros_openid4vp::plugins::{Build, Registry, RegistryBuilder};
+use siros_openid4vp::refusal::Refusal;
+use siros_openid4vp::request::Query;
+use siros_openid4vp::uri::{Fetch, FetchAnswer};
+use siros_openid4vp::wallet::DerCertificate;
+use siros_testkit::render::Language;
+use siros_testkit::{TestFormat, TestHost, TestTrust};
+use siros_trust::{AdmittedIssuer, IssuerChain, TrustStore, Unadmitted};
+use siros_x509::X509SanDns;
 use siros_zkp_req::{PairRefusal, ZkpFormats, ZkpPresentation, ZkpReqQuery};
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::ext::pkix::name::GeneralName;
@@ -31,7 +39,7 @@ use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::{Time, Validity};
 use zeroize::Zeroizing;
 
-use super::{client_metadata, device_signature, key, request_object, CLIENT_ID, NOW};
+use super::{client_metadata, device_signature, key, request_object, NOW};
 use crate::attestation::{OtherIssuer, SecretSeed, TestedAttestation, Unusable, UsableAttestation};
 use crate::catalogue::NymAuthQuery;
 use crate::policy::RequestRefusal;
@@ -52,7 +60,7 @@ pub enum Presenting {
     /// The mdoc is no tested attestation.
     Unusable(Unusable),
     /// The query's `trusted_authorities` do not admit the Document Signer.
-    Unadmitted(Unadmitted<ChainRefusal>),
+    Unadmitted(Unadmitted),
     /// The admission does not make the attestation usable.
     OtherIssuer(OtherIssuer),
     /// The attestation answers no option.
@@ -63,36 +71,8 @@ pub enum Presenting {
     Prove(ProveError),
 }
 
-/// A deterministic generator standing in for the host's CSPRNG.
-struct Counter(u64);
-
-impl RngCore for Counter {
-    fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        self.0
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        for byte in dest {
-            *byte = self.next_u64() as u8;
-        }
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
-}
-
-impl CryptoRng for Counter {}
-
-/// The Verifier's signing key and its self-signed access certificate, with the dNSName SAN of
-/// [`CLIENT_ID`].
-fn verifier() -> (SigningKey, Vec<u8>) {
+/// The Verifier's signing key and its self-signed access certificate, with the dNSName SAN `dns`.
+fn verifier(dns: &str) -> (SigningKey, Vec<u8>) {
     let key = key(0x05);
     let at =
         |unix: u64| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(unix)).unwrap());
@@ -112,74 +92,162 @@ fn verifier() -> (SigningKey, Vec<u8>) {
     .unwrap();
     builder
         .add_extension(&SubjectAltName(vec![GeneralName::DnsName(
-            Ia5String::new("verifier.example").unwrap(),
+            Ia5String::new(dns).unwrap(),
         )]))
         .unwrap();
     let der = builder.build::<DerSignature>().unwrap().to_der().unwrap();
     (key, der)
 }
 
-/// The request of [`request_object`] for `query` and `nonce`, which the Verifier signs, by value
-/// over redirects, through intake with a positive trust verdict.
-pub fn verified_request(query: &Value, nonce: &str) -> VerifiedRequest {
-    let (key, der) = verifier();
-    let mut x5c = base64url::encode(&der)
-        .as_str()
-        .replace('-', "+")
-        .replace('_', "/");
-    while !x5c.len().is_multiple_of(4) {
-        x5c.push('=');
-    }
-    let header = json!({"alg": "ES256", "typ": "oauth-authz-req+jwt", "x5c": [x5c]});
+/// The Request Object of [`request_object`] for a query and a nonce, which the Verifier signs and
+/// serves at its `request_uri`, and the link that names it.
+pub struct SignedRequest {
+    uri: String,
+    object: String,
+}
+
+/// The Request Object of [`request_object`] for `query` and `nonce`, signed by the Verifier.
+pub fn signed_request(query: &Value, nonce: &str) -> SignedRequest {
+    signed_object(&request_object(query, nonce))
+}
+
+/// The Request Object `object`, signed by the Verifier.
+pub fn signed_object(object: &Value) -> SignedRequest {
+    signed_object_by(object, "verifier.example")
+}
+
+/// The Request Object `object`, signed by the Verifier whose access certificate names `dns`, and
+/// served at `https://<dns>/request`. Its `client_id` is `x509_san_dns:<dns>`.
+pub fn signed_object_by(object: &Value, dns: &str) -> SignedRequest {
+    let (key, der) = verifier(dns);
+    let header =
+        json!({"alg": "ES256", "typ": "oauth-authz-req+jwt", "x5c": [STANDARD.encode(&der)]});
     let input = format!(
         "{}.{}",
-        base64url::encode(header.to_string().as_bytes()),
-        base64url::encode(request_object(query, nonce).to_string().as_bytes())
+        URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
+        URL_SAFE_NO_PAD.encode(object.to_string().as_bytes())
     );
     let signature: Signature = key.sign(input.as_bytes());
-    let jws = format!("{input}.{}", base64url::encode(&signature.to_bytes()));
-    let uri = format!("openid4vp://?client_id={CLIENT_ID}&request={jws}");
-    let now = DateTime::from_unix(NOW).unwrap();
-    let mut state = IntakeState::redirect(&uri, Map::new(), now, &mut Counter(9));
-    loop {
-        match state.step().unwrap() {
-            Step::Verified(request) => return *request,
-            Step::Effect(Effect::Trust(_)) => {
-                state.answer(EffectResult::Trusted(TrustAnswer::new(
-                    Verdict::Trusted,
-                    None,
-                    None,
-                )));
-            }
-            Step::Effect(other) => panic!("no Request Object expected: {other:?}"),
-        }
+    SignedRequest {
+        uri: format!(
+            "openid4vp://?client_id=x509_san_dns%3A{dns}&request_uri=https%3A%2F%2F{dns}%2Frequest"
+        ),
+        object: format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes())),
     }
+}
+
+/// The registry the tests' core reads a request with: siros-testkit's OpenID4VP plug-ins, its
+/// test format and `x509_san_dns`. It seals `direct_post.jwt` and `dc_api.jwt`.
+pub fn registry() -> Registry<TestHost> {
+    registry_with(|_| {})
+}
+
+/// The registry of [`registry`], with what `register` adds.
+pub fn registry_with(register: impl FnOnce(&mut RegistryBuilder<TestHost>)) -> Registry<TestHost> {
+    let mut builder = Registry::<TestHost>::builder();
+    siros_testkit::fixtures::openid4vp(&mut builder);
+    builder.format(TestFormat::new().unwrap());
+    builder.client_prefix(X509SanDns);
+    register(&mut builder);
+    builder.build().unwrap()
+}
+
+impl SignedRequest {
+    /// `with` of the request as the core authenticates it: fetched by its `request_uri`, its
+    /// `x509_san_dns` Client Identifier bound to the access certificate's key, and the trust
+    /// service's permit.
+    pub fn authenticated<R>(&self, with: impl FnOnce(&Authenticated<'_>) -> R) -> R {
+        self.authenticated_stating(None, with)
+    }
+
+    /// `with` of the request as [`SignedRequest::authenticated`] gives it, under a trust decision
+    /// that states `facts` about the Verifier.
+    pub fn authenticated_stating<R>(
+        &self,
+        facts: Option<Object<'static>>,
+        with: impl FnOnce(&Authenticated<'_>) -> R,
+    ) -> R {
+        self.authenticated_in(&registry(), &TestHost::default(), facts, with)
+    }
+
+    /// `with` of the request as the core authenticates it over `registry` and `host`, under a
+    /// trust decision that states `facts` about the Verifier.
+    pub fn authenticated_in<H: CoreHost + Build, R>(
+        &self,
+        registry: &Registry<H>,
+        host: &H,
+        facts: Option<Object<'static>>,
+        with: impl FnOnce(&Authenticated<'_>) -> R,
+    ) -> R {
+        let config = TrustConfig {
+            skew: Skew::new(Seconds(60)).unwrap(),
+            origins: OriginPolicy::Accept,
+        };
+        let fetch = Fetch::of(&self.uri, registry, host).unwrap();
+        let received = fetch
+            .resume(FetchAnswer::Body(&self.object), registry, host)
+            .unwrap();
+        let envelope = Envelope::parse(&received, registry).unwrap();
+        let trust = TestTrust {
+            facts,
+            ..TestTrust::default()
+        };
+        let context = Language::English.shared().unwrap();
+        let authenticated = envelope
+            .questions(registry, &config, host)
+            .unwrap_or_else(|rejected| panic!("questions: {:?}", rejected.failure()))
+            .authenticate(
+                |evaluation| trust.decide(evaluation),
+                &config,
+                context,
+                host,
+            )
+            .unwrap_or_else(|rejected| panic!("authenticated: {:?}", rejected.failure()));
+        with(&authenticated)
+    }
+}
+
+/// `with` of the Credential Query `query` as the core's DCQL reader reads it.
+///
+/// # Errors
+///
+/// The rule of OpenID4VP 1.0, Section 6 the query breaks.
+pub fn read_query<R>(query: &Value, with: impl FnOnce(&Query<'_>) -> R) -> Result<R, Refusal> {
+    let dcql = RawValue::from_string(json!({ "credentials": [query] }).to_string()).unwrap();
+    let queries = Query::read_all(&dcql)?;
+    Ok(with(&queries[0]))
 }
 
 /// The `kid` of the Holder's device key.
 /// The admission of the Document Signer of `mdoc` by `query`'s `trusted_authorities`, against an
 /// empty trust store, at `now`.
-fn admitted(
-    query: &Value,
-    mdoc: &Mdoc,
-    now: DateTime,
-) -> Result<AdmittedIssuer, Unadmitted<ChainRefusal>> {
-    let authorities = QueryAuthorities::of(&CredentialQuery::parse(query).unwrap()).unwrap();
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    AdmittedIssuer::resolve(
-        &authorities,
-        Some(&chain),
-        &TrustStore::parse("[]").unwrap(),
-        now,
+fn admitted(query: &Value, mdoc: &StoredMdoc, now: DateTime) -> Result<AdmittedIssuer, Unadmitted> {
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain.certificates().skip(1).map(DerCertificate::as_bytes),
     )
+    .unwrap();
+    read_query(query, |query| {
+        AdmittedIssuer::resolve(
+            query,
+            Some(&chain),
+            &TrustStore::parse("[]").unwrap(),
+            Timestamp(u64::try_from(now.unix()).unwrap()),
+        )
+    })
+    .unwrap()
 }
 
 /// The nym_auth query of the Credential Query `query`.
 pub fn nym_query(query: &Value) -> NymAuthQuery {
-    NymAuthQuery::from_query(ZkpReqQuery::parse(&CredentialQuery::parse(query).unwrap()).unwrap())
-        .unwrap()
-        .nym_auth()
-        .unwrap()
+    read_query(query, |query| {
+        NymAuthQuery::from_query(ZkpReqQuery::parse(query).unwrap())
+            .unwrap()
+            .nym_auth()
+            .unwrap()
+    })
+    .unwrap()
 }
 
 /// The credential `data`, tested at `now` and usable for `nym`, the nym_auth query of `query`.
@@ -193,7 +261,7 @@ pub fn usable(
     data: &str,
     now: DateTime,
 ) -> Result<UsableAttestation, Presenting> {
-    let mdoc = Mdoc::parse(data).map_err(Presenting::Mdoc)?;
+    let mdoc = StoredMdoc::parse(data).map_err(Presenting::Mdoc)?;
     let tested = TestedAttestation::of(&mdoc, now).map_err(Presenting::Unusable)?;
     let issuer = admitted(query, &mdoc, now).map_err(Presenting::Unadmitted)?;
     UsableAttestation::new(tested, issuer, nym).map_err(Presenting::OtherIssuer)
@@ -210,7 +278,7 @@ pub fn prepared(
     query: &Value,
     data: &str,
     seed: &[u8; 16],
-    request: &VerifiedRequest,
+    request: &Authenticated<'_>,
 ) -> Result<Prepared, Presenting> {
     let now = DateTime::from_unix(NOW).unwrap();
     let nym = nym_query(query);
@@ -225,8 +293,8 @@ pub fn prepared(
     let usable = usable(query, &nym, data, now)?;
     let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(*seed)))
         .map_err(Presenting::Unanswerable)?;
-    let request =
-        NymAuthRequest::new(request, VerifierIdForm::X509SanDns).map_err(Presenting::Request)?;
+    let request = NymAuthRequest::new(request, VerifierIdForm::X509SanDns, &registry())
+        .map_err(Presenting::Request)?;
     Prepared::new(answer, &request).map_err(Presenting::Prove)
 }
 

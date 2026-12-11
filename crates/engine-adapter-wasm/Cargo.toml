@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 engine-ports = { path = "../engine-ports" }
 engine-core = { path = "../engine-core" }
+engine-oid4vp = { path = "../engine-oid4vp" }
 wmp-core = { path = "../wmp-core" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -38,19 +39,29 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # the engine core pins them.
 jose-rs = { version = "0.13.1", default-features = false }
 kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
-# The mini host's held credential and its presentations: the SD-JWT
-# parse/select/key-binding, and the claims paths the DCQL names.
-siros-sdjwt = { path = "../siros-sdjwt" }
-siros-dcql = { path = "../siros-dcql" }
-siros-codec = { path = "../siros-codec" }
-# The mini host's held mDL: the mdoc parse/disclose/device-response, and
-# the session transcript its device signature rides (OpenID4VP 1.0,
-# B.2.6).
-siros-mdoc = { path = "../siros-mdoc" }
+# The mini host's held credentials and their presentations: the SD-JWT's
+# base64url segments, and the mDL's CBOR (RFC 8949) with the x5c chain's
+# base64.
+base64 = { workspace = true }
+ciborium = { workspace = true }
+# The presentation core's wallet: the mini host registers its PID and mDL as the profiles do.
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+# `registerCredential`: engine-host-match's registration, and the trust store and time it reads.
+engine-host-match = { path = "../engine-host-match" }
+siros-trust = { workspace = true }
+siros-openid4vp = { workspace = true }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
 jose-rs = { version = "0.13.1", default-features = false }
+# The presentation test's sd_hash, independent of kryptering's digest.
+sha2 = { workspace = true }
+# The mDL test's COSE_Sign1 reader and its Sig_structure (RFC 9052 §4.4),
+# independent of the mini host's encoder.
+coset = { workspace = true }
+# The registration test's SD-JWT VC, from the test issuer.
+siros-testkit = { workspace = true }
 
 # The dispatcher's host-target tests: the routing, the capability gate
 # and the session plumbing, driven with the conformance runner's

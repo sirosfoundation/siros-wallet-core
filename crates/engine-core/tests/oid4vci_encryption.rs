@@ -114,14 +114,14 @@ fn the_encrypted_response_roundtrips() {
         // The batch member (OID4VCI §7.5): this test builds the FLAT
         // single-credential shape, so the array is empty.
         credentials: Vec::new(),
-        // The Final §7.2.2 format member (issue #57's completion relay).
+        // A draft-era issuer's `format` member.
         format: Some("dc+sd-jwt".to_owned()),
-        format_specific: None,
         transaction_id: None,
         interval: None,
         nonce: None,
         notification_id: None,
         credential_metadata: None,
+        auxiliary_data: None,
         // The encrypted-arrival flag (#59): not a wire member.
         encrypted: false,
     };
@@ -150,4 +150,36 @@ fn a_mismatched_algorithm_refuses() {
     let key = EphemeralResponseKey::generate().expect("keygen");
     let err = decrypt_encrypted_response("a.b.c.d.e", &key).expect_err("refuses");
     assert!(matches!(err, EncryptionError::Decrypt(_)));
+}
+
+/// The credential and deferred fetches admit a response of up to 4 MiB, and an encrypted
+/// response past 1 MiB is a JWE the decrypt must open. The issuer is jose-rs, as in
+/// `the_encrypted_response_roundtrips`.
+#[test]
+fn an_encrypted_response_over_1_mib_decrypts() {
+    let key = EphemeralResponseKey::generate().expect("keygen");
+    let mut recipient =
+        serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone()).expect("public jwk");
+    recipient.alg = Some("ECDH-ES".to_owned());
+    let credential = "a".repeat(1 << 20);
+    let plaintext =
+        serde_json::to_vec(&serde_json::json!({ "credential": credential })).expect("serialize");
+    let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+        &recipient,
+        jose_rs::header::JoseHeader::for_jwe(
+            jose_rs::algorithm::JweAlgorithm::EcdhEs,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        ),
+        &plaintext,
+        jose_rs::algorithm::JweEncryption::A256GCM,
+    )
+    .expect("encrypt");
+    assert!(
+        (1 << 20) < jwe.len() && jwe.len() < (4 << 20),
+        "the JWE is {} bytes",
+        jwe.len()
+    );
+
+    let decrypted = decrypt_encrypted_response(&jwe, &key).expect("decrypt");
+    assert_eq!(decrypted.credential.as_deref(), Some(credential.as_str()));
 }

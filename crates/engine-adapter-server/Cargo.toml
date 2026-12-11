@@ -14,6 +14,7 @@ wmp-core = { path = "../wmp-core" }
 # The MLS provider (the `mls` feature): the OpenMLS-backed cryptography.
 wmp-mls = { path = "../wmp-mls", optional = true }
 engine-core = { path = "../engine-core" }
+engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
 engine-ports = { path = "../engine-ports" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
 axum = { version = "0.8", features = ["ws"] }
@@ -38,6 +39,8 @@ p384 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc
 # The DPoP ath claim's digest (#297, RFC 9449 §4.2): the SHA-256 of the
 # access token's ASCII.
 sha2 = "0.10.9"
+# The circuit pins and `Sources`, for the file store of the hosts that prove natively.
+siros-zkp-catalogues = { workspace = true }
 ureq = { version = "2", features = ["json"] }
 # The PKCS#11 credential (issue #100, the `pkcs11` feature): kryptering's
 # token-backed signer — CS-15 §8.4's WSCA/QSCD, the key never leaves the
@@ -82,7 +85,7 @@ tokio = { version = "1", features = ["test-util", "macros"] }
 valkey = ["dep:fred", "dep:dashmap"]
 # The MLS group encryption (the wmp-mls spec, RFC 9420): the OpenMLS-backed
 # provider + the handler bridge, the MlsProfile registered on the peer.
-# Rides wmp-mls's 0.10 line (the MSRV 1.94 floor matches the workspace's).
+# The feature builds wmp-mls, so it needs wmp-mls's floor (1.94).
 mls = ["dep:wmp-mls"]
 # The PKCS#11 participant credential (issue #100): the signing key lives
 # on a token — CS-15 §8.4's WSCA/QSCD — and kryptering's Pkcs11Signer
@@ -97,3 +100,8 @@ workspace = true
 [[test]]
 name = "mls_e2e"
 required-features = ["mls"]
+
+# The Valkey stores' seam answers name the `valkey` feature's stores.
+[[test]]
+name = "valkey_stores"
+required-features = ["valkey"]

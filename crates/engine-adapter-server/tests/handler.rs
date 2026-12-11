@@ -93,10 +93,16 @@ fn context_of(principal: Principal) -> RequestContext {
 }
 
 fn start(handler: &EngineHandler, ctx: &RequestContext, flow_type: &str) -> bool {
+    start_as(handler, ctx, "flow-1", flow_type)
+}
+
+/// Starts `flow_type` as the flow `flow_id`, and answers whether the TAC gate granted it. Each
+/// granted start stays live, so each later start takes a fresh `flow_id` (wmp-core §6.2).
+fn start_as(handler: &EngineHandler, ctx: &RequestContext, flow_id: &str, flow_type: &str) -> bool {
     let params = FlowStartParams {
         wmp: Metadata::default(),
         flow_type: flow_type.to_owned(),
-        flow_id: "flow-1".to_owned(),
+        flow_id: flow_id.to_owned(),
         params: None,
         timeout: None,
     };
@@ -113,7 +119,8 @@ fn start(handler: &EngineHandler, ctx: &RequestContext, flow_type: &str) -> bool
 /// Whether the handler starts `flow_type` for a principal carrying `tac`.
 fn tac_grants(handler: &EngineHandler, tac: &str, flow_type: &str) -> bool {
     let principal = Principal::with_token("alice", "acme", "jti", tac);
-    start(handler, &context_of(principal), flow_type)
+    let flow_id = format!("flow-{tac}-{flow_type}");
+    start_as(handler, &context_of(principal), &flow_id, flow_type)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -184,8 +191,8 @@ async fn the_principal_tac_gates_the_flow_types() {
     let legacy = Principal::new("alice", "acme");
     assert!(legacy.tac.is_empty());
     let ctx = context_of(legacy);
-    assert!(start(&handler, &ctx, "oid4vp"));
-    assert!(start(&handler, &ctx, "oid4vci"));
+    assert!(start_as(&handler, &ctx, "flow-legacy-oid4vp", "oid4vp"));
+    assert!(start_as(&handler, &ctx, "flow-legacy-oid4vci", "oid4vci"));
 }
 
 // ─── The select_credentials closed set (wmp-openid4x 3.2.3.1, spec #102) ─────

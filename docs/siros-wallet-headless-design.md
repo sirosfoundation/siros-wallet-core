@@ -155,7 +155,7 @@ which is where ebw-oid presentations to other business wallets go.
 | Session/invitation persistence | wallet-core `ValkeySessionStore`/`ValkeyInvitationStore` (`valkey` feature, `EngineServer::with_stores()`) | Shipped v0.6.0; the headless service rides them instead of building stores — the vault remains for credential/record state only |
 | Flow runtime (OID4VCI grants, OID4VP §5/§8, DPoP, deferred, notification) | `engine-core` | Unmodified library use |
 | Port traits | `engine-ports` | The entire environmental surface; see §4 |
-| DCQL/matching/presentation planning, formats, wallet state | `siros-dcql`, `siros-presentation`, `siros-sdjwt`, `siros-mdoc`, `siros-oid4vp`, `siros-wallet-state`, … | The Rust implementation is the *only* one used here (see §4.3) |
+| DCQL/matching/presentation planning, formats, wallet state | `siros-openid4vp`, `siros-sdjwt`, `siros-ts12` | The Rust implementation is the *only* one used here (see §4.3). The presenter reads claims paths, the DCQL query and each `transaction_data` entry through the core, and builds the SD-JWT+KB through siros-sdjwt |
 | Key custody | `siros-wscd-manager` + new `pkcs11` plugin (§6) | Per-key → per-operation → global plugin resolution already supports it with zero changes |
 | Authorization | `go-spocp` (§5) | Go service, consumed over the decision boundary; not ported |
 | Trust | go-trust via the `Pdp` port | AuthZEN, fail-closed, as in every engine deployment |

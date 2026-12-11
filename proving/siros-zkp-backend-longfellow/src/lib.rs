@@ -1,8 +1,8 @@
 //! `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: zk-cred-longfellow behind the
 //! system rulebook's artifact pins (Section 8) and its statement encoding (Section 4).
 //!
-//! The host fetches `circuits.zst`; [`LongfellowProver::load`] and [`LongfellowVerifier::load`]
-//! check it against the pin before they decompress or parse it.
+//! The host obtains `circuits.zst` as a [`Pinned`] file. [`LongfellowProver::load`] and
+//! [`LongfellowVerifier::load`] check its content against the content's pin before they parse it.
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -22,12 +22,17 @@
     )
 )]
 
-use siros_codec::date::Date;
+use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
+pub mod lfa2;
+pub mod v07;
+pub mod witness;
+
+use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
-use siros_zkp_catalogues::system::{ArtifactPin, NymAuthSystem};
+use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
 use zk_cred_longfellow::nymauth::{
@@ -50,36 +55,45 @@ fn params() -> NymAuthCircuitParams {
 /// Why `circuits.zst` was not loaded.
 #[derive(Debug, thiserror::Error)]
 pub enum ArtifactError {
-    /// The bytes are not the pinned file.
+    /// The bytes match another pin than this system's file.
     #[error("not the pinned {} ({} bytes)", .0.name, .0.len)]
     Pin(ArtifactPin),
     /// The pinned file does not decompress within its content's length.
     #[error("the circuits do not decompress")]
     Decompress(#[source] std::io::Error),
+    /// The decompressed circuits are not the pinned content.
+    #[error("the decompressed circuits are not the pinned content")]
+    Content(#[source] Unobtained),
     /// zk-cred-longfellow refused the circuits.
     #[error("zk-cred-longfellow refused the circuits")]
     Circuits(#[source] NymAuthError),
 }
 
-/// The decompressed circuits of a `circuits.zst` that matches its pin.
-fn circuits(circuits_zst: &[u8]) -> Result<Vec<u8>, ArtifactError> {
+/// The decompressed circuits of the pinned `circuits.zst`, checked against the content's pin.
+fn circuits(circuits_zst: &Pinned) -> Result<Vec<u8>, ArtifactError> {
     let artifact = SYSTEM.circuit_artifact();
-    if !artifact.compressed.matches(circuits_zst) {
+    if *circuits_zst.pin() != artifact.compressed {
         return Err(ArtifactError::Pin(artifact.compressed));
     }
-    zstd::bulk::decompress(circuits_zst, artifact.content.len).map_err(ArtifactError::Decompress)
+    let circuits = zstd::bulk::decompress(circuits_zst.bytes(), artifact.content.len)
+        .map_err(ArtifactError::Decompress)?;
+    artifact
+        .content
+        .check(&circuits)
+        .map_err(ArtifactError::Content)?;
+    Ok(circuits)
 }
 
 /// The prover of the system.
 pub struct LongfellowProver(ZkProver);
 
 impl LongfellowProver {
-    /// Loads the prover from `circuits.zst`.
+    /// Loads the prover from the pinned `circuits.zst`.
     ///
     /// # Errors
     ///
-    /// [`ArtifactError`]: the bytes are not the pinned artifact.
-    pub fn load(circuits_zst: &[u8]) -> Result<Self, ArtifactError> {
+    /// [`ArtifactError`]: the file is another pin's, or its content is not the pinned one.
+    pub fn load(circuits_zst: &Pinned) -> Result<Self, ArtifactError> {
         let circuits = circuits(circuits_zst)?;
         ZkProver::new(&circuits, &params())
             .map(Self)
@@ -91,12 +105,12 @@ impl LongfellowProver {
 pub struct LongfellowVerifier(Verifier);
 
 impl LongfellowVerifier {
-    /// Loads the verifier from `circuits.zst`.
+    /// Loads the verifier from the pinned `circuits.zst`.
     ///
     /// # Errors
     ///
-    /// [`ArtifactError`]: the bytes are not the pinned artifact.
-    pub fn load(circuits_zst: &[u8]) -> Result<Self, ArtifactError> {
+    /// [`ArtifactError`]: the file is another pin's, or its content is not the pinned one.
+    pub fn load(circuits_zst: &Pinned) -> Result<Self, ArtifactError> {
         let circuits = circuits(circuits_zst)?;
         Verifier::new(&circuits, &params())
             .map(Self)

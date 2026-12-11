@@ -5,20 +5,24 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-rust-version.workspace = true
+# The floor of this crate: openmls 0.10 declares 1.94. The workspace keeps 1.89. Checked by the
+# msrv CI job.
+rust-version = "1.94"
 description = "The OpenMLS-backed MlsProvider for the WMP engine (RFC 9420 group encryption)."
 
 [dependencies]
-wmp-core = { path = "../wmp-core" }
+# `binding`: the signer proves that it holds the leaf certificate's key.
+wmp-core = { path = "../wmp-core", features = ["binding"] }
 # The 0.10 line (issue #114): openmls_rust_crypto 0.7.0-rc.1 carries
 # hpke-rs 0.8 → hpke-rs-libcrux 0.8.1 → libcrux ≥0.0.10, lifting the eight
-# RUSTSEC advisories the 0.8 line's libcrux =0.0.7 carried. NOTE: the 0.10
-# line declares MSRV 1.94 — the workspace floor was raised to match (issue #114)
-# CI job needs the floor raised (see issue #114).
+# RUSTSEC advisories the 0.8 line's libcrux =0.0.7 carried. The 0.10 line
+# declares 1.94, this crate's floor.
 openmls = "0.10.0-rc.1"
 openmls_rust_crypto = "0.7.0-rc.1"
 openmls_basic_credential = "0.7.0-rc.1"
 serde_json = { workspace = true }
+# The provider's groups by id (clippy.toml bans std's hashers and the BTree maps).
+rustc-hash = { workspace = true }
 sha2 = "0.10"
 openmls_traits = "0.7.0-rc.1"
 # The certificate key import (issue #114): the same signature crates

@@ -4,9 +4,14 @@
 use std::fmt;
 
 use siros_explain::Explain;
+#[cfg(feature = "load")]
+use siros_syntax::code::Undecoded;
 
+use crate::catalog::CatalogError;
+#[cfg(feature = "load")]
 use crate::locale::LocaleTag;
 
+#[cfg(feature = "load")]
 /// Why [`Context::module`](crate::Context::module) refused a module: the first rule it breaks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum LoadError {
@@ -21,9 +26,7 @@ pub enum LoadError {
         #[source]
         rule: SyntaxRule,
     },
-    /// The module words an id the context or the module already words, gives an option of a
-    /// format section twice, or defines a `[formats.<format>]` section the context already
-    /// holds. `id` is the message's id, `formats.<format>.<option>`, or `formats.<format>`.
+    /// The module words an id the context or the module already words.
     #[error("{id} is given twice")]
     #[explain(id = "load.repeated")]
     Repeated {
@@ -39,8 +42,8 @@ pub enum LoadError {
         /// The context's locale; `None` before its first module.
         context: Option<LocaleTag>,
     },
-    /// A message calls a function the build does not compile in.
-    #[error("{id} calls :{function}, which the build lacks")]
+    /// A message calls a function no formatter of the context defines.
+    #[error("{id} calls :{function}, which no formatter defines")]
     #[explain(id = "load.function")]
     Function {
         /// The message's id.
@@ -48,22 +51,22 @@ pub enum LoadError {
         /// The function, without its colon.
         function: String,
     },
-    /// A message calls a function whose format options no module loaded so far defines. A
-    /// wallet loads its formats module first.
-    #[error("{id} calls :{function}, whose format options no module defines")]
-    #[explain(id = "load.option")]
-    Option {
-        /// The message's id.
+    /// A format's message names a variable that is no field of its schema, no option and no
+    /// `let` field.
+    #[error("{id} names ${variable}, which its schema, options and lets do not give")]
+    #[explain(id = "load.variable")]
+    Variable {
+        /// The format's section.
         id: String,
-        /// The function, without its colon.
-        function: String,
+        /// The variable.
+        variable: String,
     },
-    /// A `[formats.<format>]` section the build's format refuses.
-    #[error("[formats.{format}]: {rule}")]
+    /// A section whose settings its formatter refuses.
+    #[error("[{section}]: {rule}")]
     #[explain(id = "load.format")]
     Format {
-        /// The format.
-        format: String,
+        /// The section's name.
+        section: String,
         /// The rule.
         #[source]
         rule: FormatRule,
@@ -81,8 +84,36 @@ pub enum LoadError {
         #[source]
         refusal: Refusal,
     },
+    /// A section that configures the context, its tables, schemas, formats or formatters, in a
+    /// module of a context that opened a catalog or lies over another, or in a build without
+    /// the feature `write`.
+    #[error("[{section}] configures a context that takes messages alone")]
+    #[explain(id = "load.configured")]
+    Configured {
+        /// The section's name.
+        section: String,
+    },
+    /// The state a formatter's load gave does not restore: the formatter's bug.
+    #[error("[{section}]: the formatter's state does not restore")]
+    #[explain(id = "load.state")]
+    State {
+        /// The section's name.
+        section: String,
+        /// The rule the state breaks.
+        #[source]
+        cause: Undecoded,
+    },
+    /// A catalog the context reads breaks a rule of its format.
+    #[error("a catalog of the context is malformed")]
+    #[explain(id = "load.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
+#[cfg(feature = "load")]
 /// Why a message does not load, before its id and its line join it: [`Fault::at`] makes the
 /// [`LoadError`].
 #[derive(Debug)]
@@ -107,14 +138,17 @@ pub(crate) enum Fault {
     MarkupOption(String),
     /// Markup of this name, which leaves the nested order.
     Nesting(String),
-    /// A function of this name, which the build lacks.
+    /// A function of this name, which no formatter defines.
     Function(String),
-    /// This function, whose format options no module defines.
-    Undefined(&'static str),
-    /// This function's refusal of a call.
-    Call(&'static str, Refusal),
+    /// The refusal of a call by its function, of this name.
+    Call(String, Refusal),
+    /// A variable of this name in a format's message, which its frame does not give.
+    Variable(String),
+    /// A catalog the context reads that breaks a rule of its format.
+    Catalog(CatalogError),
 }
 
+#[cfg(feature = "load")]
 impl Fault {
     /// The error of the fault in the message `id`, which starts at `line`.
     pub(crate) fn at(self, id: &str, line: usize) -> LoadError {
@@ -135,16 +169,12 @@ impl Fault {
             Self::MarkupOption(markup) => SyntaxRule::MarkupOption { id, markup },
             Self::Nesting(markup) => SyntaxRule::Nesting { id, markup },
             Self::Function(function) => return LoadError::Function { id, function },
-            Self::Undefined(function) => {
-                return LoadError::Option {
-                    id,
-                    function: function.to_owned(),
-                };
-            }
+            Self::Catalog(cause) => return LoadError::Catalog { cause },
+            Self::Variable(variable) => return LoadError::Variable { id, variable },
             Self::Call(function, refusal) => {
                 return LoadError::Call {
                     id,
-                    function: function.to_owned(),
+                    function,
                     refusal,
                 };
             }
@@ -153,6 +183,7 @@ impl Fault {
     }
 }
 
+#[cfg(feature = "load")]
 /// The rules of syntax a module follows: the resource format's (the W3C i18n-discuss message
 /// resource syntax), MessageFormat 2's syntax and data model (spec/errors.md "Syntax Errors",
 /// "Data Model Errors"), and the markup the engine styles.
@@ -254,7 +285,7 @@ pub enum SyntaxRule {
         /// The message's id.
         id: String,
     },
-    /// Markup names a style the engine does not apply.
+    /// Markup names a style the engine does not apply; in a format's message, any markup.
     #[error("{id} names the markup {markup}")]
     #[explain(id = "syntax.markup")]
     Markup {
@@ -263,7 +294,7 @@ pub enum SyntaxRule {
         /// The markup's name.
         markup: String,
     },
-    /// Markup carries options, which no style takes.
+    /// Markup carries an option other than `u:id`, which no style takes.
     #[error("{id} gives the markup {markup} options")]
     #[explain(id = "syntax.markup_option")]
     MarkupOption {
@@ -284,33 +315,59 @@ pub enum SyntaxRule {
     },
 }
 
-/// Why a format refuses a `[formats.<format>]` section.
+#[cfg(feature = "load")]
+impl From<siros_syntax::source::SourceRule> for SyntaxRule {
+    fn from(rule: siros_syntax::source::SourceRule) -> Self {
+        use siros_syntax::source::SourceRule;
+        match rule {
+            SourceRule::Line => Self::Line,
+            SourceRule::Escape => Self::Escape,
+            SourceRule::Frontmatter => Self::Frontmatter,
+            SourceRule::Order => Self::Order,
+        }
+    }
+}
+
+#[cfg(feature = "load")]
+/// Why a formatter refuses the settings of a section it reads.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum FormatRule {
-    /// No format of the engine has this name.
-    #[error("no format has this name")]
-    #[explain(id = "format.unknown")]
-    Unknown,
-    /// The section gives an option the format does not take.
-    #[error("the format takes no option {option}")]
+    /// The section, or a setting of it, is given twice.
+    #[error("{key} is given twice")]
+    #[explain(id = "format.repeated")]
+    Repeated {
+        /// The setting's key; the section's name for the section.
+        key: String,
+    },
+    /// The section gives a setting the formatter does not take.
+    #[error("the formatter takes no setting {key}")]
     #[explain(id = "format.undefined")]
     Undefined {
-        /// The option.
-        option: String,
+        /// The setting's key.
+        key: String,
     },
-    /// The section lacks an option the format reads.
-    #[error("the section lacks the option {option}")]
+    /// The section lacks a setting the formatter reads.
+    #[error("the section lacks the setting {key}")]
     #[explain(id = "format.missing")]
     Missing {
-        /// The option.
-        option: &'static str,
+        /// The setting's key.
+        key: String,
     },
-    /// An option's text is outside the format's grammar for it.
-    #[error("the option {option} is no valid value")]
+    /// A setting's text is outside the formatter's grammar for it.
+    #[error("the setting {key} is no valid value")]
     #[explain(id = "format.text")]
     Text {
-        /// The option.
-        option: &'static str,
+        /// The setting's key.
+        key: String,
+    },
+    /// A setting names something no setting the formatter holds defines.
+    #[error("the setting {key} names {name}, which no setting defines")]
+    #[explain(id = "format.unknown")]
+    Unknown {
+        /// The setting's key.
+        key: String,
+        /// What it names.
+        name: String,
     },
 }
 
@@ -342,9 +399,21 @@ pub enum Refusal {
     Selector,
 }
 
+/// Why a call fails a check or a selection: its function's refusal, or a catalog the context
+/// reads that breaks a rule of its format.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum Refused {
+    /// The function's refusal.
+    #[error(transparent)]
+    Refusal(#[from] Refusal),
+    /// The catalog's failure.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+}
+
 /// Why [`Context::resolve`](crate::Context::resolve) refused a message. No fallback text reaches
 /// the End-User.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ResolveError {
     /// No module of the context words the id.
     #[error("no module words {id}")]
@@ -362,7 +431,8 @@ pub enum ResolveError {
         /// The argument's key.
         key: String,
     },
-    /// A function refuses its operand's text.
+    /// A function refuses its operand: a value it takes no form of, or a literal it does not
+    /// read.
     #[error("{id}: :{function} refuses its operand")]
     #[explain(id = "resolve.operand")]
     Operand {
@@ -371,8 +441,8 @@ pub enum ResolveError {
         /// The function, without its colon.
         function: String,
     },
-    /// A function refuses an option's value, which a variable gives: an argument's text, or a
-    /// declared call's value.
+    /// A function refuses an option's value, which a variable gives (an argument's text, or a
+    /// declared call's value), or a value with that option.
     #[error("{id}: :{function} refuses its option {option}")]
     #[explain(id = "resolve.option")]
     Option {
@@ -383,29 +453,14 @@ pub enum ResolveError {
         /// The option.
         option: String,
     },
-    /// A call names a function the type of its argument takes no formatter of.
-    #[error("{id}: the argument {key} takes no :{function}")]
-    #[explain(id = "resolve.unformatted")]
-    Unformatted {
-        /// The message's id.
-        id: String,
-        /// The argument's key.
-        key: String,
-        /// The function, without its colon.
-        function: String,
-    },
-    /// The default formatter of a selector's argument type refuses the selector or one of its
-    /// variant keys.
-    #[error("{id}: :{function} refuses the selector: {refusal}")]
-    #[explain(id = "resolve.selector")]
+    /// A selector's function fails to select by its value (Bad Selector).
+    #[error("{id}: :{function} selects no variant by its value")]
+    #[explain(id = "resolve.bad_selector")]
     Selector {
         /// The message's id.
         id: String,
         /// The function, without its colon.
         function: String,
-        /// The refusal: [`Refusal::Selector`] or [`Refusal::Key`].
-        #[source]
-        refusal: Refusal,
     },
     /// The message gives a value whose `Display` fails.
     #[error("{id} gives the argument {key} a value that does not display")]
@@ -416,35 +471,62 @@ pub enum ResolveError {
         /// The argument's key, as the wording spells it.
         key: String,
     },
+    /// A catalog the context reads to resolve the message breaks a rule of its format.
+    #[error("{id}: a catalog of the context is malformed")]
+    #[explain(id = "resolve.catalog")]
+    Catalog {
+        /// The message's id.
+        id: String,
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
-/// Why [`Formatters::formatter`](crate::Formatters::formatter) or
-/// [`Formatters::default_formatter`](crate::Formatters::default_formatter) refused a function.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
-pub enum RegisterError {
-    /// The build has no function of the name.
-    #[error("the build has no function :{name}")]
-    #[explain(id = "register.function")]
-    Function {
-        /// The name, without its colon.
-        name: String,
-    },
-    /// The type takes the function already.
-    #[error("{of} takes :{name} already")]
-    #[explain(id = "register.repeated")]
-    Repeated {
-        /// The type's name.
-        of: &'static str,
-        /// The function, without its colon.
-        name: String,
-    },
-    /// The type has a default formatter already.
-    #[error("{of} has a default formatter already")]
-    #[explain(id = "register.default")]
-    Default {
-        /// The type's name.
-        of: &'static str,
-    },
+// A derived `Debug` writes the same text, but its `fmt` is `#[inline]`: each crate that formats
+// the error would hold a copy.
+impl fmt::Debug for ResolveError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown { id } => f.debug_struct("Unknown").field("id", id).finish(),
+            Self::Unresolved { id, key } => f
+                .debug_struct("Unresolved")
+                .field("id", id)
+                .field("key", key)
+                .finish(),
+            Self::Operand { id, function } => f
+                .debug_struct("Operand")
+                .field("id", id)
+                .field("function", function)
+                .finish(),
+            Self::Option {
+                id,
+                function,
+                option,
+            } => f
+                .debug_struct("Option")
+                .field("id", id)
+                .field("function", function)
+                .field("option", option)
+                .finish(),
+            Self::Selector { id, function } => f
+                .debug_struct("Selector")
+                .field("id", id)
+                .field("function", function)
+                .finish(),
+            Self::Argument { id, key } => f
+                .debug_struct("Argument")
+                .field("id", id)
+                .field("key", key)
+                .finish(),
+            Self::Catalog { id, cause } => f
+                .debug_struct("Catalog")
+                .field("id", id)
+                .field("cause", cause)
+                .finish(),
+        }
+    }
 }
 
 /// Why `Context::check` failed: the first of its rules a row breaks.
@@ -464,15 +546,6 @@ pub enum CheckError {
         /// The id.
         id: String,
     },
-    /// A type takes a function whose options no module of the context defines.
-    #[error("{of} takes :{function}, whose options no module defines")]
-    #[explain(id = "check.undefined")]
-    Undefined {
-        /// The type's name.
-        of: &'static str,
-        /// The function, without its colon.
-        function: String,
-    },
     /// A message's wording names an argument its row lacks.
     #[error("the wording of {id} names {key}, which its row lacks")]
     #[explain(id = "check.unknown")]
@@ -482,11 +555,97 @@ pub enum CheckError {
         /// The argument's key.
         key: String,
     },
+    /// A wording writes a variable name outside NFC.
+    #[error("the wording of {id} writes the name {name} outside NFC")]
+    #[explain(id = "check.name")]
+    Name {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The name.
+        name: String,
+    },
+    /// A wording writes the identifier of a function, an option, a markup or an attribute
+    /// outside NFC.
+    #[error("the wording of {id} writes the identifier {identifier} outside NFC")]
+    #[explain(id = "check.identifier")]
+    Identifier {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The identifier.
+        identifier: String,
+    },
+    /// A wording writes a variant key outside NFC.
+    #[error("the wording of {id} writes the key {key} outside NFC")]
+    #[explain(id = "check.key")]
+    Key {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The key.
+        key: String,
+    },
+    /// A wording writes a literal outside NFC.
+    #[error("the wording of {id} writes the literal {literal} outside NFC")]
+    #[explain(id = "check.literal")]
+    Literal {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The literal.
+        literal: String,
+    },
+    /// A wording the context loaded that no longer parses.
+    #[error("the wording of {id} no longer parses")]
+    #[explain(id = "check.syntax")]
+    Syntax {
+        /// The message's id, or the format's section.
+        id: String,
+    },
+    /// A catalog the context reads breaks a rule of its format.
+    #[error("a catalog of the context is malformed")]
+    #[explain(id = "check.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
+/// Why [`Context::compile`](crate::Context::compile) writes no catalog.
+#[cfg(feature = "write")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum CompileError {
+    /// A context that opened a catalog, or that lies over a context other than one its modules
+    /// loaded.
+    #[error("the context's wording comes from a catalog")]
+    #[explain(id = "compile.opened")]
+    Opened,
+    /// More bytes than a `u32` offset reaches.
+    #[error("the catalog passes the 4294967295 bytes a catalog holds")]
+    #[explain(id = "compile.size")]
+    Size,
+    /// A message whose text the catalog holds does not resolve: a message that names no
+    /// argument, or one of the held messages the context's modules word.
+    #[error("{cause}")]
+    #[explain(id = "compile.unresolved")]
+    Unresolved {
+        /// Why the message does not resolve, naming it.
+        #[source]
+        cause: ResolveError,
+    },
+    /// A catalog written that breaks a rule its reader trusts ([`Context::verify`](crate::Context::verify)).
+    #[error("the catalog written breaks a rule of the catalog format")]
+    #[explain(id = "compile.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
+}
+
+#[cfg(feature = "load")]
 /// A locale an error names, or `none`.
 struct Shown<'a>(Option<&'a LocaleTag>);
 
+#[cfg(feature = "load")]
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {

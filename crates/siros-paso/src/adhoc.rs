@@ -1,0 +1,385 @@
+//! Proof Metadata §5: the ad-hoc metadata JWT a PaSO entry may carry. The matcher reads it as it
+//! reads a signed request, its payload parsed and unverified ([`Read`]; section 4.14 of the
+//! design). The wallet verifies it as §5.3 states before it relies on it: in phase 2, and in the
+//! URI flow before first match renders with it (`Verified`). A JWT that fails a step makes the
+//! entry incompatible for the credential, the stored metadata never standing in; the profile
+//! knows each failure ([`AdhocRefusal`]).
+
+use siros_explain::Explain;
+use siros_openid4vp::ids::CredentialId;
+use siros_openid4vp::jose::{CompactJws, JwsError};
+use siros_openid4vp::json::Node;
+#[cfg(feature = "resolve")]
+use siros_openid4vp::request::Request;
+
+#[cfg(feature = "resolve")]
+use crate::rulebook::PasoType;
+
+/// The `typ` of an ad-hoc metadata JWT (§5.2).
+pub const TYP: &str = "adhoc-transaction-metadata+jwt";
+
+/// Why an entry's ad-hoc metadata JWT is not relied on: it does not read (§5.2), or it fails a
+/// §5.3 step.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum AdhocFailure {
+    /// No compact JWS (RFC 7515 §7.1).
+    #[error(transparent)]
+    Jws(#[from] JwsError),
+    /// The payload is no JSON object with unique member names.
+    #[error("the payload is not a JSON object")]
+    #[explain(id = "adhoc.not_object")]
+    NotObject,
+    /// §5.2: the payload's `metadata` is no object.
+    #[error("the payload holds no metadata object")]
+    #[explain(id = "adhoc.metadata")]
+    Metadata,
+    /// Step 1: the `typ`.
+    #[error("typ {typ:?}")]
+    #[explain(id = "adhoc.typ")]
+    Typ {
+        /// The `typ` as written, when present.
+        typ: Option<String>,
+    },
+    /// Step 2: the signature, or an `alg` the verifying module does not verify.
+    #[error("the signature does not verify")]
+    #[explain(id = "adhoc.signature")]
+    Signature,
+    /// Step 3, x5c-based keys: no `x5c` chain, or a chain without a path to the wallet's trust
+    /// store.
+    #[error("no x5c chain to the wallet's trust store")]
+    #[explain(id = "adhoc.untrusted")]
+    Untrusted,
+    /// Step 3, key-set keys: no `kid` of the credential issuer's key set, or a chain (§5.2).
+    #[error("signed by no key of the credential issuer's key set")]
+    #[explain(id = "adhoc.unknown_key")]
+    UnknownKey,
+    /// Step 4: `iss`.
+    #[error("iss is not the credential's issuer")]
+    #[explain(id = "adhoc.issuer")]
+    Issuer,
+    /// Step 5: `exp` passed, or no integer `exp` (§5.2).
+    #[error("expired, or no integer exp")]
+    #[explain(id = "adhoc.expired")]
+    Expired,
+    /// Step 6: `sub` and `format`.
+    #[error("sub and format are not the credential's type and format")]
+    #[explain(id = "adhoc.binding")]
+    Binding,
+    /// Step 6, x5c-based keys: the chain's root or its leaf's subject is not the credential's.
+    #[error("the chain's root or leaf subject is not the credential's")]
+    #[explain(id = "adhoc.foreign_chain")]
+    ForeignChain,
+    /// §5.2: no `iat` NumericDate, which the JWT holds, REQUIRED.
+    #[error("no iat")]
+    #[explain(id = "adhoc.iat")]
+    Iat,
+    /// Step 7: `transaction_data_type`.
+    #[error("transaction_data_type is not the entry's type")]
+    #[explain(id = "adhoc.transaction_type")]
+    TransactionType,
+    /// A request of the URI flow whose JWT the wallet has not verified for the credential.
+    #[error("not verified for the credential")]
+    #[explain(id = "adhoc.unverified")]
+    Unverified,
+}
+
+/// An ad-hoc metadata JWT as received, read or not: the identity a verification is kept under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdhocJwt(String);
+
+impl AdhocJwt {
+    /// The JWT of this text.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An entry's ad-hoc metadata JWT the profile does not rely on for a credential, with the step it
+/// fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdhocRefusal {
+    /// The JWT.
+    pub jwt: AdhocJwt,
+    /// The credential.
+    pub credential: CredentialId<'static>,
+    /// The step it fails.
+    pub failure: AdhocFailure,
+}
+
+/// An ad-hoc metadata JWT read as the matcher reads a signed request: a compact JWS (RFC 7515
+/// §7.1) whose payload is a JSON object holding a `metadata` object, unverified.
+#[derive(Debug, Clone)]
+pub struct Read<'j> {
+    jws: CompactJws<'j>,
+    /// The payload, whose claims phase 2 verifies.
+    #[cfg(feature = "resolve")]
+    payload: Node<'static>,
+    metadata: Node<'static>,
+}
+
+impl<'j> Read<'j> {
+    /// The JWT read.
+    ///
+    /// # Errors
+    ///
+    /// [`AdhocFailure::Jws`], [`AdhocFailure::NotObject`] or [`AdhocFailure::Metadata`].
+    pub fn parse(text: &'j str) -> Result<Self, AdhocFailure> {
+        let jws = CompactJws::parse(text)?;
+        let payload = Node::parse(jws.payload())
+            .map_err(|_| AdhocFailure::NotObject)?
+            .into_owned();
+        if payload.as_object().is_none() {
+            return Err(AdhocFailure::NotObject);
+        }
+        let metadata = payload
+            .get("metadata")
+            .filter(|metadata| metadata.as_object().is_some())
+            .cloned()
+            .ok_or(AdhocFailure::Metadata)?;
+        Ok(Self {
+            jws,
+            #[cfg(feature = "resolve")]
+            payload,
+            metadata,
+        })
+    }
+
+    /// The JWT as received.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.jws.text()
+    }
+
+    /// The payload's `metadata`, an object.
+    #[must_use]
+    pub const fn metadata(&self) -> &Node<'static> {
+        &self.metadata
+    }
+
+    /// A payload member.
+    #[cfg(feature = "resolve")]
+    fn member(&self, name: &str) -> Option<&Node<'static>> {
+        self.payload.get(name)
+    }
+}
+
+/// Each PaSO entry's ad-hoc metadata JWT as received, with the entry's type, read as a signed
+/// request is read, or why it does not read (§5.2). An entry of another scheme, and an entry
+/// whose `metadata` is no string, which PaSO's entry rules refuse, give none.
+#[cfg(feature = "resolve")]
+fn jwts<'r>(
+    request: &'r Request<'r>,
+) -> Vec<(PasoType<'r>, &'r str, Result<Read<'r>, AdhocFailure>)> {
+    request
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let jwt = entry.members().get("metadata").and_then(Node::as_str)?;
+            let kind = PasoType::parse(entry.kind().as_str()).ok()?;
+            Some((kind, jwt, Read::parse(jwt)))
+        })
+        .collect()
+}
+
+/// An ad-hoc metadata JWT the wallet verified for a credential (§5.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Relied {
+    /// The JWT.
+    pub(crate) jwt: AdhocJwt,
+    /// The credential.
+    pub(crate) credential: CredentialId<'static>,
+}
+
+#[cfg(feature = "resolve")]
+mod verify {
+    use siros_openid4vp::detail;
+    use siros_openid4vp::host::Platform;
+    use siros_openid4vp::ids::FormatId;
+    use siros_openid4vp::plugins::Fault;
+    use siros_openid4vp::request::Request;
+    use siros_openid4vp::wallet::Credential;
+
+    use super::{AdhocFailure, AdhocJwt, AdhocRefusal, Read, Relied, TYP, jwts};
+    use crate::caused;
+    use crate::document::{DOCUMENT, PasoDocument};
+    use crate::modules::{IssuerTrust, MetadataSignatures};
+    use crate::rulebook::PasoType;
+    use crate::signed::{self, Bound, Modules, Step};
+
+    impl<'m> Modules<'m> {
+        /// The host's modules.
+        pub(crate) fn of<H>(host: &'m H) -> Self
+        where
+            H: siros_openid4vp::host::Has<dyn Platform>
+                + siros_openid4vp::host::Has<dyn MetadataSignatures>
+                + siros_openid4vp::host::Has<dyn IssuerTrust>,
+        {
+            Self {
+                signatures: siros_openid4vp::host::Has::<dyn MetadataSignatures>::module(host),
+                trust: siros_openid4vp::host::Has::<dyn IssuerTrust>::module(host),
+                now: siros_openid4vp::host::Has::<dyn Platform>::module(host).now(),
+            }
+        }
+    }
+
+    /// What a JWT binds to: the credential's document and format, and the entry's type.
+    pub(crate) struct Binding<'b> {
+        pub(crate) document: &'b PasoDocument<'b>,
+        pub(crate) format: &'b FormatId<'b>,
+        pub(crate) kind: &'b PasoType<'b>,
+    }
+
+    impl From<Step> for AdhocFailure {
+        fn from(step: Step) -> Self {
+            match step {
+                Step::Typ(typ) => Self::Typ { typ },
+                Step::Untrusted => Self::Untrusted,
+                Step::UnknownKey => Self::UnknownKey,
+                Step::Signature => Self::Signature,
+                Step::Issuer => Self::Issuer,
+                Step::Expired => Self::Expired,
+                Step::Binding => Self::Binding,
+                Step::ForeignChain => Self::ForeignChain,
+                Step::Iat => Self::Iat,
+            }
+        }
+    }
+
+    impl Read<'_> {
+        /// §5.3's steps, in order: §7's steps 1 to 6 ([`signed::steps`]), then step 7.
+        pub(crate) fn verify(
+            &self,
+            binding: &Binding<'_>,
+            modules: Modules<'_>,
+        ) -> Result<(), AdhocFailure> {
+            signed::steps(
+                &self.jws,
+                &self.payload,
+                TYP,
+                &Bound {
+                    issuer: &binding.document.issuer,
+                    credential_type: binding.document.credential_type,
+                    format: binding.format.as_str(),
+                },
+                modules,
+            )?;
+            let text = |name: &str| {
+                self.member(name)
+                    .and_then(siros_openid4vp::json::Node::as_str)
+            };
+            if text("transaction_data_type") != Some(binding.kind.as_str()) {
+                return Err(AdhocFailure::TransactionType);
+            }
+            Ok(())
+        }
+    }
+
+    /// The wallet's ad-hoc metadata JWTs of a request, each verified for each credential holding
+    /// a PaSO document (§5.3): the credentials each verifies for, and the refusals, each JWT for
+    /// each credential it fails for. A JWT that does not read (§5.2) fails for every such
+    /// credential. A profile given them ([`PasoProfile::with_verified`]) relies
+    /// in the URI flow on a JWT for the credentials it verified for alone.
+    ///
+    /// [`PasoProfile::with_verified`]: crate::PasoProfile::with_verified
+    #[derive(Debug, Clone)]
+    pub struct Verified {
+        pub(crate) relied: Vec<Relied>,
+        refusals: Vec<AdhocRefusal>,
+    }
+
+    impl Verified {
+        /// Each JWT of the request verified for each credential through the host's modules.
+        ///
+        /// # Errors
+        ///
+        /// A [`Fault`]: a credential's PaSO document does not read, for a request carrying an
+        /// ad-hoc metadata JWT.
+        pub fn of<H>(
+            request: &Request<'_>,
+            credentials: &[&Credential<'_>],
+            host: &H,
+        ) -> Result<Self, Fault>
+        where
+            H: siros_openid4vp::host::Has<dyn Platform>
+                + siros_openid4vp::host::Has<dyn MetadataSignatures>
+                + siros_openid4vp::host::Has<dyn IssuerTrust>,
+        {
+            let modules = Modules::of(host);
+            let jwts = jwts(request);
+            if jwts.is_empty() {
+                return Ok(Self {
+                    relied: Vec::new(),
+                    refusals: Vec::new(),
+                });
+            }
+            let nodes = credentials
+                .iter()
+                .filter_map(|credential| {
+                    let bytes = credential.document(DOCUMENT)?;
+                    Some(
+                        PasoDocument::json(bytes)
+                            .map(|node| (*credential, node))
+                            .map_err(|e| caused(detail!("the PaSO document"), e)),
+                    )
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
+            let documents = nodes
+                .iter()
+                .map(|(credential, node)| {
+                    PasoDocument::read(node)
+                        .map(|document| (*credential, document))
+                        .map_err(|e| caused(detail!("the PaSO document"), e))
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
+            let mut relied = Vec::new();
+            let mut refusals = Vec::new();
+            for (kind, text, read) in jwts {
+                for (credential, document) in &documents {
+                    let binding = Binding {
+                        document,
+                        format: &credential.format,
+                        kind: &kind,
+                    };
+                    let verified = match &read {
+                        Ok(jwt) => jwt.verify(&binding, modules),
+                        Err(unread) => Err(unread.clone()),
+                    };
+                    match verified {
+                        Ok(()) => {
+                            relied.push(Relied {
+                                jwt: AdhocJwt::new(text),
+                                credential: credential.id.clone().into_owned(),
+                            });
+                        }
+                        Err(failure) => refusals.push(AdhocRefusal {
+                            jwt: AdhocJwt::new(text),
+                            credential: credential.id.clone().into_owned(),
+                            failure,
+                        }),
+                    }
+                }
+            }
+            Ok(Self { relied, refusals })
+        }
+
+        /// Each JWT for each credential it fails for, with the step.
+        #[must_use]
+        pub fn refusals(&self) -> &[AdhocRefusal] {
+            &self.refusals
+        }
+    }
+}
+
+#[cfg(feature = "resolve")]
+pub(crate) use crate::signed::Modules;
+#[cfg(feature = "resolve")]
+pub(crate) use verify::Binding;
+#[cfg(feature = "resolve")]
+pub use verify::Verified;

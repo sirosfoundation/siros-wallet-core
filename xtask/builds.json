@@ -1,0 +1,1285 @@
+{
+  "builds": [
+    {
+      "name": "SD-JWT over the DC API, unsigned",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "dc-api",
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "serde_urlencoded",
+        "form_urlencoded",
+        "fluent-uri/net",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "x509-cert",
+        "der",
+        "spki",
+        "zerocopy",
+        "zerocopy-derive",
+        "percent-encoding",
+        "ryu",
+        "sponge-cursor",
+        "der_derive",
+        "flagset",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "fewer_than": 96,
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "dc-api"
+            ]
+          },
+          {
+            "name": "siros-sdjwt",
+            "features": []
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "mdoc over the DC API, unsigned",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "dc-api",
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-mdoc",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "serde_urlencoded",
+        "form_urlencoded",
+        "fluent-uri/net",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "x509-cert",
+        "der",
+        "spki",
+        "percent-encoding",
+        "ryu",
+        "sponge-cursor",
+        "der_derive",
+        "flagset",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "fewer_than": 96,
+      "differs_from": "SD-JWT over the DC API, unsigned",
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "dc-api"
+            ]
+          },
+          {
+            "name": "siros-mdoc",
+            "features": []
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-mdoc/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "SD-JWT by URI with siros-x509",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "uri"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-x509",
+          "features": []
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "zerocopy",
+        "zerocopy-derive",
+        "sponge-cursor",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "match"
+            ]
+          },
+          {
+            "name": "siros-sdjwt",
+            "features": []
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "SD-JWT by URI with siros-x509 and plain direct_post",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "uri"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-x509",
+          "features": []
+        },
+        {
+          "name": "siros-direct-post",
+          "features": []
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "zerocopy",
+        "zerocopy-derive",
+        "sponge-cursor",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-trust-map",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "claims",
+            "match",
+            "resolve",
+            "signed",
+            "uri"
+          ]
+        }
+      ],
+      "differs_from": "SD-JWT by URI with siros-x509"
+    },
+    {
+      "name": "siros-paso with SD-JWT",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "dc-api",
+            "resolve",
+            "transaction-data"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-paso",
+          "features": [
+            "resolve",
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "serde_urlencoded",
+        "form_urlencoded",
+        "fluent-uri/net",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "zerocopy",
+        "zerocopy-derive",
+        "percent-encoding",
+        "ryu",
+        "sponge-cursor",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "dc-api",
+              "transaction-data"
+            ]
+          },
+          {
+            "name": "siros-sdjwt",
+            "features": []
+          },
+          {
+            "name": "siros-paso",
+            "features": []
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "HAIP",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "dc-api",
+            "uri",
+            "transaction-data"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-mdoc",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-x509",
+          "features": []
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "sponge-cursor",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "dc-api",
+              "transaction-data"
+            ]
+          },
+          {
+            "name": "siros-sdjwt",
+            "features": []
+          },
+          {
+            "name": "siros-mdoc",
+            "features": []
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-mdoc/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "WE BUILD",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "dc-api",
+            "uri",
+            "request-decryption",
+            "transaction-data"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-x509",
+          "features": []
+        },
+        {
+          "name": "siros-paso",
+          "features": [
+            "resolve",
+            "scheme",
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-ts12",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-webuild",
+          "features": []
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "zerocopy",
+        "zerocopy-derive",
+        "sponge-cursor",
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        }
+      ],
+      "matcher": {
+        "crates": [
+          {
+            "name": "siros-openid4vp",
+            "features": [
+              "dc-api",
+              "transaction-data"
+            ]
+          },
+          {
+            "name": "siros-sdjwt",
+            "features": []
+          },
+          {
+            "name": "siros-paso",
+            "features": [
+              "scheme"
+            ]
+          },
+          {
+            "name": "siros-credman",
+            "features": []
+          },
+          {
+            "name": "siros-i18n",
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
+          }
+        ],
+        "forbid": [
+          "siros-ts12",
+          "siros-openid4vp/resolve",
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n/schemas",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-consent-ui"
+        ],
+        "exact": [
+          {
+            "name": "siros-i18n",
+            "features": [
+              "derive"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "nym_auth catalogue without credential",
+      "crates": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-mdoc/resolve",
+        "siros-trust",
+        "zeroize",
+        "engine-core",
+        "engine-ports",
+        "engine-trust-map",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
+      ],
+      "exact": [
+        {
+          "name": "siros-mdoc",
+          "features": []
+        }
+      ]
+    },
+    {
+      "name": "engine-oid4vp",
+      "crates": [
+        {
+          "name": "engine-oid4vp",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-testkit",
+        "siros-integration"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the zkp_req plug-in",
+      "crates": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "plugin"
+          ]
+        }
+      ],
+      "forbid": [
+        "siros-testkit",
+        "siros-x509",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "engine-trust-map",
+        "wmp-core"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the native hosts' circuit files",
+      "crates": [
+        {
+          "name": "engine-adapter-server",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/plugin"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the mobile SDK's circuit sources and zkp_req plug-in",
+      "crates": [
+        {
+          "name": "engine-adapter-sdk",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/test-fixtures"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
+        }
+      ]
+    }
+  ],
+  "alone": [
+    {
+      "name": "siros-openid4vp",
+      "names": [
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-x509",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-did",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-federation",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-attestation",
+      "names": [
+        "siros-openid4vp",
+        "siros-x509",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-mdoc",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-sdjwt",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-paso",
+      "names": [
+        "siros-openid4vp",
+        "siros-x509",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-qes",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-credman",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-consent-ui",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-ts12",
+      "names": [
+        "siros-openid4vp",
+        "siros-paso",
+        "siros-x509",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-webuild",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-direct-post",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-zkp-req",
+      "names": [
+        "siros-openid4vp",
+        "siros-mdoc",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-testkit",
+      "names": [
+        "siros-openid4vp",
+        "siros-qes",
+        "siros-i18n",
+        "siros-i18n-formats",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-i18n",
+      "names": [
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-i18n-formats",
+      "names": [
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-i18n-derive",
+      "names": [
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-explain",
+      "names": [
+        "siros-explain-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-syntax",
+      "names": [
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-explain-derive",
+      "names": [
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-derive-internals",
+      "names": []
+    },
+    {
+      "name": "siros-cldr",
+      "names": [
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-integration",
+      "names": []
+    },
+    {
+      "name": "siros-trust",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-wallet-state",
+      "names": []
+    },
+    {
+      "name": "siros-brainpool",
+      "names": []
+    },
+    {
+      "name": "engine-trust-map",
+      "names": [
+        "engine-ports",
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    }
+  ]
+}

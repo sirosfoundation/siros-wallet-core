@@ -45,14 +45,21 @@
 //! Refusals throw the crate's uniform shape (`{error_code, kind, code}`),
 //! the §5 codes.
 
-use siros_codec::date::DateTime;
-use siros_codec::signature::{Signature, SignatureAlgorithm};
-use siros_dcql::CredentialQuery;
-use siros_oid4vp::Handover;
-use siros_trust::{AdmittedIssuer, IssuerChain, QueryAuthorities, TrustStore};
+use serde_json::value::RawValue;
+use siros_mdoc::stored::StoredMdoc;
+use siros_mdoc::SessionTranscript;
+use siros_openid4vp::cbor::Value as Cbor;
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::ids::ClientId;
+use siros_openid4vp::request::Query as CredentialQuery;
+use siros_openid4vp::wallet::DerCertificate;
+use siros_trust::{AdmittedIssuer, IssuerChain, TrustStore};
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
+use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::presenter::Session;
 use siros_zkp_catalogues::registry::{self, Shape};
+use siros_zkp_catalogues::semantic::SemanticIdentifier;
+use siros_zkp_catalogues::signature::{Signature, SignatureAlgorithm};
 use siros_zkp_catalogues::verifier_id::Intermediary as VerifierIdIntermediary;
 use siros_zkp_catalogues::verifier_id::{VerifierId, VerifierIdForm};
 use siros_zkp_req::{SystemId, ZkpFormats, ZkpReqQuery};
@@ -65,8 +72,9 @@ use crate::{from_js, host, JsProofJob, JsProofOutput};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JsPrepareInput {
-    /// The system to prove with (`urn:circuits:longfellow:nym_auth:v1`).
-    system: String,
+    /// The system to prove with. Absent: the first of the request's `system_id_values` that
+    /// reads the credential's layout (nym_auth 0.7, "Systems").
+    system: Option<String>,
     /// The rulebook registry entry to compose through: `"config nym_auth"` (the default,
     /// also what an absent member selects) or `"native nym_auth"` — the native plugin (the
     /// hand-written chain). #198's registry: both shapes behind one entry.
@@ -142,15 +150,19 @@ impl ZkpPresenter {
         };
 
         // The query and the formats, as the host serialized them.
-        let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
-        let zkp_query = ZkpReqQuery::parse(&credential_query).map_err(|e| host(e.code()))?;
+        // The core's DCQL reader (OpenID4VP 1.0, Section 6) reads the one query.
+        let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string())
+            .map_err(|_| host("query_not_json"))?;
+        let queries = CredentialQuery::read_all(&dcql).map_err(|_| host("dcql_invalid"))?;
+        let credential_query = queries.first().ok_or_else(|| host("dcql_invalid"))?;
+        let zkp_query = ZkpReqQuery::parse(credential_query).map_err(|e| host(e.code()))?;
         let formats =
             ZkpFormats::from_client_metadata(&client_metadata).map_err(|e| host(e.code()))?;
 
         // The attestation: the mdoc the seed opens, its issuer chain
         // admitted against the query's own trusted_authorities.
-        let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
-        let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
+        let mdoc = StoredMdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
+        let issuer = admitted_issuer(credential_query, &mdoc, now)?;
 
         // The session, from the engine-verified facts.
         let session = session_of(&input)?;
@@ -161,9 +173,15 @@ impl ZkpPresenter {
         // The registry's composition: the selected chain's system lookup,
         // query read, pair, credential tests, admission check, answer and
         // statement — one refusal shape for every phase.
+        let system = match &input.system {
+            Some(system) => SystemId::new(system),
+            None => registry::select(&mdoc, &formats)
+                .map_err(|e| host(e.code()))?
+                .id(),
+        };
         let prepared = registry::present(
             rulebook,
-            &SystemId::new(&input.system),
+            &system,
             &zkp_query,
             &formats,
             &mdoc,
@@ -188,6 +206,14 @@ impl ZkpPresenter {
     #[wasm_bindgen(js_name = prepareComposed)]
     pub fn prepare_composed(input: JsValue) -> Result<ZkpPresenter, JsValue> {
         Self::prepare(input)
+    }
+
+    /// The identifier of the system the statement proves with: the input's `system`, or the one
+    /// `prepare` selected by the credential's layout (nym_auth 0.7, "Systems"). The host loads
+    /// this system's prover before [`crate::ZkpProvers::prove_job`].
+    #[wasm_bindgen(js_name = system)]
+    pub fn system(&self) -> String {
+        self.prepared.statement().system.id().as_str().to_owned()
     }
 
     /// The bytes the device key signs — ES256 over these, host-side (the
@@ -225,14 +251,11 @@ impl ZkpPresenter {
     /// member the verifier refuses). The prover still produces the
     /// draft-0.1 `ProofEnvelope` internally; this boundary promotes its
     /// `inputs` to the rulebook's top level. The rest of the draft-0.1
-    /// lineage on this side (the typed `ZkpPresentation`,
-    /// `vp_token_json`, the catalogues' verifier-side parser) is the
-    /// zkp owners' alignment follow-up. Note: `vpTokenJson` decodes the
-    /// draft-0.1 shape — a host driving THIS assemble builds the
-    /// `vp_token` JSON itself (the mini-wallet seam does).
+    /// lineage on this side (the typed `ZkpPresentation`, the
+    /// catalogues' verifier-side parser) is the zkp owners' alignment
+    /// follow-up. `vpTokenJson` takes these bytes unchanged.
     #[wasm_bindgen(js_name = assemble)]
     pub fn assemble(&self, output: &JsProofOutput) -> Result<Vec<u8>, JsValue> {
-        use siros_codec::cbor::Value as Cbor;
         use siros_zkp_req::presentation::ProofEnvelope;
 
         let presentation = self
@@ -244,30 +267,33 @@ impl ZkpPresenter {
             ProofEnvelope::decode(&presentation.proof).map_err(|_| host("envelope_decode"))?;
         let mut members: Vec<(Cbor, Cbor)> = vec![
             (
-                Cbor::text("system_id"),
-                Cbor::text(presentation.system_id.as_str()),
+                Cbor::Text("system_id".to_owned()),
+                Cbor::Text(presentation.system_id.as_str().to_owned()),
             ),
             // The raw zk_proof (the JsProofOutput's accessor), not the
             // envelope's wrapper.
             (
-                Cbor::text("proof"),
+                Cbor::Text("proof".to_owned()),
                 Cbor::Bytes(output.0.zk_proof.as_bytes().to_vec()),
             ),
         ];
         for (name, value) in &envelope.inputs {
             match name.as_str() {
-                "issuer_key_set" => members.push((Cbor::text("issuer_key_set"), value.clone())),
-                "proof_time" => members.push((Cbor::text("proof_time"), value.clone())),
+                "issuer_key_set" => {
+                    members.push((Cbor::Text("issuer_key_set".to_owned()), value.clone()))
+                }
+                "proof_time" => members.push((Cbor::Text("proof_time".to_owned()), value.clone())),
                 _ => {}
             }
         }
         let results: Vec<(Cbor, Cbor)> = presentation
             .results
             .iter()
-            .map(|(key, value)| (Cbor::text(key.as_str()), value.clone()))
+            .map(|(key, value)| (Cbor::Text(key.as_str().to_owned()), value.clone()))
             .collect();
-        members.push((Cbor::text("results"), Cbor::Map(results)));
-        Ok(Cbor::Map(members).encode())
+        members.push((Cbor::Text("results".to_owned()), Cbor::Map(results)));
+        siros_openid4vp::cbor::encode_deterministic(&Cbor::Map(members))
+            .map_err(|_| host("presentation_encode"))
     }
 }
 
@@ -304,7 +330,16 @@ fn parsed(
 /// The session, from the engine-verified facts the host passes: the `Handover` of the
 /// channel the request arrived on, and the `verifier_id` in its form.
 fn session_of(input: &JsPrepareInput) -> Result<Session, JsValue> {
-    let handover = Handover::from_cbor(&input.handover).map_err(|_| host("handover_invalid"))?;
+    // The SessionTranscript of OpenID4VP 1.0, B.2.6: `[null, null, Handover]`.
+    let handover =
+        siros_openid4vp::cbor::decode(&input.handover).map_err(|_| host("handover_invalid"))?;
+    let transcript = siros_openid4vp::cbor::encode_deterministic(&Cbor::Array(vec![
+        Cbor::Null,
+        Cbor::Null,
+        handover,
+    ]))
+    .map_err(|_| host("handover_invalid"))?;
+    let transcript = SessionTranscript::decode(transcript).map_err(|_| host("handover_invalid"))?;
     let form = match input.verifier_id_form.as_str() {
         "x509_san_dns" => VerifierIdForm::X509SanDns,
         "semantic" => VerifierIdForm::Semantic,
@@ -312,19 +347,19 @@ fn session_of(input: &JsPrepareInput) -> Result<Session, JsValue> {
     };
     let verifier_id = match form {
         VerifierIdForm::X509SanDns => {
-            let client_id = siros_oid4vp::ClientId::parse(&input.verifier_id)
+            let client_id = ClientId::parse(input.verifier_id.as_str())
                 .map_err(|_| host("verifier_id_invalid"))?;
             VerifierId::x509_san_dns(&client_id, VerifierIdIntermediary::Absent)
                 .map_err(|_| host("verifier_id_invalid"))?
         }
         VerifierIdForm::Semantic => {
-            let identifier = siros_oid4vp::SemanticIdentifier::parse_stated(&input.verifier_id)
+            let identifier = SemanticIdentifier::parse_stated(&input.verifier_id)
                 .map_err(|_| host("verifier_id_invalid"))?;
             VerifierId::semantic(&identifier)
         }
     };
     Ok(Session {
-        handover,
+        transcript,
         verifier_id,
     })
 }
@@ -332,17 +367,23 @@ fn session_of(input: &JsPrepareInput) -> Result<Session, JsValue> {
 /// The credential's issuer chain, admitted against the query's own `trusted_authorities`
 /// (the credential-side trust check, as the e2e chain runs it).
 fn admitted_issuer(
-    credential_query: &CredentialQuery,
-    mdoc: &siros_mdoc::Mdoc,
+    credential_query: &CredentialQuery<'_>,
+    mdoc: &StoredMdoc,
     now: DateTime,
 ) -> Result<AdmittedIssuer, JsValue> {
-    let authorities = QueryAuthorities::of(credential_query).map_err(|e| host(e.code()))?;
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain())
-        .map_err(|_| host("issuer_chain_invalid"))?;
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain.certificates().skip(1).map(DerCertificate::as_bytes),
+    )
+    .map_err(|_| host("issuer_chain_invalid"))?;
+    let now = u64::try_from(now.unix())
+        .map(Timestamp)
+        .map_err(|_| host("clock_invalid"))?;
     let store = TrustStore::parse("[]").map_err(|_| host("trust_store"))?;
     // Unadmitted carries the per-authority refusals with no stable code;
     // the class is what the wallet reports.
-    AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
+    AdmittedIssuer::resolve(credential_query, Some(&chain), &store, now)
         .map_err(|_| host("issuer_unadmitted"))
 }
 
@@ -367,7 +408,7 @@ pub fn credential_usable(credential_b64: &str) -> JsValue {
     let Some(now) = now_unix() else {
         return answer(false, "clock_invalid");
     };
-    let mdoc = match siros_mdoc::Mdoc::parse(credential_b64) {
+    let mdoc = match StoredMdoc::parse(credential_b64) {
         Ok(mdoc) => mdoc,
         Err(_) => return answer(false, "credential_form"),
     };
@@ -402,31 +443,34 @@ struct UsableAnswer {
     code: String,
 }
 
-/// Whether the delivered `seed` commits to the credential's own seed
-/// commitment — the receipt-time check (#186's class), read through the
-/// rulebook's declared seed-path (G8, #198): the claim the check walks is
-/// the rulebook's own table row, not a hardwired name. Answers
-/// `{commits: true}` or `{commits: false}` — the auxiliary-data shape's
-/// relation (privatedata v0.1 §7), `SHA-256(seed)` against the row's
-/// 32-byte value — or `null` when the check cannot judge: the credential
-/// is not the rulebook's doctype, its form breaks a reading rule, or the
-/// seed is not 16 bytes. The seam's fail-open is the caller's to interpret
-/// (the store takes the record as delivered; the proving step validates
-/// the document itself).
+/// Whether the delivered `seed` opens the credential's own commitment: the
+/// receipt-time check (#186's class) of `attestation::seed_opens`.
+///
+/// - A decoy-digest or item-layout credential: the seed opens `bsc` (nym_auth
+///   0.7, "Issuance of the seeds").
+/// - The v1 items: `SHA-256(seed)` equals the `ssc` row of the rulebook's
+///   declared seed-path (G8, #198; privatedata v0.1 §7).
+///
+/// Answers `{commits: true}` or `{commits: false}`.
+///
+/// # Errors
+///
+/// Throws the crate's refusal shape when the check cannot judge the seed, and
+/// the host stores nothing (privatedata-spec 5A.2: "The wallet MUST verify the
+/// commitment … before storing the seed"):
+/// - `seed_not_16`: the seed is no 16 bytes;
+/// - the mdoc's parse code: the credential is no mdoc;
+/// - the receipt check's code: the credential holds no nym_auth attestation, or
+///   its reader refuses it (`attestation::SeedCheckError::code`).
 #[wasm_bindgen(js_name = seedCommits)]
-pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
-    let Ok(seed) = <[u8; 16]>::try_from(seed) else {
-        return JsValue::NULL;
-    };
-    let Ok(mdoc) = siros_mdoc::Mdoc::parse(credential_b64) else {
-        return JsValue::NULL;
-    };
-    let Some(commits) = siros_zkp_catalogues::pattern::receipt::seed_commits::<
-        siros_zkp_catalogues::rulebook::NymAuthRulebook,
-    >(&mdoc, &seed) else {
-        return JsValue::NULL;
-    };
-    serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits }).unwrap_or(JsValue::NULL)
+pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> Result<JsValue, JsValue> {
+    let seed = <[u8; 16]>::try_from(seed).map_err(|_| host("seed_not_16"))?;
+    let mdoc = StoredMdoc::parse(credential_b64).map_err(|e| host(e.code()))?;
+    let seed = SecretSeed::new(Zeroizing::new(seed));
+    let commits =
+        siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed).map_err(|e| host(e.code()))?;
+    serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits })
+        .map_err(|_| host("answer_not_serialized"))
 }
 
 /// `seedCommits`'s answer, serialized to the host.

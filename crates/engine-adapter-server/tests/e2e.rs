@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_adapter_server::{config::Config, EngineServer};
 use futures_util::StreamExt;
 use tower::ServiceExt;
@@ -233,7 +235,9 @@ async fn next_message(
 
 /// The drop-in engine serves a whole issuance, over its real surfaces, to
 /// a client that answers the wallet's asks as they stream — and forwards
-/// the notification the issuance's completion registered.
+/// the notification the issuance's completion registered. The client answers
+/// the signing-key ask with a plain error. On `main` any such error offers no
+/// key, and the issuance proceeds.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
     // ── The scripted world ────────────────────────────────────────────
@@ -442,6 +446,29 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
             .unwrap_or_default()
             .to_owned();
         match method {
+            // The signing-key ask: the client answers a plain error, which offers no key, as on
+            // `main`.
+            "wmp.flow.start" if flow_id.contains("::signing_key::") => {
+                let (status, reply) = post_wmp(
+                    &app,
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "wmp.flow.error",
+                        "params": {
+                            "wmp": { "session_id": session, "version": "0.1" },
+                            "flow_id": flow_id,
+                            "code": -31006,
+                            "message": "the wallet holds no named key"
+                        }
+                    })
+                    .to_string(),
+                )
+                .await;
+                assert!(
+                    status == StatusCode::NO_CONTENT && reply.is_null(),
+                    "the child error posted: {status} {reply}"
+                );
+            }
             // The engine's wallet ask: a child flow. The client answers
             // per the ask type — the DPoP proof's empty answer keeps the
             // engine-held key (the legacy mode), the sign answer is the
@@ -459,9 +486,6 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
                 } else if flow_id.contains("::attestation::") {
                     // No Wallet Instance Attestation: the flow proceeds
                     // without client attestation (the Go rule).
-                    serde_json::json!({})
-                } else if flow_id.contains("::signing_key::") {
-                    // No named key: the proofs sign without a kid.
                     serde_json::json!({})
                 } else {
                     panic!("an unexpected child ask streamed: {message}");
@@ -568,6 +592,16 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
     assert!(
         credential_request["proofs"].is_object(),
         "the credential proofs rode the request: {credential_request}"
+    );
+    let proof = credential_request["proofs"]["jwt"][0]
+        .as_str()
+        .expect("a jwt key proof");
+    let header = proof.split('.').next().expect("a JWS header");
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("base64url")).expect("JSON");
+    assert!(
+        header.get("kid").is_none() && header.get("jwk").is_none_or(serde_json::Value::is_null),
+        "the client's error offered no key, and the proof names none: {header}"
     );
 
     // ── The notification flow, over the same session ───────────────────
@@ -684,6 +718,17 @@ async fn serve_encrypted_issuer(seen: Arc<Seen>) -> String {
             "alg_values_supported": ["ECDH-ES"],
             "enc_values_supported": ["A256GCM"],
             "encryption_required": true,
+        },
+        // OpenID4VCI 1.0 §8.2: a request that offers a response key is encrypted, here to the
+        // public half of RFC 7517 A.2's EC key.
+        "credential_request_encryption": {
+            "jwks": {"keys": [{
+                "kty": "EC", "crv": "P-256",
+                "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                "use": "enc", "kid": "1", "alg": "ECDH-ES"
+            }]},
+            "enc_values_supported": ["A256GCM"]
         }
     });
     let as_metadata = serde_json::json!({
@@ -736,7 +781,30 @@ async fn serve_encrypted_issuer(seen: Arc<Seen>) -> String {
                     let seen_credential = seen_credential.clone();
                     async move {
                         use axum::response::IntoResponse;
-                        let text = String::from_utf8_lossy(&body).into_owned();
+                        // The request, encrypted to the issuer's key (§8.2), opens with RFC
+                        // 7517 A.2's private half.
+                        let request_key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+                            "kty": "EC", "crv": "P-256", "alg": "ECDH-ES",
+                            "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                            "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                            "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE"
+                        }))
+                        .expect("RFC 7517's key");
+                        let text = match jose_rs::jwe::compact::decrypt_with_jwk(
+                            &request_key,
+                            &String::from_utf8_lossy(&body),
+                        ) {
+                            Ok(plaintext) => String::from_utf8_lossy(&plaintext).into_owned(),
+                            Err(_) => {
+                                return (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    axum::Json(
+                                        serde_json::json!({"error": "invalid_encryption_parameters"}),
+                                    ),
+                                )
+                                    .into_response()
+                            }
+                        };
                         seen_credential.record("/credential", &text);
                         // The wallet's offered public JWK, out of the request's
                         // `credential_response_encryption` (the client-held pair's

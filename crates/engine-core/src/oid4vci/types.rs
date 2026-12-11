@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::signed_metadata::{MetadataSigner, SignedMetadataRefusal};
+
 // ─── Credential Offer (OpenID4VCI §4.1) ────────────────────────────────────
 
 /// A parsed credential offer.
@@ -49,43 +51,78 @@ pub enum OfferError {
 
 // ─── Issuer Metadata (OpenID4VCI §11.2) ───────────────────────────────────
 
-/// The `metadata_type` policy: how the engine negotiates signed vs unsigned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The `metadata_type` policy: how the engine negotiates signed vs unsigned. Deployment
+/// policy: the Go engine's `http_client.metadata_type`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MetadataType {
     /// Try signed first; fall back to unsigned on HTTP 406 (default).
+    #[default]
     PreferSigned,
-    /// Only signed; a 406 or verification failure is terminal.
+    /// Only signed: an unsigned document, a 406 or a verification failure is terminal.
     RequireSigned,
     /// Try unsigned first; fall back to signed on HTTP 406.
     PreferUnsigned,
-    /// Only unsigned; a 406 is terminal.
+    /// Only unsigned: a signed document or a 406 is terminal.
     RequireUnsigned,
     /// Either form; no preference.
     Any,
 }
 
 impl MetadataType {
-    /// Parses the config string. Unknown values answer `PreferSigned`.
-    pub fn from_config(config: &str) -> Self {
-        match config {
-            "require-signed" => Self::RequireSigned,
-            "prefer-unsigned" => Self::PreferUnsigned,
-            "require-unsigned" => Self::RequireUnsigned,
-            "any" => Self::Any,
-            _ => Self::PreferSigned,
+    /// Each policy with the name a deployment gives it: the Go engine's
+    /// `http_client.metadata_type` values. The serde form writes the same names.
+    pub const NAMES: [(&'static str, Self); 5] = [
+        ("prefer-signed", Self::PreferSigned),
+        ("require-signed", Self::RequireSigned),
+        ("prefer-unsigned", Self::PreferUnsigned),
+        ("require-unsigned", Self::RequireUnsigned),
+        ("any", Self::Any),
+    ];
+
+    /// The policy a deployment names.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::setting::UnknownSetting`] for another name, which names the accepted ones.
+    pub fn parse(name: &str) -> Result<Self, crate::setting::UnknownSetting> {
+        crate::setting::UnknownSetting::lookup("metadata_type", &Self::NAMES, name)
+    }
+
+    /// Whether the policy admits a document served signed (`true`) or unsigned (`false`).
+    /// `require-signed` refuses an unsigned document, and `require-unsigned` a signed one
+    /// (OpenID4VCI 1.0 §12.2.2; the Go engine's `http_client.metadata_type`).
+    #[must_use]
+    pub fn admits(&self, signed: bool) -> bool {
+        match self {
+            Self::RequireSigned => signed,
+            Self::RequireUnsigned => !signed,
+            Self::PreferSigned | Self::PreferUnsigned | Self::Any => true,
         }
     }
 
-    /// The `Accept` header for the first attempt.
+    /// The `Accept` header for the first attempt: the signed form's media types, which
+    /// `signed_metadata::MEDIA_TYPES` lists, and `application/json`, in the policy's order
+    /// (OpenID4VCI 1.0 §12.2.2). A `require-*` policy asks for its form alone.
     pub fn accept_header(&self) -> &str {
         match self {
-            Self::PreferSigned | Self::RequireSigned => {
-                "application/openid-credential-issuer+jwt, application/json"
+            Self::PreferSigned => {
+                "application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt, application/json"
             }
-            Self::PreferUnsigned | Self::RequireUnsigned => {
-                "application/json, application/openid-credential-issuer+jwt"
+            Self::RequireSigned => {
+                "application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt"
             }
-            Self::Any => "application/json, application/openid-credential-issuer+jwt, */*",
+            Self::PreferUnsigned => {
+                "application/json, application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt"
+            }
+            Self::RequireUnsigned => "application/json",
+            Self::Any => {
+                "application/json, application/openidvci-issuer-metadata+jwt, application/jwt, \
+                 application/openid-credential-issuer+jwt, */*"
+            }
         }
     }
 
@@ -177,30 +214,38 @@ pub struct IssuerMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub batch_credential_issuance: Option<BatchCredentialIssuance>,
-    /// The signed metadata JWT, when the document was served as a JWT.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_metadata: Option<String>,
-    /// The signed envelope's signer key material (go-wallet-backend #540's
-    /// class): when the document was served as `application/jwt`, the JWS
-    /// header's `x5c` chain (RFC 7515 §4.1.6) or its `jwk` — the material
-    /// a chain-deciding PDP reads. A JWT-served document's payload has no
-    /// `signed_metadata` member of its own and may carry no `jwks` either,
-    /// so without this the trust evaluation would send the PDP empty key
-    /// material and a chain-deciding PDP could never answer for the
-    /// issuer. Extracted at parse time; used by the trust evaluation only
-    /// when the payload's own members carry nothing (the body wins).
-    #[serde(default, skip_serializing)]
-    pub envelope_key_material: Option<Vec<u8>>,
-    /// Whether the document was served in the signed form.
-    #[serde(default, skip_serializing)]
-    pub is_signed: bool,
-    /// The document as resolved — the JSON text (the signed form: the
-    /// verified payload) — carrying every member as published, including
-    /// the members this type does not model (`issuer_info`, ETSI TS
-    /// 119 472-3): the ports that evaluate them (the entitlement PDP)
-    /// receive the document, not the model.
+    /// The members the issuer's trust decision reads its keys from, as published.
+    /// [`super::issuer_keys::IssuerKeys::gather`] parses them.
+    #[serde(flatten)]
+    pub key_sources: KeySources,
+    /// The key the metadata's signature verified under, for a document served as a JWT or one
+    /// that carries a `signed_metadata` member. `None` for metadata without a signature.
+    #[serde(skip)]
+    pub signer: Option<MetadataSigner>,
+    /// The document as resolved, as JSON text. It carries every member as published, including
+    /// the members this type does not model (`issuer_info`, ETSI TS 119 472-3). The ports that
+    /// evaluate them (the entitlement PDP) receive the document.
+    /// - A served JWT gives its verified payload.
+    /// - A `signed_metadata` member gives the plain members under the member's verified ones.
+    /// - A document without a signature gives the body as fetched.
     #[serde(default, skip_serializing)]
     pub raw: Vec<u8>,
+}
+
+/// The top-level members of the issuer metadata that name the issuer's keys, each as published.
+/// None of them is an OpenID4VCI 1.0 §12.2.4 parameter. go-wallet-backend's engine reads all three
+/// (`internal/engine/oid4vci.go:226-233`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeySources {
+    /// The URL of the issuer's IACA certificates for its mdoc configurations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdoc_iacas_uri: Option<serde_json::Value>,
+    /// The issuer's JWK Set, by value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<serde_json::Value>,
+    /// The URL of the issuer's JWK Set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_uri: Option<serde_json::Value>,
 }
 
 /// Why the issuer metadata resolution refused.
@@ -217,15 +262,124 @@ pub enum IssuerMetadataError {
         /// What the document said.
         actual: String,
     },
-    /// A signed document failed verification (terminal; never a fallback).
-    #[error("oid4vci: signed metadata verification failed")]
-    SignedVerificationFailed,
+    /// The `metadata_type` policy refuses the form the issuer served: `signed` tells whether the
+    /// document carries a signature that verified.
+    #[error("oid4vci: the metadata_type policy {policy:?} refuses metadata served {}", if *signed { "signed" } else { "unsigned" })]
+    FormRefused {
+        /// The deployment's policy.
+        policy: MetadataType,
+        /// Whether the document carries a signature that verified.
+        signed: bool,
+    },
+    /// A document served as a JWT, or its `signed_metadata` member, failed verification. The
+    /// refusal is terminal under every `metadata_type` policy: the engine never falls back to
+    /// the plain values.
+    #[error("oid4vci: signed metadata verification failed: {0}")]
+    SignedVerificationFailed(#[from] SignedMetadataRefusal),
     /// The transport failed.
     #[error("oid4vci: metadata fetch failed: {0}")]
     Fetch(String),
     /// Both the literal and the fallback URL answered non-404 errors.
     #[error("oid4vci: metadata answered {0}")]
     Status(u16),
+    /// An offered credential configuration has no `format`, which OpenID4VCI 1.0 §12.2.4 makes
+    /// REQUIRED. The member names the configuration's id.
+    #[error("oid4vci: the credential configuration {0:?} has no format")]
+    NoFormat(String),
+}
+
+// ─── The offered configurations (OpenID4VCI 1.0 §4.1.1, §12.2.4) ─────────
+
+/// One credential configuration that the offer names, as the issuer metadata defines it. It
+/// borrows the metadata's configuration. [`Self::parse`] makes one, and its `format` is a
+/// non-empty string.
+#[derive(Debug, Clone, Copy)]
+pub struct OfferedConfiguration<'a> {
+    id: &'a str,
+    format: &'a str,
+    configuration: &'a serde_json::Value,
+}
+
+impl<'a> OfferedConfiguration<'a> {
+    /// Reads the configuration `id` that the issuer metadata publishes as `configuration`.
+    ///
+    /// # Errors
+    ///
+    /// [`IssuerMetadataError::NoFormat`] for a configuration without a non-empty string `format`
+    /// (OpenID4VCI 1.0 §12.2.4).
+    pub fn parse(
+        id: &'a str,
+        configuration: &'a serde_json::Value,
+    ) -> Result<Self, IssuerMetadataError> {
+        let format = configuration
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .filter(|format| !format.is_empty())
+            .ok_or_else(|| IssuerMetadataError::NoFormat(id.to_owned()))?;
+        Ok(Self {
+            id,
+            format,
+            configuration,
+        })
+    }
+
+    /// The configuration's id in `credential_configurations_supported`.
+    #[must_use]
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    /// The configuration's Credential Format Identifier (OpenID4VCI 1.0 §12.2.4, Appendix A).
+    #[must_use]
+    pub fn format(&self) -> &'a str {
+        self.format
+    }
+
+    /// The configuration as the issuer metadata publishes it.
+    #[must_use]
+    pub fn configuration(&self) -> &'a serde_json::Value {
+        self.configuration
+    }
+}
+
+/// The configurations an offer names that the issuer metadata defines, in the offer's order.
+/// [`Self::resolve`] makes them.
+#[derive(Debug, Clone)]
+pub struct OfferedConfigurations<'a>(Vec<OfferedConfiguration<'a>>);
+
+impl<'a> OfferedConfigurations<'a> {
+    /// Resolves the offer's `offered` ids against `metadata`. An id that the metadata does not
+    /// define stays out: the issuer never published that configuration, so nothing offers it.
+    ///
+    /// # Errors
+    ///
+    /// [`IssuerMetadataError::NoFormat`] for the first defined configuration without a `format`.
+    pub fn resolve(
+        metadata: &'a IssuerMetadata,
+        offered: &'a [String],
+    ) -> Result<Self, IssuerMetadataError> {
+        offered
+            .iter()
+            .filter_map(|id| {
+                metadata
+                    .credential_configurations
+                    .get(id.as_str())
+                    .map(|configuration| OfferedConfiguration::parse(id, configuration))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    /// The configurations, in the offer's order.
+    pub fn iter(&self) -> std::slice::Iter<'_, OfferedConfiguration<'a>> {
+        self.0.iter()
+    }
+
+    /// The configuration `id`, when the offer names it and the metadata defines it.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&OfferedConfiguration<'a>> {
+        self.0.iter().find(|configuration| configuration.id == id)
+    }
 }
 
 // ─── Credential Format Profiles (OpenID4VCI 1.0 Appendix A) ───────────────
@@ -358,61 +512,4 @@ pub enum AsMetadataError {
     /// A non-404 status from a candidate (terminal, no fallback).
     #[error("oid4vci: AS metadata answered {0}")]
     Status(u16),
-}
-
-#[cfg(test)]
-mod tests {
-    //! The AS metadata's wire guarantees - one per drive-found gap.
-
-    use super::*;
-
-    /// RFC 9126's `require_pushed_authorization_requests` (the flag's ONLY
-    /// spelling on the wire) parses into `require_par` - drive-found
-    /// (2026-11-07, the GDC issuance): without the alias the flag never parsed,
-    /// a PAR-requiring AS served as "PAR optional", the engine's PAR push
-    /// failure silently fell back to the plain /authorize URL, and the AS
-    /// answered a browser-side validation_error the wallet could not read.
-    #[test]
-    fn require_pushed_authorization_requests_parses_into_require_par() {
-        let metadata: AsMetadata = serde_json::from_str(
-            r#"{
-                "issuer": "https://as.example",
-                "token_endpoint": "https://as.example/token",
-                "pushed_authorization_request_endpoint": "https://as.example/par",
-                "require_pushed_authorization_requests": true
-            }"#,
-        )
-        .expect("the AS metadata parses");
-        assert!(metadata.require_par, "the RFC 9126 spelling sets the flag");
-        assert_eq!(
-            metadata.par_endpoint, "https://as.example/par",
-            "the RFC 9126 endpoint spelling parses too"
-        );
-    }
-
-    /// An AS that does not require PAR: the flag defaults to false (the plain
-    /// /authorize path stays a legal fallback), and a PAR endpoint alone
-    /// advertises without requiring.
-    #[test]
-    fn require_par_defaults_false_and_a_bare_par_endpoint_advertises_without_requiring() {
-        let bare: AsMetadata = serde_json::from_str(
-            r#"{"issuer": "https://as.example", "token_endpoint": "https://as.example/token"}"#,
-        )
-        .expect("the minimal AS metadata parses");
-        assert!(!bare.require_par);
-        assert!(bare.par_endpoint.is_empty());
-
-        let advertised: AsMetadata = serde_json::from_str(
-            r#"{
-                "issuer": "https://as.example",
-                "token_endpoint": "https://as.example/token",
-                "pushed_authorization_request_endpoint": "https://as.example/par"
-            }"#,
-        )
-        .expect("the advertising AS parses");
-        assert!(
-            !advertised.require_par,
-            "an advertised PAR endpoint does not require PAR (RFC 9126 §5)"
-        );
-    }
 }

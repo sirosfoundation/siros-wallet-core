@@ -45,7 +45,7 @@
 pub mod engine;
 
 pub use engine::EngineMlsHandler;
-use std::collections::BTreeMap;
+use rustc_hash::FxHashMap;
 use std::sync::Mutex;
 
 use openmls::framing::{MlsMessageBodyIn, MlsMessageIn, ProcessedMessage, ProcessedMessageContent};
@@ -93,7 +93,7 @@ pub struct OpenMlsProvider {
     /// the MLS credential type appropriate for their scheme"). Absent = the
     /// basic credential (the `did`/`opaque` schemes).
     certificate_chain: Vec<Vec<u8>>,
-    groups: Mutex<BTreeMap<String, MlsGroup>>,
+    groups: Mutex<FxHashMap<String, MlsGroup>>,
 }
 
 /// A staged join (issue #127): a Welcome processed — its key material
@@ -168,23 +168,72 @@ impl OpenMlsProvider {
     /// signs with a fresh Ed25519 pair (the basic credential's own
     /// key); a chain never arrives without its key (#291, RFC 9420
     /// §5.3).
+    ///
+    /// # Errors
+    ///
+    /// The MLS error (`-31004`) refuses these, because RFC 9420 §5.3 makes
+    /// the leaf certificate's key the LeafNode's `signature_key`:
+    ///
+    /// - an empty chain, or a chain without a key;
+    /// - a key that [`wmp_core::binding::prove_leaf_key`] refuses for the
+    ///   chain's leaf;
+    /// - a key of another algorithm.
     pub fn for_identity_with_certificate_and_key(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
         private_key_der: Option<Vec<u8>>,
     ) -> Result<Self, HandlerError> {
         let crypto = OpenMlsRustCrypto::default();
-        let signer = match private_key_der {
-            Some(der) => signer_from_pkcs8_der(&der)?,
-            None => fresh_ed25519_signer()?,
+        // RFC 9420 §5.3: the leaf certificate's key is the LeafNode's
+        // `signature_key`. A chain names its leaf, and the signer proves
+        // that it holds the leaf's key.
+        let leaf = match certificate_chain_der.as_deref() {
+            None => None,
+            Some([]) => {
+                return Err(mls_error(
+                    "an empty certificate chain names no leaf (RFC 9420 §5.3)",
+                ))
+            }
+            Some([leaf, ..]) => Some(leaf),
+        };
+        let signer = match (leaf, private_key_der) {
+            (Some(leaf), Some(der)) => {
+                wmp_core::binding::pkcs8_signer(&der)
+                    .and_then(|signer| wmp_core::binding::prove_leaf_key(leaf, &signer))
+                    .map_err(|err| mls_error(&err.to_string()))?;
+                signer_from_pkcs8_der(&der)?
+            }
+            (Some(_), None) => {
+                return Err(mls_error(
+                    "a certificate chain needs its leaf's private key (RFC 9420 §5.3)",
+                ))
+            }
+            (None, Some(der)) => signer_from_pkcs8_der(&der)?,
+            (None, None) => fresh_ed25519_signer()?,
         };
         Ok(Self {
             crypto,
             signer,
             identity: identity.to_owned(),
             certificate_chain: certificate_chain_der.unwrap_or_default(),
-            groups: Mutex::new(BTreeMap::new()),
+            groups: Mutex::new(FxHashMap::default()),
         })
+    }
+
+    /// The cipher suite that the provider's signer serves: X25519 for an
+    /// Ed25519 signer, P-256 for a P-256 signer.
+    ///
+    /// # Errors
+    ///
+    /// The MLS error (`-31004`) for a signer of another scheme.
+    pub fn cipher_suite(&self) -> Result<i64, HandlerError> {
+        match self.signer.signature_scheme() {
+            SignatureScheme::ED25519 => Ok(CIPHER_SUITE_X25519_AES128_GCM),
+            SignatureScheme::ECDSA_SECP256R1_SHA256 => Ok(CIPHER_SUITE_P256_AES128_GCM),
+            other => Err(mls_error(&format!(
+                "the signer's scheme {other:?} serves no suite of this provider"
+            ))),
+        }
     }
 
     /// The suite a number names, or `-32602` (an unknown suite).
@@ -417,23 +466,27 @@ impl MlsProvider for OpenMlsProvider {
     /// the initial participants ride their KeyPackages — fetched from
     /// their well-known publication (spec §2.3) by the engine wiring — so
     /// this engine-side create names the participants for the registry
-    /// and mints the group; the add flow ([`add_member`]) is how members
+    /// and mints the group; the add flow ([`MlsProvider::add_member`]) is how members
     /// with real packages join.
     ///
     /// **The id**: the group's own MLS `GroupId` (base64url) — NOT a
     /// provider-local mint. The GroupId rides the GroupContext (every
     /// member's tree shares it), so the id the create answers HERE is
-    /// the same id [`process_welcome`] answers for a member joining the
+    /// the same id [`MlsProvider::process_welcome`] answers for a member joining the
     /// same group by its Welcome — the FFI contract keys the group
     /// operations by it across members (found by the FFI round-trip
     /// test: a member could not decrypt under the CREATOR's id because
     /// the join had minted a fresh, unrelated one).
+    #[expect(
+        clippy::disallowed_types,
+        reason = "MlsProvider::create_group answers wmp-core's ordered map of Welcomes"
+    )]
     fn create_group(
         &self,
         cipher_suite: i64,
         group_id: &str,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
+    ) -> Result<(String, std::collections::BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
         // The group's own name (wmp-mls §3.1's `group_id` — the
         // base64url form of the MLS GroupId bytes, §9.1): an empty name
@@ -532,7 +585,7 @@ impl MlsProvider for OpenMlsProvider {
             return Err(group_exists(&group_id));
         }
         groups.insert(group_id.clone(), group);
-        Ok((group_id, BTreeMap::new()))
+        Ok((group_id, std::collections::BTreeMap::new()))
     }
 
     /// The group's current epoch, read-only (spec §3.2: the Welcome was
@@ -840,7 +893,7 @@ impl OpenMlsProvider {
     /// (#296), never the state a panic left.
     fn locked_groups(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, MlsGroup>>, HandlerError> {
+    ) -> Result<std::sync::MutexGuard<'_, FxHashMap<String, MlsGroup>>, HandlerError> {
         let Ok(groups) = self.groups.lock() else {
             return Err(poisoned());
         };

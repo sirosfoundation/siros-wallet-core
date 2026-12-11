@@ -159,11 +159,42 @@ fn test_metadata() -> IssuerMetadata {
         credential_issuer: "https://issuer.example".to_owned(),
         authorization_servers: Vec::new(),
         credential_configurations: serde_json::json!({}),
-        signed_metadata: None,
-        is_signed: false,
+        key_sources: Default::default(),
+        signer: None,
         raw: Vec::new(),
         batch_credential_issuance: None,
-        envelope_key_material: None,
+    }
+}
+
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
+/// The metadata of an issuer that publishes the public half of [`request_key`] as its
+/// `credential_request_encryption` (§12.2.4): a request that offers a response key is encrypted
+/// to it (§8.2).
+fn encrypting_metadata() -> IssuerMetadata {
+    IssuerMetadata {
+        credential_request_encryption: Some(serde_json::json!({
+            "jwks": {"keys": [{
+                "kty": "EC", "crv": "P-256",
+                "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                "use": "enc", "kid": "1", "alg": "ECDH-ES"
+            }]},
+            "enc_values_supported": ["A256GCM"]
+        })),
+        ..test_metadata()
     }
 }
 
@@ -238,7 +269,13 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             "credential": "ompuYW1lU3BhY2U.bWV0YWRhdGE.c2ln",
             "format": "mso_mdoc",
         }],
-        "credential_metadata": { "auxiliary_data": {} },
+        // v0.1's delivery (privatedata-spec 5A.1): an array of entries, here one at no nym_auth
+        // seed location, which the host checks.
+        "credential_metadata": { "auxiliary_data": [{
+            "type": "hash_commitment", "alg": "sha-256",
+            "path": ["org.iso.18013.5.1", "family_name"],
+            "opening": "AAAAAAAAAAAAAAAAAAAAAA"
+        }] },
     })
     .to_string();
     let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
@@ -260,7 +297,7 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
     let response = request_credential(
         &http,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -283,6 +320,12 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             auxiliary_data_to_wallet: &[],
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
+            proof_types: None,
+            auxiliary_data_expected: &[],
+            psc: None,
+            jwt_only: false,
+            delivers_secret: false,
         }),
         Some("nonce-1"),
     )
@@ -293,6 +336,90 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
         Some("ompuYW1lU3BhY2U.bWV0YWRhdGE.c2ln"),
         "the decrypted batch entry IS the credential (the fill runs on the encrypted path)"
     );
+}
+
+/// The answer to a request that offered an engine-held key: `plaintext` encrypted to it.
+async fn answered_encrypted(plaintext: &Value) -> Result<CredentialResponse, CredentialError> {
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let mut recipient =
+        serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone()).expect("public jwk");
+    recipient.alg = Some("ECDH-ES".to_owned());
+    let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+        &recipient,
+        jose_rs::header::JoseHeader::for_jwe(
+            jose_rs::algorithm::JweAlgorithm::EcdhEs,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        ),
+        plaintext.to_string().as_bytes(),
+        jose_rs::algorithm::JweEncryption::A256GCM,
+    )
+    .expect("the issuer encrypts to the offered key");
+    let http = FakeHttp {
+        status: 200,
+        body: jwe.into_bytes(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let encryption = engine_core::oid4vci::encryption::NegotiatedResponseEncryption {
+        negotiated: engine_core::oid4vci::encryption::NegotiatedEncryption {
+            alg: "ECDH-ES".to_owned(),
+            enc: "A256GCM".to_owned(),
+        },
+        key: engine_core::oid4vci::encryption::ResponseKey::Engine(Box::new(key)),
+        required: true,
+    };
+    request_credential(
+        &http,
+        &FakeHost,
+        &encrypting_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&CredentialRequestAux {
+            encryption: Some(&encryption),
+            ..CredentialRequestAux::default()
+        }),
+        Some("nonce-1"),
+    )
+    .await
+}
+
+/// A seed delivery the engine cannot judge fails the issuance, one row per refusal rule:
+/// `auxiliary_data` that is no array (Credential Auxiliary Data §3; privatedata-spec 5A.2: "A
+/// malformed `auxiliary_data` member … is a failed issuance"), an `org.siros.secret_seed` that is
+/// empty or holds a seed in another encoding (privatedata-spec 2.5, §5A.1), and an opening at a
+/// nym_auth seed location beside a credential that is no mdoc.
+#[tokio::test]
+async fn a_seed_delivery_the_engine_cannot_judge_fails_the_issuance() {
+    use engine_core::oid4vci::seeds::SeedError;
+    let bsc = serde_json::json!([{"type": "commitment", "alg": "aes-128",
+        "path": ["eu.nym_auth.v1", "bsc"], "opening": "AAAAAAAAAAAAAAAAAAAAAA"}]);
+    type Refused = fn(&SeedError) -> bool;
+    let rows: [(Value, Refused); 4] = [
+        (
+            serde_json::json!({"credential": "c", "credential_metadata": {"auxiliary_data": {}}}),
+            |e| matches!(e, SeedError::Malformed("auxiliary_data")),
+        ),
+        (
+            serde_json::json!({"credential": "c", "credential_metadata": {"org.siros.secret_seed": {}}}),
+            |e| matches!(e, SeedError::Malformed("org.siros.secret_seed")),
+        ),
+        (
+            serde_json::json!({"credential": "c",
+                "credential_metadata": {"org.siros.secret_seed": {"eu.nym_auth.v1": "00112233445566778899AABBCCDDEEFF"}}}),
+            |e| matches!(e, SeedError::Encoding(_)),
+        ),
+        (
+            serde_json::json!({"credentials": [{"credential": "c", "auxiliary_data": bsc}]}),
+            |e| matches!(e, SeedError::Credential(_)),
+        ),
+    ];
+    for (plaintext, refused) in rows {
+        match answered_encrypted(&plaintext).await {
+            Err(CredentialError::Seed(why)) => assert!(refused(&why), "{plaintext}: {why:?}"),
+            other => panic!("{plaintext}: {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -316,6 +443,108 @@ async fn requests_a_credential_with_the_host_signed_proof() {
     .await
     .expect("request");
     assert!(response.credential.is_some());
+}
+
+/// A host that refuses the signing-key ask with its error.
+struct RefusingKeystoreHost(fn() -> HostError);
+
+#[async_trait::async_trait]
+impl Host for RefusingKeystoreHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult {
+            signature: vec![0xde, 0xad, 0xbe, 0xef],
+        })
+    }
+    async fn request_signing_key(
+        &self,
+        _params: engine_ports::SigningKeyParams,
+    ) -> Result<engine_ports::SigningKeyResult, HostError> {
+        Err((self.0)())
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<engine_ports::MatchResult, HostError> {
+        Err(HostError::Cannot("no match in the test".to_owned()))
+    }
+    async fn request_consent(
+        &self,
+        _p: engine_ports::ConsentParams,
+    ) -> Result<engine_ports::ConsentResult, HostError> {
+        Err(HostError::Cannot("no consent in the test".to_owned()))
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Ok("1234".to_owned())
+    }
+    async fn open_authorization(&self, _f: &str, _u: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+}
+
+/// A host that exposes no signing key answers `Unsupported`, and the proof goes out without a
+/// `jwk` (`FakeHost`, above). A holder that offers none answers `Declined`, with the same effect.
+/// Any other failure of the ask fails the issuance: a proof without the key the host meant to
+/// name would bind the credential to no key the issuer can read.
+#[tokio::test]
+async fn a_failed_signing_key_ask_fails_the_issuance() {
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"eyJhbGciOiJFUzI1NiJ9.payload.sig"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let refused = request_credential(
+        &http,
+        &RefusingKeystoreHost(|| HostError::Cannot("the keystore is locked".to_owned())),
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(CredentialError::SigningKey(reason)) if reason.contains("locked")),
+        "{refused:?}"
+    );
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "no request left"
+    );
+}
+
+/// A declined signing-key ask sends the proof without a `jwk`, as `main` did for every refusal.
+/// engine-adapter-server reads a WMP client's rejection as `Declined`.
+#[tokio::test]
+async fn a_declined_signing_key_ask_issues_without_the_key() {
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"eyJhbGciOiJFUzI1NiJ9.payload.sig"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let issued = request_credential(
+        &http,
+        &RefusingKeystoreHost(|| HostError::Declined),
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the issuance");
+    assert!(issued.credential.is_some());
+    let request: Value = serde_json::from_slice(&http.last_sent()).expect("the request");
+    let jwt = request["proofs"]["jwt"][0].as_str().expect("the proof jwt");
+    let header = jwt.split('.').next().expect("the header");
+    let header: Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(header).expect("base64url"))
+            .expect("the JOSE header");
+    assert!(header.get("jwk").is_none(), "{header}");
 }
 
 #[tokio::test]
@@ -368,13 +597,29 @@ async fn a_non_200_refuses() {
 
 /// An issuer that honours §7.3: reads the request's encryption offer
 /// and answers a JWE to the offered key.
-struct EncryptingHttp;
+struct EncryptingHttp {
+    /// The status it answers: 200, or 202 for a deferred issuance (OpenID4VCI 1.0 §8.3).
+    status: u16,
+    /// The Credential Response it encrypts.
+    plaintext: &'static [u8],
+}
+
+/// The issuer that answers the credential `encrypted-credential-1`.
+const ISSUING: EncryptingHttp = EncryptingHttp {
+    status: 200,
+    plaintext: br#"{"credential":"encrypted-credential-1"}"#,
+};
 
 #[async_trait::async_trait]
 impl HttpClient for EncryptingHttp {
     async fn send(&self, request: HttpRequest) -> Result<engine_ports::HttpResponse, HttpError> {
-        let body: serde_json::Value =
-            serde_json::from_slice(&request.body).expect("request body json");
+        // The request that offers a key is encrypted to the issuer's key (§8.2).
+        let body = jose_rs::jwe::compact::decrypt_with_jwk(
+            &request_key(),
+            std::str::from_utf8(&request.body).expect("UTF-8"),
+        )
+        .expect("the request opens with the issuer's key");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("request body json");
         let offer = body["credential_response_encryption"]
             .as_object()
             .expect("the offer is in the request");
@@ -395,20 +640,19 @@ impl HttpClient for EncryptingHttp {
             serde_json::from_value(offer["jwk"].clone()).expect("offered jwk");
         let mut recipient = jwk.clone();
         recipient.alg = Some("ECDH-ES".to_owned());
-        let plaintext = br#"{"credential":"encrypted-credential-1"}"#.to_vec();
         let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
             &recipient,
             jose_rs::header::JoseHeader::for_jwe(
                 jose_rs::algorithm::JweAlgorithm::EcdhEs,
                 jose_rs::algorithm::JweEncryption::A256GCM,
             ),
-            &plaintext,
+            self.plaintext,
             jose_rs::algorithm::JweEncryption::A256GCM,
         )
         .expect("issuer encrypt");
 
         Ok(engine_ports::HttpResponse {
-            status: 200,
+            status: self.status,
             headers: vec![("content-type".to_owned(), "application/jwt".to_owned())],
             body: jwe.into_bytes(),
         })
@@ -430,9 +674,9 @@ fn negotiated_encryption() -> engine_core::oid4vci::encryption::NegotiatedRespon
 async fn an_encrypted_answer_to_the_offer_decrypts() {
     let encryption = negotiated_encryption();
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -444,6 +688,12 @@ async fn an_encrypted_answer_to_the_offer_decrypts() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
+            proof_types: None,
+            auxiliary_data_expected: &[],
+            psc: None,
+            jwt_only: false,
+            delivers_secret: false,
         }),
         Some("nonce-1"),
     )
@@ -470,7 +720,7 @@ async fn a_plain_answer_after_the_offer_refuses() {
         request_credential(
             &http,
             &FakeHost,
-            &test_metadata(),
+            &encrypting_metadata(),
             &test_token(),
             "UniversityDegree",
             "flow-1",
@@ -482,12 +732,118 @@ async fn a_plain_answer_after_the_offer_refuses() {
                 reissuance_kid: None,
                 key_preference: None,
                 now_unix: 1_000,
+                request_encryption: Default::default(),
+                proof_types: None,
+                auxiliary_data_expected: &[],
+                psc: None,
+                jwt_only: false,
+                delivers_secret: false,
             }),
             Some("nonce-1"),
         )
         .await,
         Err(CredentialError::PlainAfterKeyOffered)
     ));
+
+    // §8.2: a request the wallet cannot encrypt leaves out a key the issuer does not require.
+    // It offers none, so the plain answer stands.
+    let optional = engine_core::oid4vci::encryption::negotiate_with_key(
+        &engine_core::oid4vci::encryption::ResponseEncryptionConfig {
+            alg_values: vec!["ECDH-ES".to_owned()],
+            enc_values: vec!["A256GCM".to_owned()],
+            required: false,
+        },
+    )
+    .expect("negotiate");
+    let response = request_credential(
+        &http,
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&CredentialRequestAux {
+            encryption: Some(&optional),
+            ..CredentialRequestAux::default()
+        }),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the plain answer to a request that offers no key");
+    assert_eq!(response.credential.as_deref(), Some("plain"));
+    let sent: Value = serde_json::from_slice(&http.last_sent()).expect("the plain request");
+    assert!(
+        sent.get("credential_response_encryption").is_none(),
+        "{sent}"
+    );
+}
+
+/// A deferred acceptance (202) reads as a 200 does (OpenID4VCI 1.0 §8.3), one row per rule: a JWE
+/// opens under the offered key, a plain body after the offer is refused, and a JWE without an
+/// offer is refused.
+#[tokio::test]
+async fn a_deferred_acceptance_follows_the_offered_key() {
+    let encryption = negotiated_encryption();
+    let offered = CredentialRequestAux {
+        encryption: Some(&encryption),
+        ..CredentialRequestAux::default()
+    };
+    let deferring = EncryptingHttp {
+        status: 202,
+        plaintext: br#"{"transaction_id":"tx-1","interval":5}"#,
+    };
+    let opened = request_credential(
+        &deferring,
+        &FakeHost,
+        &encrypting_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&offered),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the JWE 202 opens under the offered key");
+    assert_eq!(opened.transaction_id.as_deref(), Some("tx-1"));
+    assert!(opened.encrypted);
+
+    let answered = |body: &[u8]| FakeHttp {
+        status: 202,
+        body: body.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let plain = request_credential(
+        &answered(br#"{"transaction_id":"tx-1","interval":5}"#),
+        &FakeHost,
+        &encrypting_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&offered),
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(plain, Err(CredentialError::PlainAfterKeyOffered)),
+        "{plain:?}"
+    );
+
+    let unoffered = request_credential(
+        &answered(b"header.key.iv.ciphertext.tag"),
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await;
+    assert!(
+        matches!(unoffered, Err(CredentialError::EncryptedWithoutKey)),
+        "{unoffered:?}"
+    );
 }
 
 #[tokio::test]
@@ -747,6 +1103,31 @@ async fn a_c_nonce_carrying_error_body_triggers_the_retry_without_a_nonce_endpoi
     assert_eq!(http.calls("credential"), 2);
 }
 
+/// A 202 whose body refreshes `c_nonce` retries with that nonce, as `main` read it, before the
+/// `transaction_id` defers the credential.
+#[tokio::test]
+async fn a_deferred_acceptance_that_refreshes_the_nonce_retries() {
+    let http = RetryHttp {
+        error_body: br#"{"transaction_id":"tx-1","c_nonce":"fresh-1"}"#.to_vec(),
+        error_status: 202,
+        ..RetryHttp::fail_once()
+    };
+    let response = request_credential_with_retry(
+        &http,
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        None,
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the retry issues");
+    assert_eq!(response.credential.as_deref(), Some("jwt-1"));
+    assert_eq!(http.calls("credential"), 2);
+}
+
 struct TestRng;
 impl engine_ports::Rng for TestRng {
     fn fill(&self, buf: &mut [u8]) -> bool {
@@ -815,6 +1196,12 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
+        proof_types: None,
+        auxiliary_data_expected: &[],
+        psc: None,
+        jwt_only: false,
+        delivers_secret: false,
     };
     request_credential(
         &http,
@@ -915,6 +1302,12 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
+        proof_types: None,
+        auxiliary_data_expected: &[],
+        psc: None,
+        jwt_only: false,
+        delivers_secret: false,
     };
     let response = request_credential(
         &http,
@@ -997,6 +1390,12 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
         key_preference: None,
         now_unix: 1_000,
         dpop: None,
+        request_encryption: Default::default(),
+        proof_types: None,
+        auxiliary_data_expected: &[],
+        psc: None,
+        jwt_only: false,
+        delivers_secret: false,
     };
     request_credential(
         &http,
@@ -1192,6 +1591,12 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
+        proof_types: None,
+        auxiliary_data_expected: &[],
+        psc: None,
+        jwt_only: false,
+        delivers_secret: false,
     };
     // A Bearer token: the Bearer scheme, and no DPoP header even
     // with the key available.
@@ -1407,9 +1812,9 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
     // EncryptingHttp encrypts to whatever public JWK the offer carries
     // — the HOST's, here.
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &host,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -1421,6 +1826,12 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
+            proof_types: None,
+            auxiliary_data_expected: &[],
+            psc: None,
+            jwt_only: false,
+            delivers_secret: false,
         }),
         Some("nonce-1"),
     )
@@ -1478,9 +1889,9 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
     );
     // And the engine-held pair still decrypts (the pre-#59 path).
     let response = request_credential(
-        &EncryptingHttp,
+        &ISSUING,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -1492,6 +1903,12 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
+            proof_types: None,
+            auxiliary_data_expected: &[],
+            psc: None,
+            jwt_only: false,
+            delivers_secret: false,
         }),
         Some("nonce-1"),
     )
@@ -1752,4 +2169,188 @@ async fn an_unimplemented_alg_list_is_not_negotiated_around() {
         http.sent.lock().expect("lock").is_empty(),
         "nothing was sent to the issuer"
     );
+}
+
+// ─── The request-encryption policy (G8) ───────────────────────────────────
+
+/// The issuer's request-encryption metadata, with a usable P-256 key.
+fn request_encryption(required: bool) -> serde_json::Value {
+    serde_json::json!({
+        "jwks": { "keys": [{
+            "kty": "EC", "crv": "P-256",
+            "x": "PrFW9c4Y65Xu5lpKLRCpWs09L-0Ncls6CzjsbLphBeE",
+            "y": "pwtQj6DVTT2vH87uqzLmRBhGlVVeK7Pk9iu5liBzttw",
+            "kid": "test-issuer-key", "use": "enc", "alg": "ECDH-ES"
+        }]},
+        "enc_values_supported": ["A256GCM"],
+        "encryption_required": required
+    })
+}
+
+/// The Go engine encrypts a Credential Request when the issuer requires it, when the request
+/// asks for an encrypted response, or when opportunistic encryption is on
+/// (go-wallet-backend `internal/engine/oid4vci.go:3254`,
+/// `features.disable_opportunistic_request_encryption`).
+#[test]
+fn the_request_encryption_policy_encrypts_as_the_go_engine_does() {
+    use engine_core::oid4vci::encryption::{
+        request_body, RequestEncryptionNeed, RequestEncryptionPolicy,
+    };
+    use RequestEncryptionPolicy::{Opportunistic, WhenNeeded};
+    // (policy, required, response encrypted, the content type sent)
+    let rows = [
+        (Opportunistic, false, false, "application/jwt"),
+        (Opportunistic, true, false, "application/jwt"),
+        (Opportunistic, false, true, "application/jwt"),
+        (WhenNeeded, false, false, "application/json"),
+        (WhenNeeded, true, false, "application/jwt"),
+        (WhenNeeded, false, true, "application/jwt"),
+    ];
+    let body = serde_json::json!({ "credential_configuration_id": "UniversityDegree" });
+    let offer = negotiated_encryption();
+    for (policy, required, response_encrypted, sent) in rows {
+        let mut metadata = test_metadata();
+        metadata.credential_request_encryption = Some(request_encryption(required));
+        let request = request_body(
+            &metadata,
+            &body,
+            RequestEncryptionNeed {
+                policy,
+                delivers_secret: false,
+            },
+            response_encrypted.then_some(&offer),
+        )
+        .expect("a usable key encrypts");
+        assert_eq!(
+            request.content_type, sent,
+            "{policy:?}, required {required}, response encrypted {response_encrypted}"
+        );
+        let jwe = request.bytes.split(|byte| *byte == b'.').count() == 5;
+        assert_eq!(
+            jwe,
+            sent == "application/jwt",
+            "{policy:?}: the body follows its type"
+        );
+    }
+}
+
+/// OpenID4VCI 1.0 §8.2: "Credential Request encryption MUST be used if the
+/// credential_response_encryption parameter is included, to prevent it being substituted by an
+/// attacker." A request that offers a response key and cannot be encrypted leaves out a key the
+/// issuer does not require, and fails for one it requires (§12.2.4's `encryption_required`).
+#[test]
+fn a_request_that_cannot_be_encrypted_offers_no_response_key() {
+    use engine_core::oid4vci::encryption::{
+        negotiate_with_key, request_body, RequestBodyError, RequestEncryptionNeed,
+        ResponseEncryptionConfig,
+    };
+    let unencryptable = serde_json::json!({
+        "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
+        "enc_values_supported": ["A256GCM"],
+        "encryption_required": false
+    });
+    let body = serde_json::json!({ "credential_configuration_id": "UniversityDegree" });
+    for config in [None, Some(unencryptable)] {
+        let mut metadata = test_metadata();
+        metadata.credential_request_encryption = config.clone();
+        for required in [false, true] {
+            let offer = negotiate_with_key(&ResponseEncryptionConfig {
+                alg_values: vec!["ECDH-ES".to_owned()],
+                enc_values: vec!["A256GCM".to_owned()],
+                required,
+            })
+            .expect("negotiate");
+            let sent = request_body(
+                &metadata,
+                &body,
+                RequestEncryptionNeed::default(),
+                Some(&offer),
+            );
+            let row = format!("{config:?}, response encryption required {required}");
+            match (required, sent) {
+                (true, Err(RequestBodyError::ResponseKeyUnprotected(_))) => {}
+                (false, Ok(request)) => {
+                    assert_eq!(request.content_type, "application/json", "{row}");
+                    assert!(!request.offers_response_key, "{row}");
+                    let sent: serde_json::Value =
+                        serde_json::from_slice(&request.bytes).expect("JSON");
+                    assert_eq!(sent, body, "{row}: no credential_response_encryption");
+                }
+                (_, other) => panic!("{row}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The deployment's policy reaches the Credential Request: under `WhenNeeded`, an issuer that
+/// publishes request encryption without requiring it gets the plain body.
+#[tokio::test]
+async fn the_credential_request_follows_the_deployments_policy() {
+    let mut metadata = test_metadata();
+    metadata.credential_request_encryption = Some(request_encryption(false));
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"plain-credential-1"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let aux = CredentialRequestAux {
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::WhenNeeded,
+        ..CredentialRequestAux::default()
+    };
+    request_credential(
+        &http,
+        &FakeHost,
+        &metadata,
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&aux),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the plain request");
+    let sent = String::from_utf8_lossy(&http.last_sent()).into_owned();
+    assert!(sent.starts_with('{'), "the plain body is JSON: {sent}");
+}
+
+/// privatedata-spec 5A.2: a Secret Value is never logged. A response's `Debug` text holds none of
+/// the seeds it delivers, in each member a seed arrives in.
+#[test]
+fn a_credential_responses_debug_text_holds_no_delivered_seed() {
+    const SEED: &str = "c2VjcmV0LXNlZWQtb3BlbmluZw";
+    let opening = serde_json::json!([{
+        "type": "commitment",
+        "path": ["eu.nym_auth.v1", "bsc"],
+        "opening": SEED,
+    }]);
+    let response: CredentialResponse = serde_json::from_value(serde_json::json!({
+        "credential": "credential",
+        "auxiliary_data": opening,
+        "credentials": [{"credential": "credential", "auxiliary_data": opening}],
+        "credential_metadata": {"org.siros.secret_seed": SEED, "auxiliary_data": opening},
+    }))
+    .expect("a credential response");
+    let text = format!("{response:?}");
+    assert!(!text.contains(SEED), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}
+
+/// The engine-held response key's `Debug` text writes no private member. Its only key material is
+/// the public point: each run of 43 base64url characters, a P-256 coordinate's or scalar's length
+/// (RFC 7518 §6.2.1.2, §6.2.2.1), is the public `x` or `y`.
+#[test]
+fn the_engine_held_response_keys_debug_text_holds_no_private_member() {
+    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let point = [&key.public_jwk["x"], &key.public_jwk["y"]]
+        .map(|coordinate| coordinate.as_str().expect("a P-256 coordinate").to_owned());
+    let text = format!("{key:?}");
+    let runs: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|run| run.len() >= 43)
+        .collect();
+    assert!(!runs.is_empty(), "the public point shows: {text}");
+    for run in runs {
+        assert!(point.iter().any(|coordinate| coordinate == run), "{text}");
+    }
 }

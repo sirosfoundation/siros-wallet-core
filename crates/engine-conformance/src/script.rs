@@ -40,34 +40,38 @@ pub struct VectorFile {
     /// time.
     #[serde(default)]
     pub setup: Option<serde_json::Value>,
-    /// The script of steps, in order — present on a transcript vector.
-    #[serde(default)]
-    pub script: Option<Vec<Step>>,
-    /// `input`: the JSON-RPC envelope the wallet host sends into the
-    /// engine, exactly as sent — present on a JSON-RPC vector (the
-    /// `rpc` kind the bundle shares with the `wmp` repository: one
-    /// request in, one refusal out; the runner contract's §The
-    /// JSON-RPC vectors).
-    #[serde(default)]
-    pub input: Option<serde_json::Value>,
-    /// `expected_error`: the JSON-RPC error response the engine MUST
-    /// answer `input` with — the same correlation `id`, the same
-    /// `code`, the `message` of the code, and the `data` members
-    /// compared by presence and value (extra members allowed).
-    #[serde(default)]
-    pub expected_error: Option<serde_json::Value>,
+    /// What the vector runs: a script, or one JSON-RPC request and its
+    /// refusal.
+    #[serde(flatten)]
+    pub kind: VectorKind,
     /// Free text carried forward with a run's report.
     #[serde(default)]
     pub notes: Option<String>,
 }
 
-impl VectorFile {
-    /// Whether this is a JSON-RPC vector (the `rpc` kind): `input` and
-    /// `expected_error` in place of a `script`.
-    #[must_use]
-    pub fn is_rpc(&self) -> bool {
-        self.input.is_some() && self.expected_error.is_some()
-    }
+/// The two kinds of vector, the branches of the schema's top-level
+/// `oneOf`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum VectorKind {
+    /// A JSON-RPC vector: the `rpc` kind the bundle shares with the `wmp`
+    /// repository, one request in and one refusal out (the runner
+    /// contract's §The JSON-RPC vectors).
+    Rpc {
+        /// The JSON-RPC envelope the wallet host sends into the engine,
+        /// exactly as sent.
+        input: serde_json::Value,
+        /// The JSON-RPC error response the engine MUST answer `input`
+        /// with: the same correlation `id`, the same `code`, the
+        /// `message` of the code, and the `data` members compared by
+        /// presence and value (extra members allowed).
+        expected_error: serde_json::Value,
+    },
+    /// A transcript vector: one engine instance runs the script.
+    Transcript {
+        /// The steps, in order.
+        script: Vec<Step>,
+    },
 }
 
 /// Where a vector was generated from, at which commit.
@@ -146,6 +150,10 @@ pub struct HttpExpect {
     /// JSON members that must be present with these values.
     #[serde(default)]
     pub json: Option<serde_json::Value>,
+    /// JSON Pointers (RFC 6901) that must resolve to nothing in the request's JSON body, opened
+    /// under `jwe_key` when given.
+    #[serde(default)]
+    pub json_absent: Option<Vec<String>>,
     /// The fetch purpose the engine declared.
     pub purpose: String,
     /// The response size limit the engine declared.
@@ -154,9 +162,14 @@ pub struct HttpExpect {
     /// The redirect policy the engine declared.
     #[serde(default)]
     pub redirects: Option<String>,
-    /// The engine must NOT make this request.
+    /// The engine must NOT make this request. The flag is off when absent.
     #[serde(default)]
-    pub must_refuse: Option<bool>,
+    pub must_refuse: bool,
+    /// The issuer's private JWK that opens the request body: a compact JWE the engine encrypted
+    /// to the issuer's `credential_request_encryption` key (OpenID4VCI 1.0 §8.2). `json`
+    /// matches the plaintext, and the reply's encrypt-to-offer form reads the offer from it.
+    #[serde(default)]
+    pub jwe_key: Option<serde_json::Value>,
 }
 
 /// The world's answer to the engine's request.
@@ -198,9 +211,9 @@ pub struct HostExpect {
     /// Selected members of the ask that must match.
     #[serde(default)]
     pub inputs: Option<serde_json::Value>,
-    /// The engine must not ask at all.
+    /// The engine must not ask at all. The flag is off when absent.
     #[serde(default)]
-    pub no_ask: Option<bool>,
+    pub no_ask: bool,
 }
 
 /// The host's answer.
@@ -210,6 +223,10 @@ pub struct HostAnswer {
     /// selection, the attestation pair.
     #[serde(default)]
     pub value: Option<serde_json::Value>,
+    /// Signatures over the inputs the engine asked for. The runner builds no such answer, so a
+    /// vector that names them does not run.
+    #[serde(default)]
+    pub signatures: Option<serde_json::Value>,
 }
 
 /// `wmp_out`: the engine's message, asserted.
@@ -217,9 +234,10 @@ pub struct HostAnswer {
 pub struct WmpOut {
     /// What the message must look like.
     pub expect: WmpOutExpect,
-    /// The engine must answer with the WMP error named in `error_code`.
+    /// The engine must answer with the WMP error named in `error_code`. The flag is off when
+    /// absent.
     #[serde(default)]
-    pub must_refuse: Option<bool>,
+    pub must_refuse: bool,
     /// The error code the refusal carries.
     #[serde(default)]
     pub error_code: Option<i64>,

@@ -28,16 +28,13 @@
 )]
 
 use serde_json::{json, Value};
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::date::DateTime;
-use siros_dcql::CredentialQuery;
-use siros_mdoc::Mdoc;
-use siros_trust::{
-    AdmittedIssuer, Certificate, ChainRefusal, IssuerChain, QueryAuthorities, TrustStore,
-    Unadmitted,
-};
+use siros_mdoc::stored::StoredMdoc as Mdoc;
+use siros_openid4vp::cbor::Value as Cbor;
+use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitted};
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
 use siros_zkp_catalogues::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
 use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
@@ -82,7 +79,9 @@ fn verify_input<'a>(
 
 /// The catalogued query of `query`, both paths — the two reads must agree.
 fn catalogued(query: &Value) -> (NymAuthQuery, ConfigQuery<NymAuthRulebook>) {
-    let parsed = ZkpReqQuery::parse(&CredentialQuery::parse(query).unwrap()).unwrap();
+    let parsed = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let reference = match NymAuthQuery::from_query(parsed.clone()).unwrap() {
         Catalogued::NymAuth(query) => query,
         Catalogued::OtherType(_) => panic!("a nym_auth query"),
@@ -147,8 +146,9 @@ fn the_request_vectors_agree() {
                 (None, Some(Value::String(t))) => serde_json::from_str(t).unwrap_or(Value::Null),
                 _ => Value::Null,
             };
-            let parsed = CredentialQuery::parse(&query).ok()?;
-            let parsed = ZkpReqQuery::parse(&parsed).ok()?;
+            let parsed = siros_zkp_catalogues::testing::read_query(&query, ZkpReqQuery::parse)
+                .ok()?
+                .ok()?;
             if ZkpFormats::from_client_metadata(&metadata).is_err() {
                 return None;
             }
@@ -206,6 +206,8 @@ fn rejection_code(r: &Rejection) -> &'static str {
         Rejection::Presentation(EncodingError::OutOfRange(_)) => "presentation_member_range",
         Rejection::Structure(s) => structure_code(s),
         Rejection::Request(_) | Rejection::Unsupported(_) => "request",
+        Rejection::Clock => "clock",
+        Rejection::Transcript => "transcript",
         Rejection::ProofEncoding(_) | Rejection::Proof(ProofFailure::Encoding) => "proof_encoding",
         Rejection::IssuerKeySet(_) => "issuer_key_set",
         Rejection::ProofTime(_) => "proof_time",
@@ -244,8 +246,9 @@ fn the_presentation_vectors_agree() {
                 (None, Some(Value::String(t))) => serde_json::from_str(t).unwrap_or(Value::Null),
                 _ => Value::Null,
             };
-            let parsed = CredentialQuery::parse(&query).ok()?;
-            let parsed = ZkpReqQuery::parse(&parsed).ok()?;
+            let parsed = siros_zkp_catalogues::testing::read_query(&query, ZkpReqQuery::parse)
+                .ok()?
+                .ok()?;
             ZkpFormats::from_client_metadata(&metadata).ok()?;
             let text = match (vector.get("vp_token"), vector.get("vp_token_text")) {
                 (Some(v), _) => v.to_string(),
@@ -285,7 +288,7 @@ fn spec_of(system: NymAuthSystem) -> &'static SystemSpec<NymAuthSystem> {
 /// proof backends, the pinned artifacts, the `zk_proof` length rule and the bound window.
 #[test]
 fn the_systems_table_matches_the_reference() {
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let spec = spec_of(system);
         assert_eq!(spec.tag, system);
         assert_eq!(spec.id, system.id());
@@ -302,19 +305,25 @@ fn the_systems_table_matches_the_reference() {
 
 /// The admission of the credential's issuer chain for the query, against an empty trust
 /// store, at `now` — the same glue `testing::presenting` and the wasm presenter run.
-fn admission(
-    query: &Value,
-    mdoc: &Mdoc,
-    now: DateTime,
-) -> Result<AdmittedIssuer, Unadmitted<ChainRefusal>> {
-    let authorities = QueryAuthorities::of(&CredentialQuery::parse(query).unwrap()).unwrap();
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    AdmittedIssuer::resolve(
-        &authorities,
-        Some(&chain),
-        &TrustStore::parse("[]").unwrap(),
-        now,
+fn admission(query: &Value, mdoc: &Mdoc, now: DateTime) -> Result<AdmittedIssuer, Unadmitted> {
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain
+            .certificates()
+            .skip(1)
+            .map(siros_openid4vp::wallet::DerCertificate::as_bytes),
     )
+    .unwrap();
+    siros_zkp_catalogues::testing::read_query(query, |query| {
+        AdmittedIssuer::resolve(
+            query,
+            Some(&chain),
+            &TrustStore::parse("[]").unwrap(),
+            siros_openid4vp::host::Timestamp(u64::try_from(now.unix()).unwrap()),
+        )
+    })
+    .unwrap()
 }
 
 /// The reference's composed chain for `query` and `data` with `system`, in the session of
@@ -327,7 +336,9 @@ fn reference_prepared(
 ) -> Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
     let (nym, formats) = {
-        let parsed = ZkpReqQuery::parse(&CredentialQuery::parse(query).unwrap()).unwrap();
+        let parsed = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+            .unwrap()
+            .unwrap();
         let nym = match NymAuthQuery::from_query(parsed).unwrap() {
             Catalogued::NymAuth(nym) => nym,
             Catalogued::OtherType(_) => panic!("a nym_auth query"),
@@ -359,13 +370,17 @@ fn config_prepared(
 ) -> ConfigPrepared<NymAuthRulebook> {
     let now = DateTime::from_unix(NOW).unwrap();
     let (_, formats) = {
-        let parsed = ZkpReqQuery::parse(&CredentialQuery::parse(query).unwrap()).unwrap();
+        let parsed = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+            .unwrap()
+            .unwrap();
         ZkpFormats::from_client_metadata(&client_metadata())
             .map(|formats| (parsed, formats))
             .unwrap()
     };
     let config_query = match ConfigQuery::<NymAuthRulebook>::read(
-        ZkpReqQuery::parse(&CredentialQuery::parse(query).unwrap()).unwrap(),
+        siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+            .unwrap()
+            .unwrap(),
     )
     .unwrap()
     {
@@ -397,7 +412,7 @@ fn the_honest_flow_is_byte_identical_per_system() {
     };
     let ds = Issuer::root(0x11, "Test Document Signer");
     let data = issue(&ds, &Spec::default());
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let reference = reference_prepared(system, &query, &data, &SEED);
         let config = config_prepared(system, &query, &data, &SEED);
 
@@ -444,11 +459,13 @@ fn the_honest_flow_is_byte_identical_per_system() {
         let reference_bytes = reference
             .prove(&signature, &TestProver { fail: None })
             .unwrap()
-            .encode();
+            .encode()
+            .unwrap();
         let config_bytes = config
             .prove(&signature, &TestProver { fail: None })
             .unwrap()
-            .encode();
+            .encode()
+            .unwrap();
         assert_eq!(
             config_bytes, reference_bytes,
             "{system:?}: the presentations differ"
@@ -490,7 +507,7 @@ fn the_readdit_values_agree() {
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
             .collect()
     };
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let reference = reference_prepared(system, &query, data, &SEED);
         let config = config_prepared(system, &query, data, &SEED);
         assert_eq!(config.statement(), reference.statement(), "{system:?}");
@@ -504,6 +521,9 @@ fn the_readdit_values_agree() {
         let reference_name = match system {
             NymAuthSystem::LongfellowV1 => "longfellow",
             NymAuthSystem::VegaV1 => "vega",
+            NymAuthSystem::LongfellowV07 | NymAuthSystem::LongfellowV07Item => {
+                panic!("the config shape reads the v1 items alone")
+            }
         };
         let output = ProofOutput {
             zk_proof: siros_zkp_req::ZkProof::new(vec![7; system.zk_proof_len().unwrap_or(64)]),
@@ -562,16 +582,21 @@ fn the_refusal_rules_agree() {
             "credential_type",
             bbs,
             client_metadata(),
-            &NymAuthSystem::ALL,
+            Layout::V1Items.systems(),
         ),
         (
             "no_pseudonym",
             no_pseudonym,
             client_metadata(),
-            &NymAuthSystem::ALL,
+            Layout::V1Items.systems(),
         ),
-        ("config", psc, client_metadata(), &NymAuthSystem::ALL),
-        ("age_bounds", bounds, client_metadata(), &NymAuthSystem::ALL),
+        ("config", psc, client_metadata(), Layout::V1Items.systems()),
+        (
+            "age_bounds",
+            bounds,
+            client_metadata(),
+            Layout::V1Items.systems(),
+        ),
     ];
     for (name, query, metadata, systems) in cases {
         let (nym, config_query) = catalogued(&query);
@@ -743,7 +768,8 @@ fn the_verify_refusals_agree() {
             &TestProver { fail: None },
         )
         .unwrap()
-        .encode();
+        .encode()
+        .unwrap();
     let trust_anchors = [Certificate::parse(&ds.der).unwrap()];
     let metadata = client_metadata();
 
@@ -753,10 +779,10 @@ fn the_verify_refusals_agree() {
         let mut envelope = ProofEnvelope::decode(&p.proof).unwrap();
         for (name, value) in &mut envelope.inputs {
             if name.as_str() == "proof_time" {
-                *value = Cbor::Tag(0, Box::new(Cbor::text("2026-10-09T12:00:01Z")));
+                *value = Cbor::Tag(0, Box::new(Cbor::Text("2026-10-09T12:00:01Z".to_owned())));
             }
         }
-        p.proof = envelope.encode();
+        p.proof = envelope.encode().unwrap();
     };
     let flipped_pseudonym = |p: &mut ZkpPresentation| {
         for (handle, value) in &mut p.results {
@@ -775,7 +801,7 @@ fn the_verify_refusals_agree() {
     for (name, edit, nonce) in edits {
         let mut p = ZkpPresentation::decode(&honest).unwrap();
         edit(&mut p);
-        let bytes = p.encode();
+        let bytes = p.encode().unwrap();
         let session = session(&query, nonce);
         let reference = verify(
             &verify_input(&query, &metadata, &trust_anchors, &bytes, &session),
@@ -798,7 +824,7 @@ fn the_verify_refusals_agree() {
     // both the structure check and the full verify.
     let mut p = ZkpPresentation::decode(&honest).unwrap();
     p.results.push((ResultKey::new("extra"), Cbor::Bool(true)));
-    let bytes = p.encode();
+    let bytes = p.encode().unwrap();
     let reference_session = session(&query, NONCE);
     let reference = check_presentation(&query, &metadata, &bytes).unwrap_err();
     let config = config_verify::check_presentation::<NymAuthRulebook>(&query, &metadata, &bytes)

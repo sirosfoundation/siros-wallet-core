@@ -8,13 +8,14 @@
 //! form their values read, and how a fault becomes the rulebook's form error — for nym_auth,
 //! the very [`FormError`](crate::mdoc::FormError)s the reference's `read_mdoc` produces.
 
-use siros_codec::cbor::Value;
-use siros_codec::date::{Date, DateTime};
-use siros_codec::key::PublicKey;
-use siros_codec::signature::{Signature, SignatureAlgorithm, SignatureLength};
-use siros_mdoc::{
-    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, SigStructure,
+use crate::date::{Date, DateTime};
+use crate::key::{EcCurve, EcKey, PublicKey};
+use crate::signature::{Signature, SignatureAlgorithm, SignatureLength};
+use siros_mdoc::stored::{
+    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, SigStructure,
+    StoredMdoc as Mdoc,
 };
+use siros_openid4vp::cbor::Value;
 
 use crate::curve::{CircuitCurves, Curve};
 use crate::mdoc::{CommitmentFault, ElementFault, FullDateFault};
@@ -148,8 +149,12 @@ pub enum FormFault {
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(SignatureLength),
-    /// The device key signs with another algorithm than the circuits take.
-    DeviceKey(SignatureAlgorithm),
+    /// The device key signs with another algorithm than the circuits take, or with none.
+    DeviceAlgorithm(Option<siros_mdoc::stored::SignatureAlgorithm>),
+    /// The device key is not on P-256.
+    DeviceKey,
+    /// `validFrom` or `validUntil` lies outside the instants this crate's dates hold.
+    Validity,
     /// The MSO's digest algorithm is another than the form takes.
     DigestAlgorithm(DigestAlgorithm),
     /// The form's namespace is missing.
@@ -233,13 +238,23 @@ pub fn read_mdoc<R: Rulebook + ?Sized>(mdoc: &Mdoc) -> Result<Reading<R>, R::For
     if !curves.is_some_and(has_circuit::<R>) {
         return Err(fault(FormFault::Algorithm(auth.algorithm())));
     }
-    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature())
+    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature().as_bytes())
         .map_err(|e| fault(FormFault::Signature(e)))?;
     let mso = mdoc.mso();
     // The circuits verify an ES256 device signature: a P-256 device key.
-    if mso.device_key().algorithm() != SignatureAlgorithm::Es256 {
-        return Err(fault(FormFault::DeviceKey(mso.device_key().algorithm())));
+    match mso.device_key().algorithm() {
+        Some(siros_mdoc::stored::SignatureAlgorithm::Es256) => {}
+        other => return Err(fault(FormFault::DeviceAlgorithm(other))),
     }
+    let device_point = mso
+        .device_key()
+        .p256()
+        .ok_or_else(|| fault(FormFault::DeviceKey))?;
+    let device_key = EcKey::from_sec1(EcCurve::P256, &device_point.sec1())
+        .map_err(|_| fault(FormFault::DeviceKey))?;
+    let instant = |time: siros_mdoc::stored::UnixTime| {
+        DateTime::from_unix(time.seconds()).ok_or_else(|| fault(FormFault::Validity))
+    };
     if mso.digest_algorithm() != R::DIGEST_ALGORITHM {
         return Err(fault(FormFault::DigestAlgorithm(mso.digest_algorithm())));
     }
@@ -253,9 +268,9 @@ pub fn read_mdoc<R: Rulebook + ?Sized>(mdoc: &Mdoc) -> Result<Reading<R>, R::For
         issuer_signed: mdoc.issuer_signed().to_vec(),
         sig_structure: auth.sig_structure().clone(),
         issuer_signature,
-        device_key: mso.device_key().clone(),
-        valid_from: mso.validity().valid_from(),
-        valid_until: mso.validity().valid_until(),
+        device_key: PublicKey::from(device_key),
+        valid_from: instant(mso.validity().valid_from())?,
+        valid_until: instant(mso.validity().valid_until())?,
     };
     let attestation = R::attestation_of(&parts, &claims)?;
     Ok(Reading::Form(Box::new(Read {

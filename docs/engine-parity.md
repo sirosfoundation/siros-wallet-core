@@ -42,12 +42,12 @@ The Go engine (`oid4vp.go:56-72, 507-851, 1832-1859`) vs the Rust
 
 | Scheme | Go engine | Rust engine | Verdict |
 |---|---|---|---|
-| `redirect_uri` | default; no signature requirement; best-effort key material from `client_metadata` (x5c > jwks > jwks_uri), else unverified JWT header extraction | recognized; JWS verified under `x5c` when present; the best-effort key material (x5c > the metadata's jwks > the request JWT header's jwk) | **aligned (W8)** — the key-material enrichment landed |
-| `did:` | `did:` and `decentralized_identifier:` both infer; server-side DID resolution (`TrustSvc.ResolveDID`); JWT must verify against ≥1 resolved key | both prefixes infer (W1); the resolution behind the Pdp `resolve` port (`did_document`), the request JWT verified engine-side against the resolved `publicKeyJwk`s, the **matched key** the PDP evaluates; a PDP without DID resolution = best-effort, a failed one fails closed | **landed (W8)** — gap A2 closed per the recorded architecture |
+| `redirect_uri` | default; no signature requirement; best-effort key material from `client_metadata` (x5c > jwks > jwks_uri), else unverified JWT header extraction | recognized; a signed request refused (OpenID4VP 1.0 §5.9.3; #333); a request that declares `client_id_scheme=redirect_uri` answered at its client_id; an unsigned request's key material the metadata's jwks | **Rust stricter (#332, #333)** |
+| `did:` | `did:` and `decentralized_identifier:` both infer; server-side DID resolution (`TrustSvc.ResolveDID`); JWT must verify against ≥1 resolved key | both prefixes infer (W1); the resolution behind the Pdp `resolve` port (`did_document`); the request JWT verified engine-side under the key its `kid` names, which `authentication` or `assertionMethod` references (#335); that key the PDP evaluates; a PDP without DID resolution refuses (#332), a failed one fails closed | **landed (W8)**; Rust stricter (#332, #335) |
 | `x509_san_dns:` | JWT-required; JWS verified pre-cache (`:1986-1994`); key material must be `x5c`; SAN↔DNS binding delegated to the PDP | signed+x5c enforced (W1); the `x5c` chain is the key material the PDP evaluates (W8) | **landed (W8)** |
 | `x509_san_uri:` | falls into the default best-effort path (no dedicated handling) | same (recognized, no dedicated path) | **aligned** (both best-effort) |
 | `x509_hash:` | JWT-required; JWS verified; the hash↔leaf binding **left to the PDP** | JWS verified; **hash↔leaf binding checked in-engine** (constant time; unsigned/chainless refused) | **aligned** (Rust stricter; the PDP check is redundant but compatible) |
-| `verifier_attestation:` | attestation extracted from the request JWT's `jwt` header param (`pkg/trust/jwtutil.go:93-168`): `iss`/`sub`/`cnf.jwk` required, request JWT signature verified against `cnf.jwk`, `sub` must equal `client_id` minus the prefix; attestation key material → PDP | the extraction + checks (W1); the `cnf.jwk` is the key material and the whole attestation JWT rides the eval context (W8) — the PDP verifies it | **landed (W8)** |
+| `verifier_attestation:` | attestation extracted from the request JWT's `jwt` header param (`pkg/trust/jwtutil.go:93-168`): `iss`/`sub`/`cnf.jwk` required, request JWT signature verified against `cnf.jwk`, `sub` must equal `client_id` minus the prefix; attestation key material → PDP | the extraction + checks (W1); `typ`, `exp`, `iat`, `nbf` and `redirect_uris` checked; the attestation verified under its `x5c` leaf, else under the `jwk` a Permit states for its issuer; the issuer's trust its own PDP question (#334); the `cnf.jwk` is the key material and the whole attestation JWT rides the eval context (W8) | **Rust stricter (#334)** |
 
 **A2 (DID resolution) — landed (W8), as the decision recorded.** The DID
 document resolution moves behind the Pdp port (`resolve` with a
@@ -55,11 +55,10 @@ document resolution moves behind the Pdp port (`resolve` with a
 preferred form), and the engine verifying the request JWT against the
 resolved `publicKeyJwk`s itself — the matched key is the key material the
 PDP evaluates, exactly the Go engine's split between resolution
-(`TrustSvc.ResolveDID`) and trust (`evaluate`). The transition state, as
-recorded: a PDP that does not implement `did_document` resolutions answers
-the did-schemed verifier **best-effort** (the metadata's jwks, the request
-JWT unverified); a configured resolution that fails **fails closed**, as
-the evaluate step does.
+(`TrustSvc.ResolveDID`) and trust (`evaluate`). A PDP that does not
+implement `did_document` resolutions refuses the did-schemed request
+(#332). A configured resolution that fails **fails closed**, as the
+evaluate step does.
 
 ## 2. Flow progress steps
 
@@ -157,6 +156,15 @@ Aligned after the conformance milestones unless noted:
   `credential_notification` flow over the TTL'd, single-use context
   store; the legacy `wmp.credential.notification` method is WS-era and
   does not carry over.
+- Key proof types: Go's client picks `jwt` or `attestation` by its
+  `OPENID4VCI_PROOF_TYPE_PRECEDENCE` (oid4vci.go:2966-3091). The core
+  picks by the flow start's `proof_types`, `jwt` alone by default: the
+  first type the configuration lists. An `attestation` proof is the
+  host's Key Attestation of the batch's keys
+  (`Host::request_key_attestation`, OpenID4VCI 1.0 Appendix F.3). The
+  engine checks its `typ`, signing `alg`, `nonce`, key count and keys
+  before it sends it. engine-adapter-wasm's `keyAttestation` callback
+  answers the ask; the SDK and server adapters answer it `Unsupported`.
 - Decline/no-match OAuth descriptions: Go sends the **same** description
   (`"The wallet did not fulfil the request"`) for decline and no-match so
   the verifier cannot probe which; Rust sends the SAME description on
@@ -191,7 +199,7 @@ not the engine.
 |---|---|---|---|
 | **#163** the WMP bridge | go-wmp v0.13.0 thin bridge: `SessionService` (single-use rotating tokens, owner binding), HTTP+SSE with `id:`/`Last-Event-ID` replay + `410 Gone` + **redaction** (withholds `refresh_token`/`dpop_jwk`), per-request TAC (`Principal{user,tenant,jti,TAC}`; −31002), the OpenID4x profile + step/action translation (3.1.2/3.2.2), sub-flow routing, `wmp.resolve` vctm (six members), typed −31006 data (`{reason, retryable}`), transaction_data −31005, deliver-on-orchestrator −31008 | **Partial**: wmp-core mirrors the go-wmp mechanics (sessionservice, peer, subflow, resolve, −31020); adapter-server has the routes (POST /wmp, WS, SSE). **Missing: the bridge** — the SSE event pump is an empty stub (no `id:`/replay/`410`/redaction), no OpenID4x profile/translation, `Principal` carries no jti/TAC, no Host↔WMP sub-flow bridge (F1), no typed −31006 wire mapping, `wmp.resolve`/`wmp.credential.notification` unserved, no capability advert | **W2 (the keystone)** |
 | **#472** sign-stage refusal | `sign_response` `error_code:"SIGN_REFUSED"` ends `RequestSign` immediately: verifier gets `access_denied` (no description, +state), client `flow_error` `PRESENTATION_ERROR` + `details.redirect_uri`; WMP-rejected sub-flow → same answer; nothing of the wallet's text relayed | **Gap**: `request_vp` decline maps to −31006 `{"reason":"engine: declined by the user"}` — **the verifier is never told**; `SubFlowError::rejected()` (wmp-core) exists unused | W3 |
-| **#480** auxiliary data v0.1 | `auxiliary_data_supported.{to_wallet,to_issuer}` advert, `AUXILIARY_DATA_UNSUPPORTED` selection refusal, `auxiliary_data_to_issuer`/`_to_wallet` in the proof ask, required `credential_response_encryption` with a `to_wallet` commitment, strict offer decode, HTTP 400 `auxiliary_data_conflict` → `AUXILIARY_DATA_CONFLICT` (never retried) | **Split**: the wallet-side secret rules live in siros-presentation/siros-display (hash_commitment/ssc); response encryption exists. **The engine-side negotiation is absent** — no advert parsing, no selection refusal, no request members, no conflict relay | W4 |
+| **#480** auxiliary data v0.1 | `auxiliary_data_supported.{to_wallet,to_issuer}` advert, `AUXILIARY_DATA_UNSUPPORTED` selection refusal, `auxiliary_data_to_issuer`/`_to_wallet` in the proof ask, required `credential_response_encryption` with a `to_wallet` commitment, strict offer decode, HTTP 400 `auxiliary_data_conflict` → `AUXILIARY_DATA_CONFLICT` (never retried) | **Split**: the wallet-side secret rules live in siros-zkp-catalogues (a delivered `secret_seed` opens its `ssc` commitment, privatedata 5A.2) and siros-openid4vp's claims kit (`auxiliary_data` left out of every registration); response encryption exists. **The engine-side negotiation is absent** — no advert parsing, no selection refusal, no request members, no conflict relay | W4 |
 | **#522** issuer entitlement (ARF 6.6.2.3) | After the trust decision: WRPAC/WRPRC registration check per offered configuration (`pkg/issuertrust`), modes `fail`/`warn`/`off`, findings (≤16, truncated) as progress or `ISSUER_NOT_ENTITLED` refusal | **Absent** — only the `-31020` constant exists (`ERR_ISSUER_NOT_ENTITLED`, wmp-core); no rulebook parsing, no engine call site, no findings | W5 |
 | **#525** consent component | One transport-independent OID4VP consent component (DCQL vetting `dcql_consent_check`, selection handle, observer) | **Different architecture**: consent is the Host-port ask; decline→`access_denied` exists; DCQL vetting/selection-handle absent | W6 (SDK-side) |
 | **#526** entitlement→WMP mapping | `ISSUER_NOT_ENTITLED` → −31020 + `{issuer, issuer_entitlement}` data; `UNTRUSTED_ISSUER` → −31006 `{reason:"untrusted_issuer", retryable:false}`; bounding/filtering of findings | **Absent** (only the code constant) — folds into W5 | W5 |
@@ -207,7 +215,7 @@ seam — the token cut-off consulted at **every flow start**
 flow starts, and the engine session store erased by the cascade — is now
 **decided: the Rust adapter replicates it** (the scope moved —
 siros-wallet-core is the primary engine, so the guarantee cannot live in a
-Go middleware in front of it). Concretely: `bearer_principal` gains the
+Go middleware in front of it). Concretely: `request_principal` gains the
 token's `AuthInvalidBefore` (and the wallet-revocation tombstone), and
 `FlowRuntime::start_flow` refuses a flow start whose principal's token
 was cut off — the W2 auth wave, alongside the TAC principal (§6.1). Until
@@ -224,7 +232,7 @@ proceeds.
 | **#432** | WMP routing and replay state shared across engine replicas (follow-up to #163) | **Open — tracked:** siros-wallet-core **#65**. The outbox (`outbox.rs`) is per-process in-memory today; a multi-replica deployment needs shared state for the event log (replay) and the flow registry (routing), or sticky sessions. The `Outbox` and `Registry` are the traits to back; a shared (Redis) implementation with a defined failure model (replica loss, lease expiry, resume elsewhere, duplicate delivery) is the plan there. Until then: session affinity keyed by the WMP session id, warned at startup when more than one replica is configured. |
 | **#441** | OID4VP error responses aren't JARM-encoded for `direct_post.jwt` | **Fixed.** `submit_error_response` (`crates/engine-core/src/oid4vp/response.rs`) dispatches `ResponseMode::DirectPostJwt` to `jarm::submit_jarm_error_response` (`jarm.rs`) — the same key selection as the success path. Pinned: `a_direct_post_jwt_error_rides_the_response_parameter_as_jarm` (`crates/engine-core/tests/oid4vp_response.rs`). |
 | **#478** | `flow_start` accepts a client-generated flow id | Legacy WS protocol — retires with the engine. (The WMP `flow_id` is client-supplied by design; the flow-route claim and the registry's generation counter are the WMP-native collision guards.) |
-| **#502** | Credential-data-free consent shape (WMP spec #27) | **Open — the engine still relays `credential_id`/`disclosed_claims`.** W6 shipped the DCQL vetting and the `selection_handle` pass-through, not the removal. Tracked: siros-wallet-core **#64** (`VpSelection`/`MatchResult` reduced to `credential_query_id` + handle; the vetting moves wallet-side; the SDK adapters change together). |
+| **#502** | Credential-data-free consent shape (WMP spec #27) | **Open — the engine still relays `credential_id`/`disclosed_claims`.** W6 shipped the DCQL vetting, not the removal. Tracked: siros-wallet-core **#64** (`VpSelection`/`MatchResult` reduced to `credential_query_id`; the vetting moves wallet-side; the SDK adapters change together). |
 | **#511** | The offer's `authorization_server` hint is ignored (MUST NOT proceed on mismatch) | **Fixed.** `select_as_url` (`crates/engine-core/src/oid4vci/mod.rs`) reads the grant-level hint, requires an exact match with an advertised `authorization_servers` entry (fail closed otherwise), before AS discovery. Pinned: `a_matching_hint_selects_the_hinted_as`, `a_mismatched_hint_fails_closed`, `no_hint_keeps_the_first_advertised`, `the_hint_is_read_from_either_grant` (`crates/engine-core/tests/oid4vci_flow.rs`). |
 | **#521** | "Last connection wins" is per replica | WS-session-specific — stays backend/legacy. |
 | **#530** | Failed DPoP signing burns the notification context | Covered: **W7** (#527/#528 — the spend-after-contact semantics land with the flow). |
@@ -241,11 +249,10 @@ proceeds.
 The Go implementation (`feat/aux-data-secret-members`,
 `internal/engine/auxiliary_data.go`, 583 lines + a 1084-line test)
 surveyed against this core. Spec: nym_auth_rulebook PR #12 (Credential
-Auxiliary Data v0.1) §§3–7. **The engine never handles a secret value**:
-an issuer delivers it in an encrypted response the client decrypts;
-`auxiliary_data` is the one credential_metadata member that carries
-Secret Values (§8.4) — the engine decides from the advertisement alone
-whether the response MUST be encrypted.
+Auxiliary Data v0.1) §§3–7. An issuer delivers a Secret Value in an
+encrypted response. The engine decides from the advertisement alone
+whether the response MUST be encrypted. It reads a delivered nym_auth
+seed only to check it against its credential (engine-core's `seeds`).
 
 **The pieces to port (the W4 wave):**
 
@@ -317,6 +324,24 @@ whether the response MUST be encrypted.
    shapes — `secret_seed`, `holder_commitments`, `psc` — are ordinary
    unknown members now).
 
+**The current text and the legacy members (G4).** The nym_auth
+rulebook's current text of the document (branch `zkp-req-split`) adds the
+`commitment` type with its `sha-256` and `aes-128` algorithms and its
+`value_digest` location, and the `claim_value` type. An entry of either
+list may be `required`, and a response's entries sit in each object of
+`credentials`. The engine reads both versions. It recognises `aes-128`
+for nym_auth's doctype alone, whose constant blocks the wallet knows. It
+asks the host for each `to_issuer` value (`request_auxiliary_data`),
+relays each credential's entries in the completion, and refuses a
+response that lacks a listed `to_wallet` entry. The conflict relay reads
+the issuer's 400. The engine also carries the Go engine's
+`org.siros.secret_seed` and `org.siros.holder_commitments` with `psc`
+(oid4vci.go:3632-3930): a malformed advertisement drops its
+configuration, a seed makes encryption required and refuses a plain
+response, the host's `psc` rides each `jwt` proof
+(`request_holder_commitment`), and the issuer's `psc` conflict ends the
+flow with the code `PSC_CONFLICT`.
+
 **The Rust shape (the plan):** a new
 `engine-core/src/oid4vci/auxiliary.rs` — `SecretDelivery::of(config)`
 (the parsed advertisement + the usability verdict), the selection
@@ -363,7 +388,7 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    does not enforce); ✅ **the #319 seam, the flow-start half**
    (§6.10): the anonymous principal refuses engine flow starts with
    `-31002`, and the token cut-off gate — `Principal.iat`/`auth_invalid_before`
-   (stamped by `bearer_principal` from the token) + the `TokenGate`
+   (stamped by `request_principal` from the token) + the `TokenGate`
    trait (stateless claim check + the store-backed half, default
    `NoTokenGate` for the standalone deployment, the backend adapter
    implements it) — refuses a principal whose token was cut off.
@@ -385,7 +410,8 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    ask carrying `auxiliary_data_to_issuer`/`_to_wallet` (§6 — the engine
    builds the proof TBS, so no opening can enter structurally); the
    §7 metadata rule and the plain-secret check (§7.1); the conflict
-   relay (§8). The engine never handles a secret value. Design survey
+   relay (§8). The engine checks a delivered nym_auth seed against its
+   credential, and logs none. Design survey
    §6.12. **The strict offer decode landed (W9)**: the third-party
    offer documents (the `credential_offer` URI parameter, the fetched
    offer, the inline form) refuse unknown members
@@ -426,9 +452,7 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    alone, never a claim name) and proceeds; enforce answers the
    verifier `access_denied` before the consent UI is asked — the
    two-ask split vets at the match answer, where the Go single ask
-   vets after. The transport's selection handle (OpenID4x 3.2.3.1)
-   rides `MatchResult.handle` into `VpParams.selection_handle`,
-   unchanged. `oid4vci/selection.rs` — the `awaiting_selection` step
+   vets after. `oid4vci/selection.rs` — the `awaiting_selection` step
    and the host ask (`Host::request_credential_selection`, default
    refusal): exactly one resolvable configuration auto-selects (no
    progress, no ask); more emits the progress with the

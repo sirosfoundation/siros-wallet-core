@@ -1,0 +1,28 @@
+[package]
+name = "siros-brainpool"
+version = "0.1.0"
+description = "ECDSA verification on brainpoolP320r1 and brainpoolP512r1 (RFC 5639)"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# The curves are built as RustCrypto's bp256 and bp384 0.14 build theirs: a Montgomery field
+# element of primefield over crypto-bigint, primeorder's generic short-Weierstrass arithmetic,
+# and ecdsa's verification. Each is the version the lock already holds.
+elliptic-curve = { version = "0.14", default-features = false, features = ["arithmetic", "sec1"] }
+primefield = "0.14"
+primeorder = { version = "0.14", default-features = false }
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+
+[dev-dependencies]
+# The Wycheproof vectors' DER signatures and SHA-2 digests.
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm", "der"] }
+sha2 = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 [package]
 name = "siros-syntax"
 version = "0.1.0"
-description = "Counts, decimals, amounts, ISO 4217 currencies, ISO 8601 dates and times in their literal forms; keyed and non-empty lists"
+description = "Value kinds as schemas a source text defines: read patterns, computed fields and checks; the ISO 4217 and ISO 8601 schemas; keyed and non-empty lists"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -10,11 +10,18 @@ rust-version.workspace = true
 publish = false
 readme = "README.md"
 
+[features]
+# The wallet's side: the source parser (`Schemas`), the writers of compiled schemas, rules and
+# conditions (`code::Writer`), and the checks of each part's shape.
+write = []
+
 [dependencies]
 siros-explain = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The tests and the doctests define schemas from sources.
+siros-syntax = { path = ".", features = ["write"] }
 # tests/check.rs reads the rows this crate's derives register.
 siros-explain = { workspace = true, features = ["check"] }
 

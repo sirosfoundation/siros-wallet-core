@@ -142,7 +142,7 @@ impl Outbox {
     /// [`ReplayError::Poisoned`] (issue #237 — never half-written);
     /// a dead store [`ReplayError::Store`] (#227 — never an empty log).
     ///
-    /// The redaction (the log's [`redact`], go-wmp's #163) already guards
+    /// The redaction (the log's `redact`, go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
     /// `seenEventIds`), so a redelivered overlap is dropped, not doubled.
     pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
@@ -190,7 +190,7 @@ impl Outbox {
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`, answered from the
     /// same log the SSE route replays (go-wmp's replayer contract). The
-    /// [`MessageReplayer`] trait is infallible, so a poisoned log counts
+    /// [`MessageReplayer`](wmp_core::sessionservice::MessageReplayer) trait is infallible, so a poisoned log counts
     /// as missed (the safe direction — the answer tells the client it is
     /// behind, never that it is caught up) and names the poison in the
     /// log (issue #237).
@@ -389,7 +389,7 @@ fn redact(message: &[u8]) -> Vec<u8> {
 // ─── The shared-outbox trait over the memory log (issue #65) ──────────────
 
 /// The memory log AS the shared outbox: the deployment's default backend.
-/// The trait's [`SharedOutbox::write`] takes the session and the
+/// The trait's [`SharedOutbox::write`](crate::shared_outbox::SharedOutbox::write) takes the session and the
 /// **already-redacted** data (the redaction stays the transport's job —
 /// a shared store never sees the withheld members); the memory log's own
 /// [`Outbox::write`] derives the session from the message, so the adapter

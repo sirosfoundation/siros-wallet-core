@@ -208,6 +208,24 @@ pub fn build_encryption_request(
     }
 }
 
+/// The `credential_response_encryption` member of a Credential Request (OpenID4VCI 1.0 §8.2)
+/// or a Deferred Credential Request (§9.1) that offers `encryption`'s key. The Deferred
+/// Credential Request carries its own member: "this object will be used for encrypting the
+/// response, regardless of what was sent", and without it the issuer encrypts nothing.
+///
+/// # Errors
+///
+/// [`RequestBodyError::NotJson`] when the member does not serialize.
+pub fn offer_member(
+    encryption: &NegotiatedResponseEncryption,
+) -> Result<serde_json::Value, RequestBodyError> {
+    serde_json::to_value(build_encryption_request(
+        &encryption.negotiated,
+        encryption.key.public_jwk().clone(),
+    ))
+    .map_err(|_| RequestBodyError::NotJson)
+}
+
 /// The negotiated response encryption with the wallet's ephemeral key:
 /// everything the credential request needs to offer the key and the
 /// decrypt needs to open the answer.
@@ -351,12 +369,22 @@ pub async fn negotiate_with_host(
 /// keys: cryptographic randomness inside the chosen crypto dependency.
 /// The `Rng` port governs the core's *own* random choices — the OAuth
 /// state, the PKCE verifier — not the crypto library's internals.
-#[derive(Debug)]
+///
+/// Its `Debug` writes [`engine_ports::Redacted`] for the private JWK.
 pub struct EphemeralResponseKey {
     /// The public JWK, as the credential request carries it.
     pub public_jwk: serde_json::Value,
     /// The private JWK, held for the decrypt.
     private_jwk: jose_rs::jwk::Jwk,
+}
+
+impl std::fmt::Debug for EphemeralResponseKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralResponseKey")
+            .field("public_jwk", &self.public_jwk)
+            .field("private_jwk", &engine_ports::Redacted)
+            .finish()
+    }
 }
 
 impl EphemeralResponseKey {
@@ -403,6 +431,15 @@ pub fn decrypt_encrypted_response(
     jwe_string: &str,
     key: &EphemeralResponseKey,
 ) -> Result<CredentialResponse, EncryptionError> {
+    decrypted(jwe_string, key)
+}
+
+/// The plaintext of a JWE-encrypted credential response, read as `T`, as
+/// [`decrypt_encrypted_response`] opens it.
+pub(crate) fn decrypted<T: serde::de::DeserializeOwned>(
+    jwe_string: &str,
+    key: &EphemeralResponseKey,
+) -> Result<T, EncryptionError> {
     // The JWE compact serialization: header.encrypted_key.iv.ciphertext.tag.
     // The encrypted_key part may be empty — ECDH-ES agrees on the CEK
     // directly and wraps nothing (RFC 7516 §5.2), as does `dir`.
@@ -454,9 +491,7 @@ pub fn decrypt_encrypted_response(
         .map_err(|err| EncryptionError::Decrypt(err.to_string()))?;
 
     // The decrypted plaintext is the credential response.
-    let response: CredentialResponse =
-        serde_json::from_slice(&plaintext).map_err(|_| EncryptionError::NotJson)?;
-    Ok(response)
+    serde_json::from_slice(&plaintext).map_err(|_| EncryptionError::NotJson)
 }
 
 /// Minimal base64url decoding.
@@ -535,4 +570,185 @@ pub fn encrypt_request_body(
     header.kid = Some(kid);
     jose_rs::jwe::compact::encrypt_with_jwk_header(&recipient, header, &plaintext, enc_name)
         .map_err(|_| EncryptionError::KeyGeneration)
+}
+
+/// When the wallet encrypts a Credential Request or a Deferred Credential Request that the issuer
+/// does not require encrypted (OpenID4VCI 1.0 §8.2, §9.1, §11.3). Deployment policy: the Go
+/// engine's `features.disable_opportunistic_request_encryption`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RequestEncryptionPolicy {
+    /// The wallet encrypts whenever the issuer publishes `credential_request_encryption`.
+    #[default]
+    Opportunistic,
+    /// The wallet encrypts when the issuer sets `encryption_required`, or when the request asks
+    /// for an encrypted response.
+    WhenNeeded,
+}
+
+/// What a request needs of its body's encryption, beside the issuer's metadata.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequestEncryptionNeed {
+    /// The deployment's policy.
+    pub policy: RequestEncryptionPolicy,
+    /// The response delivers a secret to the wallet: Credential Auxiliary Data (§7) or the
+    /// legacy `org.siros.secret_seed` (privatedata-spec 5A.4). A request the wallet cannot
+    /// encrypt then fails, and never goes plain.
+    pub delivers_secret: bool,
+}
+
+/// A request body on the wire, with its content type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestBody {
+    /// `application/jwt` for the JWE (§11.3), `application/json` for the plain body.
+    pub content_type: &'static str,
+    /// The body.
+    pub bytes: Vec<u8>,
+    /// Whether the body offers the response key: a request that cannot be encrypted leaves out
+    /// a key the issuer does not require (§8.2), and its response then arrives plain.
+    pub offers_response_key: bool,
+}
+
+/// Why a request body could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestBodyError {
+    /// The body is not JSON text.
+    #[error("oid4vci: the request body does not serialize")]
+    NotJson,
+    /// The request must be encrypted, and the wallet cannot encrypt it to the issuer's key.
+    #[error(
+        "oid4vci: the request must be encrypted, and the issuer's key set does not allow it: {0}"
+    )]
+    Unencryptable(EncryptionError),
+    /// The response delivers a secret, so the request must be encrypted, and the issuer's
+    /// metadata gives it no key to be encrypted to.
+    #[error("oid4vci: the response delivers a secret, so the request must be encrypted, and {0}")]
+    NoRequestKey(NoRequestKey),
+    /// The issuer requires an encrypted response, so the request offers the response key and
+    /// must be encrypted (§8.2, §12.2.4), and the request cannot be encrypted.
+    #[error(
+        "oid4vci: the issuer requires an encrypted response, so the request that offers its key \
+         must be encrypted, and {0}"
+    )]
+    ResponseKeyUnprotected(Unprotected),
+}
+
+/// Why a request that offers a required response key cannot be encrypted.
+#[derive(Debug, thiserror::Error)]
+pub enum Unprotected {
+    /// The issuer's metadata gives the request no key.
+    #[error(transparent)]
+    NoRequestKey(NoRequestKey),
+    /// The wallet cannot encrypt to the issuer's key set.
+    #[error("the issuer's key set does not allow it: {0}")]
+    Unencryptable(EncryptionError),
+}
+
+/// Why the issuer's metadata gives a request no key to be encrypted to.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoRequestKey {
+    /// The metadata has no `credential_request_encryption`.
+    #[error("the issuer metadata has no credential_request_encryption")]
+    Absent,
+    /// `credential_request_encryption` is no object of the members §12.2.4 defines.
+    #[error("the issuer metadata's credential_request_encryption is malformed: {0}")]
+    Malformed(String),
+    /// `credential_request_encryption` names no key set or no content-encryption algorithm.
+    #[error("the issuer metadata's credential_request_encryption names no jwks or no enc value")]
+    Keyless,
+}
+
+/// The Credential Request or Deferred Credential Request body for `metadata`'s issuer: `body`,
+/// with the `credential_response_encryption` member that offers `offer`'s response key.
+///
+/// OpenID4VCI 1.0 §8.2 and §9.1: "Credential Request encryption MUST be used if the
+/// `credential_response_encryption` parameter is included, to prevent it being substituted by
+/// an attacker."
+/// - A request whose response delivers a secret is always encrypted. Without a usable
+///   `credential_request_encryption` it fails before it is sent.
+/// - A request that offers a response key the issuer requires (`offer.required`, §12.2.4) is
+///   always encrypted, or fails before it is sent.
+/// - A request that offers a response key the issuer does not require, and that cannot be
+///   encrypted, leaves the key out and goes plain. Its response then arrives plain.
+/// - Any other request goes plain without a usable `credential_request_encryption`.
+/// - The wallet encrypts when the issuer sets `encryption_required`, when the request offers a
+///   response key, or when the policy is opportunistic (§11.3).
+/// - An encryption that fails is an error when the issuer requires it. Otherwise the body goes
+///   plain, and the issuer decides.
+///
+/// # Errors
+///
+/// [`RequestBodyError`] when the body does not serialize, or must be encrypted and cannot be.
+pub fn request_body(
+    metadata: &super::types::IssuerMetadata,
+    body: &serde_json::Value,
+    need: RequestEncryptionNeed,
+    offer: Option<&NegotiatedResponseEncryption>,
+) -> Result<RequestBody, RequestBodyError> {
+    let plain = |body: &serde_json::Value| {
+        serde_json::to_vec(body)
+            .map(|bytes| RequestBody {
+                content_type: "application/json",
+                bytes,
+                offers_response_key: false,
+            })
+            .map_err(|_| RequestBodyError::NotJson)
+    };
+    // The request cannot be encrypted: a required response key fails it, and an optional one
+    // stays out of the plain body.
+    let unprotected = |why: Unprotected| match offer {
+        Some(offer) if offer.required => Err(RequestBodyError::ResponseKeyUnprotected(why)),
+        Some(_) | None => plain(body),
+    };
+    let config = match metadata.credential_request_encryption.as_ref() {
+        None => Err(NoRequestKey::Absent),
+        Some(raw) => serde_json::from_value::<RequestEncryptionConfig>(raw.clone())
+            .map_err(|err| NoRequestKey::Malformed(err.to_string()))
+            .and_then(|config| {
+                if config.jwks.is_null() || config.enc_values.is_empty() {
+                    Err(NoRequestKey::Keyless)
+                } else {
+                    Ok(config)
+                }
+            }),
+    };
+    let config = match config {
+        Ok(config) => config,
+        Err(why) if need.delivers_secret => return Err(RequestBodyError::NoRequestKey(why)),
+        Err(why) => return unprotected(Unprotected::NoRequestKey(why)),
+    };
+    let wanted = config.required
+        || offer.is_some()
+        || need.delivers_secret
+        || need.policy == RequestEncryptionPolicy::Opportunistic;
+    if !wanted {
+        return plain(body);
+    }
+    let mut offering = body.clone();
+    if let Some(offer) = offer {
+        offering
+            .as_object_mut()
+            .ok_or(RequestBodyError::NotJson)?
+            .insert(
+                "credential_response_encryption".to_owned(),
+                offer_member(offer)?,
+            );
+    }
+    match encrypt_request_body(&config, &offering) {
+        Ok(jwe) => Ok(RequestBody {
+            content_type: "application/jwt",
+            bytes: jwe.into_bytes(),
+            offers_response_key: offer.is_some(),
+        }),
+        Err(err) if config.required || need.delivers_secret => {
+            Err(RequestBodyError::Unencryptable(err))
+        }
+        Err(err) => {
+            // main's rule: neither the issuer nor the response needs the encryption, so the
+            // issuer takes the plain body or leaves it. main logged the choice.
+            eprintln!(
+                "engine: the request rides plain: the §11.3 config cannot be satisfied: {err}"
+            );
+            unprotected(Unprotected::Unencryptable(err))
+        }
+    }
 }

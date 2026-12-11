@@ -30,6 +30,7 @@
 // is a std HashMap - the tests' token mint fills one. Allowed here.
 #![allow(clippy::disallowed_types)]
 
+pub mod circuits;
 pub mod config;
 pub mod dev_mode;
 pub mod dpop;
@@ -168,8 +169,8 @@ impl EngineServer {
     /// Builds the server over caller-provided stores — the pluggable
     /// injection point for deployments that bring their own persistence
     /// (the Android SDK's Room-backed store, the iOS SDK's Core Data, the
-    /// Go backend's database). The [`SessionStore`] and
-    /// [`InvitationStore`] traits are the boundary; this constructor
+    /// Go backend's database). The [`SessionStore`](wmp_core::session::SessionStore) and
+    /// [`InvitationStore`](wmp_core::invitation::InvitationStore) traits are the boundary; this constructor
     /// accepts any implementation.
     pub fn with_stores(
         config: config::Config,
@@ -209,6 +210,11 @@ impl EngineServer {
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -268,7 +274,9 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            // The server runs main's OpenID4VP flow until WMP defines the replay of the core's
+            // arrival and authentication on the wallet client (design §10.4, decision O1).
+            if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -333,6 +341,11 @@ impl EngineServer {
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -365,7 +378,9 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            // The server runs main's OpenID4VP flow until WMP defines the replay of the core's
+            // arrival and authentication on the wallet client (design §10.4, decision O1).
+            if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -426,6 +441,10 @@ impl EngineServer {
 /// directory, the memory stores otherwise (the default). A deployment
 /// bringing its own persistence calls [`EngineServer::with_stores`]
 /// directly and never runs this.
+///
+/// A directory that cannot be created, or a session store file that does
+/// not load, stops the start: the engine would otherwise overwrite the
+/// file at its first write (#231).
 fn stores_from_config(
     config: &config::Config,
 ) -> (
@@ -439,11 +458,20 @@ fn stores_from_config(
         )
     } else {
         let dir = std::path::PathBuf::from(&config.persistence_path);
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!(
+                "engine-server: create the persistence directory {}: {err}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
+        let sessions = wmp_core::session::FileSessionStore::open(dir.join("sessions.json"))
+            .unwrap_or_else(|err| {
+                eprintln!("engine-server: open the session store: {err}");
+                std::process::exit(1);
+            });
         (
-            Arc::new(wmp_core::session::FileSessionStore::open(
-                dir.join("sessions.json").to_str().unwrap_or_default(),
-            )),
+            Arc::new(sessions),
             Arc::new(wmp_core::invitation::FileInvitationStore::open(
                 dir.join("invitations.json").to_str().unwrap_or_default(),
             )),
@@ -706,7 +734,13 @@ async fn async_main() {
                 }
             }
         }
-        _ => config::Config::from_env(),
+        _ => match config::Config::from_env() {
+            Ok(config) => config,
+            Err(unknown) => {
+                eprintln!("engine-server: {unknown}");
+                std::process::exit(1);
+            }
+        },
     };
 
     let server = Arc::new(EngineServer::new(config.clone()));

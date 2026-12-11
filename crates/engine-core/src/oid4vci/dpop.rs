@@ -2,7 +2,7 @@
 //! ephemeral DPoP key, bound to the HTTP method and URI, with the `ath`
 //! (the access-token hash) and the server-provided nonce retry.
 
-use engine_ports::{Host, SignParams};
+use engine_ports::{Host, SignParams, SignPurpose};
 
 use super::key_algorithm::KeyAlgorithm;
 
@@ -100,6 +100,7 @@ pub async fn create_dpop_proof(
             // Option member).
             credential_configuration_id: None,
             flow_id: "dpop-proof".to_owned(),
+            purpose: SignPurpose::DpopProof,
             to_sign: tbs.as_bytes().to_vec(),
             key_id: None,
             algorithm: algorithm.jose_name().to_owned(),

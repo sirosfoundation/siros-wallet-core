@@ -87,8 +87,8 @@ async function engineConfig() {
   };
 
   window.__mini_debug = { clientKey: endpoints.clientKeyJwk ? 'present' : 'absent' };
-  // The engine's outgoing notifications (wmp.flow.progress, complete,
-  // error) as JSON text — the flow results the resolved start answer
+  // The engine's flow notifications (wmp.flow.progress, complete) as
+  // JSON text — the flow results the resolved start answer
   // alone never carries (the Digital Credentials API response:
   // OpenID4VP 1.0 §8.4) land on window.__last_flow_message.
   const onNotification = (text) => {

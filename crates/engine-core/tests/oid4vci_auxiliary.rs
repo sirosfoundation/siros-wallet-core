@@ -5,6 +5,15 @@ use serde_json::Value;
 
 use engine_core::claims_path::{ClaimsPathError, ComponentError};
 use engine_core::oid4vci::auxiliary::*;
+use engine_core::oid4vci::types::OfferedConfiguration;
+
+/// The delivery that `configuration` advertises, read as the flow reads an offered
+/// configuration.
+fn delivery_of(configuration: &Value) -> Result<SecretDelivery, SecretDeliveryError> {
+    let offered = OfferedConfiguration::parse("configuration", configuration)
+        .expect("each configuration names a format");
+    secret_delivery_of(&offered)
+}
 
 fn config_with(advertisement: Value) -> Value {
     serde_json::json!({
@@ -44,7 +53,7 @@ fn with_paths(format: &str, paths: &[Value]) -> Result<SecretDelivery, SecretDel
         .iter()
         .map(|path| hash_commitment("sha-256", path.clone()))
         .collect();
-    secret_delivery_of(&config_of(
+    delivery_of(&config_of(
         format,
         serde_json::json!({ "to_wallet": entries }),
     ))
@@ -54,13 +63,13 @@ fn with_paths(format: &str, paths: &[Value]) -> Result<SecretDelivery, SecretDel
 fn a_to_wallet_hash_commitment_requires_encryption() {
     // §7.1: a to_wallet hash_commitment entry carries a Secret Value,
     // so the response must be encrypted.
-    let delivery = secret_delivery_of(&config_with(serde_json::json!({
+    let delivery = delivery_of(&config_with(serde_json::json!({
         "to_wallet": [hash_commitment("sha-256", serde_json::json!(["family_name"]))],
     })))
     .expect("the advertisement parses");
     assert!(delivery.require_encryption);
     assert_eq!(delivery.to_wallet.len(), 1);
-    assert!(!delivery.to_issuer_recognised);
+    assert!(delivery.issuer_values.is_empty());
     assert!(delivery.unusable.is_none());
 }
 
@@ -71,7 +80,7 @@ fn an_unsupported_to_wallet_alg_makes_the_configuration_unusable() {
     let config = config_with(serde_json::json!({
         "to_wallet": [hash_commitment("sha-512", serde_json::json!(["family_name"]))],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Alg)),
@@ -89,7 +98,7 @@ fn an_unsupported_to_wallet_encoding_makes_the_configuration_unusable() {
             "encoding": "base32",
         }],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Encoding))
@@ -98,18 +107,23 @@ fn an_unsupported_to_wallet_encoding_makes_the_configuration_unusable() {
 
 #[test]
 fn a_required_to_issuer_entry_the_wallet_can_send_is_carried() {
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{
-            "type": "hash_commitment",
-            "alg": "sha-256",
-            "path": ["family_name"],
-            "required": true,
-        }],
-    }));
-    let delivery = secret_delivery_of(&config).expect("parses");
-    // The entry is sendable, so it rides the proof ask.
-    assert_eq!(delivery.to_issuer.len(), 1);
-    assert!(delivery.to_issuer_recognised);
+    let entry = serde_json::json!({
+        "type": "hash_commitment",
+        "alg": "sha-256",
+        "path": ["family_name"],
+        "required": true,
+    });
+    let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
+    let delivery = delivery_of(&config).expect("parses");
+    // v0.1 §7.1: "commitment: REQUIRED from the Wallet": the host's sha-256 commitment.
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry,
+            kind: ValueKind::Commitment(CommitmentAlg::Sha256),
+            required: true,
+        }]
+    );
     assert!(delivery.required_to_issuer);
     // The config declares a jwt proof, so the verdict passes.
     assert!(usable(&delivery, &config).is_ok());
@@ -130,48 +144,34 @@ fn a_required_to_issuer_entry_without_a_carrier_proof_type_refuses() {
             "required": true,
         }]},
     });
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::NoCarrierProof)
     );
 }
 
+/// §3: "A Wallet MUST ignore entries of an unrecognized `type`." The host is the part of the
+/// wallet that recognises a type: the engine asks it for the entry, optional or required, and
+/// refuses no credential for it. Nothing goes to the issuer without the host's answer.
 #[test]
-fn a_required_to_issuer_entry_of_an_unrecognised_type_refuses() {
-    // §3 + §5: an unrecognised type is ignored — but a required one
-    // cannot be sent, so the credential is not requested.
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{
-            "type": "future_scheme",
-            "required": true,
-        }],
-    }));
-    let delivery = secret_delivery_of(&config).expect("parses");
-    assert_eq!(
-        usable(&delivery, &config).map_err(|refusal| refusal.reason),
-        Err(UnsupportedReason::RequiredToIssuerOfOtherType),
-        "a required entry of an unrecognised type"
-    );
-    // And it is not carried.
-    assert!(delivery.to_issuer.is_empty());
-}
-
-#[test]
-fn an_unrequired_unrecognised_entry_is_ignored() {
-    // §3: the recipient ignores an entry of an unrecognised type.
-    let config = config_with(serde_json::json!({
-        "to_issuer": [{"type": "future_scheme"}],
-    }));
-    let delivery = secret_delivery_of(&config).expect("parses");
-    assert!(delivery.unusable.is_none());
-    // Carried verbatim (the Go behaviour): the wallet places what it
-    // can and ignores the type it cannot — the engine drops nothing
-    // it did not refuse.
-    assert_eq!(delivery.to_issuer.len(), 1);
-    // But nothing of a type the engine knows is in it.
-    assert!(!delivery.to_issuer_recognised);
-    assert!(!delivery.required_to_issuer);
+fn an_entry_of_an_unrecognised_type_is_asked_of_the_host() {
+    for required in [false, true] {
+        let entry = serde_json::json!({"type": "future_scheme", "required": required});
+        let config = config_with(serde_json::json!({ "to_issuer": [entry.clone()] }));
+        let delivery = delivery_of(&config).expect("parses");
+        assert_eq!(usable(&delivery, &config), Ok(()), "required {required}");
+        assert_eq!(
+            delivery.issuer_values,
+            [IssuerValue {
+                entry,
+                kind: ValueKind::Other,
+                required,
+            }],
+            "required {required}"
+        );
+        assert_eq!(delivery.required_to_issuer, required);
+    }
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn auxiliary_data_in_issuer_metadata_fails_closed() {
     });
     assert!(
         matches!(
-            secret_delivery_of(&config),
+            delivery_of(&config),
             Err(SecretDeliveryError::AuxiliaryDataInIssuerMetadata(_))
         ),
         "the §7 rule fails closed"
@@ -207,7 +207,7 @@ fn a_hash_commitment_entry_with_an_opening_is_malformed() {
             "opening": "the-secret",
         }],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
@@ -218,13 +218,15 @@ fn two_entries_of_the_same_type_and_path_are_malformed() {
             hash_commitment("sha-256", serde_json::json!(["family_name"])),
         ],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
-fn a_required_member_in_to_wallet_is_malformed() {
-    // §5: only to_issuer entries may carry required.
-    let config = config_with(serde_json::json!({
+fn a_required_to_wallet_entry_must_be_of_a_recognised_type() {
+    // The current text's §5: "An entry of either array MAY contain
+    // required", and "The Wallet MUST recognize the type of each entry with
+    // required true before it requests the Credential."
+    let recognised = config_with(serde_json::json!({
         "to_wallet": [{
             "type": "hash_commitment",
             "alg": "sha-256",
@@ -232,7 +234,16 @@ fn a_required_member_in_to_wallet_is_malformed() {
             "required": true,
         }],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    let delivery = delivery_of(&recognised).expect("parses");
+    assert!(usable(&delivery, &recognised).is_ok());
+    let other = config_with(serde_json::json!({
+        "to_wallet": [{"type": "future_scheme", "required": true}],
+    }));
+    let delivery = delivery_of(&other).expect("parses");
+    assert_eq!(
+        usable(&delivery, &other).map_err(|refusal| refusal.reason),
+        Err(UnsupportedReason::RequiredToWalletOfOtherType)
+    );
 }
 
 #[test]
@@ -240,11 +251,11 @@ fn a_missing_alg_or_path_is_malformed() {
     let no_alg = config_with(serde_json::json!({
         "to_wallet": [{"type": "hash_commitment", "path": ["x"]}],
     }));
-    assert!(secret_delivery_of(&no_alg).is_err());
+    assert!(delivery_of(&no_alg).is_err());
     let no_path = config_with(serde_json::json!({
         "to_wallet": [{"type": "hash_commitment", "alg": "sha-256"}],
     }));
-    assert!(secret_delivery_of(&no_path).is_err());
+    assert!(delivery_of(&no_path).is_err());
 }
 
 #[test]
@@ -253,9 +264,9 @@ fn an_absent_advertisement_is_the_zero_delivery() {
         "format": "dc+sd-jwt",
         "vct": "https://example/PID",
     });
-    let delivery = secret_delivery_of(&config).expect("absent is zero");
+    let delivery = delivery_of(&config).expect("absent is zero");
     assert!(!delivery.require_encryption);
-    assert!(delivery.to_issuer.is_empty());
+    assert!(delivery.issuer_values.is_empty());
     assert!(delivery.to_wallet.is_empty());
     assert!(delivery.unusable.is_none());
     assert!(usable(&delivery, &config).is_ok());
@@ -264,7 +275,7 @@ fn an_absent_advertisement_is_the_zero_delivery() {
 #[test]
 fn neither_to_wallet_nor_to_issuer_is_malformed() {
     let config = config_with(serde_json::json!({}));
-    assert!(secret_delivery_of(&config).is_err());
+    assert!(delivery_of(&config).is_err());
 }
 
 #[test]
@@ -293,7 +304,7 @@ fn an_encoding_is_absent_base64url_base64_or_hex() {
             entry["encoding"] = serde_json::Value::String(encoding.to_owned());
         }
         let config = config_with(serde_json::json!({"to_wallet": [entry]}));
-        let delivery = secret_delivery_of(&config).expect("parses");
+        let delivery = delivery_of(&config).expect("parses");
         assert!(
             usable(&delivery, &config).is_ok(),
             "the encoding {encoding:?}"
@@ -308,7 +319,7 @@ fn an_encoding_is_absent_base64url_base64_or_hex() {
             "encoding": "quoted-printable",
         }],
     }));
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Encoding))
@@ -468,9 +479,9 @@ fn a_path_follows_appendix_c_for_its_format() {
 
 /// A `hash_commitment` path reads by its credential's format (OpenID4VCI
 /// 1.0 Appendix C), and Appendix A defines the formats: in any other
-/// format, the wallet does not recognise the entry. It refuses the
-/// credential for a `to_wallet` entry, and leaves an optional `to_issuer`
-/// entry out (§4.1).
+/// format, the engine does not recognise the entry. It refuses the
+/// credential for a `to_wallet` entry, and asks the host for a `to_issuer`
+/// entry as one of another type (§3, §4.1).
 #[test]
 fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
     let entry = hash_commitment("sha-256", path(r#"["p"]"#));
@@ -479,7 +490,7 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
         "example_format",
         serde_json::json!({ "to_wallet": [entry.clone()] }),
     );
-    let delivery = secret_delivery_of(&config).expect("parses");
+    let delivery = delivery_of(&config).expect("parses");
     assert_eq!(
         usable(&delivery, &config).map_err(|refusal| refusal.reason),
         Err(UnsupportedReason::ToWallet(Unrecognised::Format))
@@ -487,10 +498,259 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
 
     let config = config_of(
         "example_format",
-        serde_json::json!({ "to_issuer": [entry] }),
+        serde_json::json!({ "to_issuer": [entry.clone()] }),
     );
-    let delivery = secret_delivery_of(&config).expect("parses");
-    assert!(delivery.to_issuer.is_empty(), "{delivery:?}");
-    assert_eq!(delivery.to_issuer_left_out, [Unrecognised::Format]);
+    let delivery = delivery_of(&config).expect("parses");
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry,
+            kind: ValueKind::Other,
+            required: false,
+        }]
+    );
     assert_eq!(usable(&delivery, &config), Ok(()));
+}
+
+// ─── The current text: commitment and claim_value ─────────────────────────
+
+/// nym_auth's `mso_mdoc` form: the doctype whose aes-128 commitments the
+/// wallet opens.
+fn nym_auth(advertisement: Value) -> Value {
+    serde_json::json!({
+        "format": "mso_mdoc",
+        "doctype": "eu.europa.ec.eudi.nym_auth.1",
+        "proof_types_supported": {"jwt": {}},
+        "auxiliary_data_supported": advertisement,
+    })
+}
+
+/// The announcement the nym_auth rulebook requires of an issuer of the
+/// `mso_mdoc` form ("Issuance of the seeds"), verbatim.
+fn rulebook_announcement() -> Value {
+    serde_json::json!({
+        "to_wallet": [ { "type": "commitment", "alg": "aes-128",
+                         "value_digest": { "namespace": "eu.nym_auth.v1", "digest_id": 0 },
+                         "required": true } ],
+        "to_issuer": [ { "type": "commitment", "alg": "aes-128",
+                         "value_digest": { "namespace": "eu.nym_auth.v1", "digest_id": 1 } } ]
+    })
+}
+
+#[test]
+fn the_rulebooks_nym_auth_announcement_is_usable() {
+    let config = nym_auth(rulebook_announcement());
+    let delivery = delivery_of(&config).expect("the announcement parses");
+    assert!(usable(&delivery, &config).is_ok());
+    // §7.1: the opening of bsc is a Secret Value: the response is encrypted,
+    // and each credential comes with the entry.
+    assert!(delivery.require_encryption);
+    assert_eq!(
+        delivery.wallet_commitments,
+        [rulebook_announcement()["to_wallet"][0].clone()]
+    );
+    // §6: the wallet sends psc with the commitment the host computes.
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry: rulebook_announcement()["to_issuer"][0].clone(),
+            kind: ValueKind::Commitment(CommitmentAlg::Aes128),
+            required: false,
+        }]
+    );
+}
+
+#[test]
+fn an_aes_128_commitment_of_an_unknown_type_is_unrecognised() {
+    // §4.1.2: "A Wallet recognizes aes-128 in an entry only when it knows
+    // these constant blocks." Required, it forbids the request (§5).
+    let mut config = nym_auth(rulebook_announcement());
+    config["doctype"] = serde_json::json!("org.example.membership.1");
+    let delivery = delivery_of(&config).expect("parses");
+    assert_eq!(
+        usable(&delivery, &config).map_err(|refusal| refusal.reason),
+        Err(UnsupportedReason::ToWallet(Unrecognised::Alg))
+    );
+    // In to_issuer, the host answers it as an entry of another type (§3).
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry: rulebook_announcement()["to_issuer"][0].clone(),
+            kind: ValueKind::Other,
+            required: false,
+        }]
+    );
+}
+
+/// §4.1.2: "A Wallet recognizes `aes-128` in an entry only when it knows these constant
+/// blocks." nym_auth fixes them for `eu.nym_auth.v1` "in every Credential that carries them,
+/// whatever its type" (nym_auth 0.7, "Issuance of the seeds"): the item layout's `bsc` and `psc`
+/// by `path` in any `docType`, and the decoy-digest layout's digests 0 and 1 by `value_digest`
+/// in nym_auth's `docType`, which that layout requires ("Document type and namespace"). A
+/// required `to_wallet` entry anywhere else forbids the request (§5).
+#[test]
+fn aes_128_is_recognised_at_nyms_seed_locations_alone() {
+    let nym = "eu.europa.ec.eudi.nym_auth.1";
+    let pid = "eu.europa.ec.eudi.pid.1";
+    let at_path =
+        |namespace: &str, element: &str| serde_json::json!({"path": [namespace, element]});
+    let at_digest = |digest_id: u64| serde_json::json!({"value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": digest_id}});
+    let rows = [
+        (nym, at_digest(0), true),
+        (nym, at_digest(1), true),
+        (nym, at_path("eu.nym_auth.v1", "bsc"), true),
+        (pid, at_path("eu.nym_auth.v1", "bsc"), true),
+        (
+            "org.example.membership.1",
+            at_path("eu.nym_auth.v1", "psc"),
+            true,
+        ),
+        (pid, at_digest(0), false),
+        (nym, at_digest(2), false),
+        (
+            nym,
+            at_path("org.example.membership.1", "member_commitment"),
+            false,
+        ),
+        (pid, at_path("eu.nym_auth.v1", "ssc"), false),
+    ];
+    for (doc_type, location, recognised) in rows {
+        let mut entry =
+            serde_json::json!({"type": "commitment", "alg": "aes-128", "required": true});
+        if let (Some(entry), Some(location)) = (entry.as_object_mut(), location.as_object()) {
+            entry.extend(location.clone());
+        }
+        let mut config = nym_auth(serde_json::json!({ "to_wallet": [entry] }));
+        config["doctype"] = serde_json::json!(doc_type);
+        let delivery = delivery_of(&config).expect("parses");
+        let expected = match recognised {
+            true => Ok(()),
+            false => Err(UnsupportedReason::ToWallet(Unrecognised::Alg)),
+        };
+        assert_eq!(
+            usable(&delivery, &config).map_err(|refusal| refusal.reason),
+            expected,
+            "{doc_type} {location}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_current_entry_fails_closed() {
+    let digest = serde_json::json!({ "namespace": "eu.nym_auth.v1", "digest_id": 0 });
+    let rows = [
+        (
+            "both locations",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "path": ["x"], "value_digest": digest}]}),
+        ),
+        (
+            "no location",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256"}]}),
+        ),
+        (
+            "a value_digest without its id",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "value_digest": {"namespace": "eu.nym_auth.v1"}}]}),
+        ),
+        (
+            "an opening in metadata",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "value_digest": digest, "opening": "AA"}]}),
+        ),
+        (
+            "a commitment in metadata",
+            serde_json::json!({"to_issuer": [{"type": "commitment", "alg": "sha-256", "value_digest": digest, "commitment": "AA"}]}),
+        ),
+        (
+            "a claim_value to the wallet",
+            serde_json::json!({"to_wallet": [{"type": "claim_value", "path": ["eu.nym_auth.v1", "x"]}]}),
+        ),
+        (
+            "a claim_value's value in metadata",
+            serde_json::json!({"to_issuer": [{"type": "claim_value", "path": ["eu.nym_auth.v1", "x"], "value": 1}]}),
+        ),
+        (
+            "two entries at one location",
+            serde_json::json!({"to_issuer": [{"type": "commitment", "alg": "sha-256", "value_digest": digest}, {"type": "commitment", "alg": "aes-128", "value_digest": digest}]}),
+        ),
+    ];
+    for (row, advertisement) in rows {
+        assert!(delivery_of(&nym_auth(advertisement)).is_err(), "{row}");
+    }
+}
+
+#[test]
+fn the_sent_entries_carry_the_hosts_values() {
+    let commitment = serde_json::json!({"type": "commitment", "alg": "aes-128",
+        "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 1}, "required": true});
+    let claim = serde_json::json!({"type": "claim_value", "path": ["eu.nym_auth.v1", "member_id"]});
+    let future = serde_json::json!({"type": "future_scheme", "purpose": "x"});
+    let asked = [
+        IssuerValue {
+            entry: commitment.clone(),
+            kind: ValueKind::Commitment(CommitmentAlg::Aes128),
+            required: true,
+        },
+        IssuerValue {
+            entry: claim.clone(),
+            kind: ValueKind::ClaimValue,
+            required: false,
+        },
+        IssuerValue {
+            entry: future.clone(),
+            kind: ValueKind::Other,
+            required: false,
+        },
+    ];
+    let value = |entry: &Value, value: Value| engine_ports::AuxiliaryDataValue {
+        entry: entry.clone(),
+        value,
+    };
+    // The nym_auth 0.7 vector's psc, two AES blocks.
+    let psc = "tAJ7K_o1SkieGdq8ptFFmkss43UxmfwJclJkzEa3Tfc";
+    // §6.5: the sent entry matches the advertised one but for `required`.
+    assert_eq!(
+        sent_entries(&asked, &[value(&commitment, serde_json::json!(psc))]),
+        Ok(vec![
+            serde_json::json!({"type": "commitment", "alg": "aes-128",
+            "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 1},
+            "commitment": psc})
+        ])
+    );
+    let other = serde_json::json!({"type": "commitment", "alg": "sha-256", "path": ["y"]});
+    let rows = [
+        (
+            vec![value(&other, serde_json::json!(psc))],
+            AuxValueError::Unasked,
+        ),
+        (
+            vec![
+                value(&commitment, serde_json::json!(psc)),
+                value(&commitment, serde_json::json!(psc)),
+            ],
+            AuxValueError::Twice,
+        ),
+        (
+            vec![value(&claim, serde_json::json!("M-1"))],
+            AuxValueError::RequiredMissing,
+        ),
+        (
+            vec![value(&commitment, serde_json::json!("AAAA"))],
+            AuxValueError::Commitment,
+        ),
+        (
+            vec![value(&commitment, serde_json::json!(format!("{psc}=")))],
+            AuxValueError::Commitment,
+        ),
+        // §6.5, step 3: the issuer matches the advertised parameters, so the host adds members
+        // and changes none.
+        (
+            vec![
+                value(&commitment, serde_json::json!(psc)),
+                value(&future, serde_json::json!({"purpose": "y"})),
+            ],
+            AuxValueError::OtherMembers,
+        ),
+    ];
+    for (values, refusal) in rows {
+        assert_eq!(sent_entries(&asked, &values), Err(refusal));
+    }
 }

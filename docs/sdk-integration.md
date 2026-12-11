@@ -157,6 +157,247 @@ browser's `fetch` as the `HttpClient` and the browser's consent dialog as
 the `Host`. The wallet-frontend already uses the wallet-core presentation
 crates in WASM; the engine core joins them in the same module.
 
+### The presentation core's path: what an app implements
+
+`create_engine_with_presentation` runs each presentation on the presentation core's path (design
+§10.4). `create_engine_with_proofs` adds the `zkp_req` format. An engine built with
+`create_engine` keeps every presentation on the engine's own flow. Each constructor throws
+`SdkException.Cannot` when the engine cannot be built, such as for an unknown `consent_check`.
+
+```kotlin
+val engine = createEngineWithPresentation(EngineConfig(...), http, host, pdp, AppPresentationHost())
+```
+
+An app adds four parts to what it implements for `create_engine`:
+
+1. **The HTTP answer's headers.** `HttpResponse.headers` carries the response's header fields.
+   The core path reads the `Content-Type` of a Request Object (RFC 9101 §5.2.3). Without it,
+   every request by reference ends with "another media type".
+2. **A `PresentationHost`.** It answers four asks. Each ask and each answer is JSON text in
+   engine-ports' serde shape (`crates/engine-ports/src/presentation.rs`).
+3. **The signature of each presentation.** `Host.requestSign` signs `to_sign` with the holder key
+   of the credential `key_id` names. `key_id` is the credential's id in the wallet the app
+   answered. For ES256 the answer is `r ‖ s`, 64 bytes (RFC 7518 §3.4).
+4. **The wording.** The app supplies every text of the consent screens (below).
+
+| Ask | In | Out |
+| --- | --- | --- |
+| `requestWallet` | `{flow_id}` | `{credentials, wording, paso?, issuer_trust_store?}` |
+| `requestCoreConsent` | `{flow_id, consents}`: siros-consent-ui's screens | `{ids}`: the option ids the End-User chose |
+| `requestAuthentication` | `{flow_id, need}`: `presence` or `strong` | `{completed_at, factors}`, each factor `{category: "knowledge" \| "possession" \| "inherence", ...}` |
+| `requestAct` | `{flow_id, error, recipient}`: a held error | `{act}`: `return` or `dismiss` |
+
+Each callback throws `SdkException`. The engine reads any other exception as
+`SdkException.Internal`. `SdkException.Declined` is the End-User's decline or cancellation. The engine then
+answers the Verifier `access_denied` (OpenID4VP 1.0 §8.5). On `requestAct` a decline dismisses the
+held error, and nothing goes to the Verifier. An ask the app cannot answer throws
+`SdkException.Cannot`, and the flow ends with an error, on every ask.
+
+The flow start carries the link as a string, or its query members as an object, as
+`SirosWallet.startPresentation` sends them. Members with a `request_uri` and a `client_id`, or
+with a `client_id` under the `redirect_uri` prefix, run on the core path. Any other parameter form
+runs on the engine's own flow. An object with `origin` is
+a Digital Credentials API request.
+
+#### The registration
+
+`requestWallet` answers each held credential as `register_credential` registers it, at each
+ask:
+
+```kotlin
+val credentials = store.all().flatMap { held ->
+    val registration = registerCredential(
+        StoredCredential(
+            id = held.id,                 // the id requestSign's key_id names
+            format = held.format,         // dc+sd-jwt, vc+sd-jwt or mso_mdoc
+            data = held.data,             // the compact SD-JWT, or the base64url mdoc
+            keyId = held.keyId,           // the holder key, when the app holds it
+            typeMetadata = held.typeMetadata,
+        ),
+        trustStore,                       // siros-trust's record, or null
+        Instant.now().epochSecond,
+    )
+    when (registration) {
+        is Registration.Registered -> registration.credentials
+        is Registration.Unusable -> emptyList()  // registration.reason names the broken rule
+        null -> emptyList()
+    }
+}
+```
+
+- `null` marks a format the core path reads none of. The app leaves that credential out, and
+  also each credential its status check revokes.
+- `Unusable` marks a credential that does not register, with the reason. An Issuer-signed `typ`
+  other than `dc+sd-jwt` and `vc+sd-jwt` is one case. The app leaves that credential out, and
+  the other credentials register.
+- `Registered` holds the credential under each format it presents in, all of one id (nym_auth
+  rulebook, "Non-disclosure"):
+  - a credential of the nym_auth `docType` under `zkp_req` alone, so no `mso_mdoc` query
+    presents it;
+  - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
+    `mso_mdoc` and `zkp_req`. An `mso_mdoc` query for `bsc` or `psc` is refused.
+- The registration computes `bound`, the Trusted Authorities values and `usable`. The trust store
+  is siros-trust's record: an array of `{type, value, certificates}`.
+- The display metadata the app resolved is optional: SD-JWT VC Type Metadata and `extends`, and
+  OpenID4VCI's issuer `display` and `credential_metadata`.
+- A PaSO Credential holds its signed credential metadata JWT (PaSO Proof Metadata §4). The app
+  adds it to the registration's `documents` under the key `paso.jwt`, its content the base64url
+  of `{"jwt", "served_from", "iss", "keys"?}`: the JWT as served, the URL that served it, the
+  Credential Issuer Identifier, and the issuer's key set by `kid` for an issuer without an `x5c`
+  chain. The core path verifies the JWT at each `requestWallet` answer (§6, §7). A JWT that fails
+  a step leaves its credential out of the flow: the flow reports `credential_excluded` with the
+  credential and the step.
+- An SCA attestation's Type Metadata (TS12 §4.1) carries its `transaction_data_types`. The
+  registration then writes the `ts12` document, and the core path presents TS12's four types for
+  the credential. The app resolves each `claims_uri` and `ui_labels_uri` into its member before it
+  registers. A member left unresolved, or a definition that breaks TS12 §3.3, gives the reserving
+  `ts12` document, which lists no type: `Registered`'s `refused` holds the form `ts12` and the
+  rule. The credential stays reserved for TS12's entries and answers none, because an SCA
+  attestation is "exclusively used in presentation scenarios where transaction data is present"
+  (rb-sca-iban §9).
+- An item-layout mdoc of another `docType` registers under `mso_mdoc` and `zkp_req`. Its
+  `zkp_req` form asks ES256 under the device key, which the nym_auth rulebook requires on P-256
+  ("Item layout"). Another device key leaves that form out: `Registered`'s `refused` holds the
+  form `zkp_req` and the rule, and the credential presents under `mso_mdoc`.
+
+#### The wording
+
+The app owns every text. The design states it: "The core gets no say on what gets said (the
+owner): the wallet provides every message's text in every locale, English included, outside the
+core" (`docs/wallet-core-design.md` §4.14, "Where the texts live"). AGENTS.md's "Wording" rule
+adds: "A crate ships no End-User text in any language." So the SDK ships no wording.
+
+`wording` holds `locales`, BCP 47 tags preferred first, and `sources`, MessageFormat 2 resources
+loaded in order:
+
+1. each locale's formats module, which siros-cldr writes from CLDR 49.0.0;
+2. the statements of the screens: 74 ids;
+3. the errors: 784 ids, each under `err.`.
+
+The rows are each crate's `#[message(id` and `#[explain(id` attributes that the SDK links:
+
+| Scope | Statements | Errors |
+| --- | --- | --- |
+| `openid4vp` | 15 | 305 |
+| `paso` | 49 | 135 |
+| `zkp` | 10 | 13 |
+| `mdoc` | | 109 |
+| `i18n` | | 72 |
+| `sdjwt` | | 71 |
+| `syntax` | | 26 |
+| `ts12` | | 19 |
+| `x509` | | 13 |
+| `did` | | 11 |
+| `consent_ui` | | 8 |
+| `engine_oid4vp`, `direct_post` | | 1 each |
+
+The minimal complete set in English holds four reviewed resources and the app's errors:
+- `crates/siros-testkit/locales/cldr/en.mf2`, the formats;
+- `crates/siros-testkit/locales/en/openid4vp.mf2`, `paso.mf2` and `zkp.mf2`, which word each
+  statement;
+- a module the app writes for the 784 error ids.
+
+The test app words no error: its tests word each error row themselves. An app proves its wording
+complete with siros-i18n's `Context::check`, under the features `siros-i18n/check` and
+`siros-explain/check`. That check runs in a Rust test that links engine-adapter-sdk, as
+`crates/siros-integration/tests/texts.rs` runs it for the workspace. A text the wording lacks
+fails the step that shows it.
+
+#### `zkp_req`
+
+`create_engine_with_proofs` adds a `ProofHost` beside the `PresentationHost`. The presentation
+core then answers `zkp_req` queries.
+
+| Ask | In | Out |
+| --- | --- | --- |
+| `requestSeed` | `{flow_id, credential_id}` | `{secret_seed}`: the 16 bytes the issuer delivered, base64url |
+| `requestProof` | `{flow_id, credential_id, job}` | `{answer}`: the prover's answer, base64url |
+
+`job` and `answer` are siros-zkp-catalogues' wire form (its `wire` module): deterministic CBOR
+maps. The SDK exports their reader and writer:
+
+- `decodeProofJob(job)` reads the job into a `ProofJob` record. It checks the job as the wallet's
+  chain does: the credential at `proof_time`, the seed's opening and the device signature. The
+  record holds the statement and the witness, with 0.7's committed `birth_date`.
+- `encodeProofAnswer(answer)` writes `ProofAnswer.Proved(zkProof, pseudonym)` or
+  `ProofAnswer.Refused(refusal)`.
+- A job that does not read throws `ProofWireException.JobUnread`. Its `refusal` is the answer the
+  prover gives.
+
+The engine asks the seed after the End-User authenticated. It asks the proof after the device key
+signed through `requestSign`. The app proves on its own worker and answers when the proof is
+made; the engine awaits it. A declined `requestSeed` answers `access_denied`, as a cancelled
+signature does.
+
+```kotlin
+class AppProofHost(private val keystore: SeedStore, private val prover: NymAuthProver) : ProofHost {
+    override suspend fun requestSeed(params: String): String {
+        val ask = JSONObject(params)
+        val seed = keystore.seed(ask.getString("credential_id"))   // a prompt may unlock it
+        return JSONObject().put("secret_seed", base64Url(seed)).toString()
+    }
+
+    override suspend fun requestProof(params: String): String {
+        val ask = JSONObject(params)
+        val answer = withContext(Dispatchers.Default) {
+            try {
+                val job = decodeProofJob(base64UrlDecode(ask.getString("job")))
+                val (zkProof, pseudonym) = prover.prove(job)
+                encodeProofAnswer(ProofAnswer.Proved(zkProof, pseudonym))
+            } catch (unread: ProofWireException.JobUnread) {
+                encodeProofAnswer(ProofAnswer.Refused(unread.refusal))
+            }
+        }
+        return JSONObject().put("answer", base64Url(answer)).toString()
+    }
+}
+
+val engine = createEngineWithProofs(config, http, host, pdp, presentation, AppProofHost(store, prover))
+```
+
+```swift
+final class AppProofHost: ProofHost {
+    func requestSeed(params: String) async throws -> String {
+        let ask = try JSONDecoder().decode(SeedAsk.self, from: Data(params.utf8))
+        let seed = try await keystore.seed(for: ask.credential_id)
+        return try encode(["secret_seed": seed.base64URL])
+    }
+
+    func requestProof(params: String) async throws -> String {
+        let ask = try JSONDecoder().decode(ProofAsk.self, from: Data(params.utf8))
+        let answer: Data
+        do {
+            let job = try decodeProofJob(job: Data(base64URL: ask.job))
+            let proof = try await prover.prove(job)
+            answer = try encodeProofAnswer(answer: .proved(zkProof: proof.zkProof,
+                                                            pseudonym: proof.pseudonym))
+        } catch let ProofWireError.JobUnread(_, refusal) {
+            answer = try encodeProofAnswer(answer: .refused(refusal: refusal))
+        }
+        return try encode(["answer": answer.base64URL])
+    }
+}
+
+let engine = try createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
+                                        presentation: presentation, proofs: AppProofHost())
+```
+
+An engine created without a `ProofHost` runs a request with a `zkp_req` query on the engine's own
+flow, which asks the app's `requestVp` as before.
+
+### The issuance asks
+
+An `IssuanceHost`, given as a constructor's optional `issuance` argument, answers three issuance
+asks. Each ask and answer is JSON text in engine-ports' serde shape:
+- `requestKeyAttestation`: the Key Attestation of fresh WSCD keys for an `attestation` key proof
+  (OpenID4VCI 1.0 Appendix F.3);
+- `requestHolderCommitment`: the `psc` of the SIROS `org.siros.holder_commitments` extension;
+- `requestAuxiliaryData`: the values of the `to_issuer` Credential Auxiliary Data entries, such
+  as nym_auth's `psc` commitment.
+
+An engine without an `IssuanceHost` answers each ask `Unsupported`. A configuration that needs
+the answer then fails, and an optional auxiliary-data entry goes unsent.
+
 ## What the SDKs need from us
 
 | What | Crate | Status |

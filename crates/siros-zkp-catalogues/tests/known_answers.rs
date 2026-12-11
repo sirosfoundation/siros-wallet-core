@@ -7,15 +7,15 @@
     clippy::indexing_slicing
 )]
 
+use ciborium::Value as CborValue;
 use serde_json::Value;
-use siros_codec::date::Date;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_dcql::DocType;
-use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
-use siros_oid4vp::ClientId;
-use siros_oid4vp::{Handover, JwkThumbprint};
+use sha2::{Digest, Sha256};
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType};
+use siros_mdoc::SessionTranscript;
+use siros_openid4vp::ids::ClientId;
 use siros_zkp_catalogues::age::{AgeRange, Bound, Bounds};
 use siros_zkp_catalogues::catalogue::Config;
+use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::verifier_id::{
     pseudonym_sha256, verifier_input, Intermediary, ProverInput, VerifierId,
 };
@@ -43,11 +43,11 @@ fn hex(text: &str) -> Vec<u8> {
 /// e2: the digest of the data the device key signs, with no `DeviceSigned` element.
 fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> Vec<u8> {
     device_signing_input(
-        &SessionTranscript::new(session_transcript.to_vec()),
+        &SessionTranscript::decode(session_transcript.to_vec()).unwrap(),
         &DocType::new(doc_type),
         &DeviceNameSpaces::empty(),
-        SignatureAlgorithm::Es256,
     )
+    .unwrap()
     .digest()
     .as_bytes()
     .to_vec()
@@ -201,6 +201,25 @@ fn pseudonym_vectors() {
     }
 }
 
+/// B.2.6's `SessionTranscript = [null, null, [name, bstr SHA-256(CBOR(info))]]`, the CDDL written
+/// with ciborium: the vectors state a thumbprint of no key, which only a key makes in the core.
+fn session_transcript(name: &str, info: Vec<CborValue>) -> Vec<u8> {
+    let cbor = |value: &CborValue| {
+        let mut out = Vec::new();
+        ciborium::into_writer(value, &mut out).unwrap();
+        out
+    };
+    let hash = Sha256::digest(cbor(&CborValue::Array(info))).to_vec();
+    cbor(&CborValue::Array(vec![
+        CborValue::Null,
+        CborValue::Null,
+        CborValue::Array(vec![
+            CborValue::Text(name.to_owned()),
+            CborValue::Bytes(hash),
+        ]),
+    ]))
+}
+
 /// The SessionTranscript of both channels and e2, against the challenge vectors the provers
 /// share (OpenID4VP 1.0, B.2.6; system rulebooks, Section 5).
 #[test]
@@ -208,14 +227,15 @@ fn session_vectors() {
     let v = vectors("session.json");
     for e in v["redirect"].as_array().unwrap() {
         let s = |k: &str| e[k].as_str().unwrap();
-        let thumbprint = JwkThumbprint::new(hex(s("jwk_thumbprint_hex")).try_into().unwrap());
-        let handover = Handover::redirect(
-            s("client_id"),
-            s("nonce"),
-            Some(&thumbprint),
-            s("response_uri"),
+        let transcript = session_transcript(
+            "OpenID4VPHandover",
+            vec![
+                CborValue::Text(s("client_id").to_owned()),
+                CborValue::Text(s("nonce").to_owned()),
+                CborValue::Bytes(hex(s("jwk_thumbprint_hex"))),
+                CborValue::Text(s("response_uri").to_owned()),
+            ],
         );
-        let transcript = handover.session_transcript();
         assert_eq!(
             transcript,
             hex(s("session_transcript_hex")),
@@ -239,9 +259,15 @@ fn session_vectors() {
             s("name")
         );
         if let Some(thumbprint) = e["jwk_thumbprint_hex"].as_str() {
-            let thumbprint = JwkThumbprint::new(hex(thumbprint).try_into().unwrap());
-            let handover = Handover::dc_api(s("origin"), s("nonce"), Some(&thumbprint));
-            assert_eq!(handover.session_transcript(), transcript, "{}", s("name"));
+            let core = session_transcript(
+                "OpenID4VPDCAPIHandover",
+                vec![
+                    CborValue::Text(s("origin").to_owned()),
+                    CborValue::Text(s("nonce").to_owned()),
+                    CborValue::Bytes(hex(thumbprint)),
+                ],
+            );
+            assert_eq!(core, transcript, "{}", s("name"));
         }
     }
     for e in v["transcript_only"].as_array().unwrap() {

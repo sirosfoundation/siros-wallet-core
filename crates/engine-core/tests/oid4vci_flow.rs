@@ -33,20 +33,35 @@ mod auth_code_flow_tests {
     struct MemKv(Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>);
     #[async_trait::async_trait]
     impl KeyValue for MemKv {
-        async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-            self.0.lock().ok()?.get(key).map(|v| KeyValueEntry {
-                value: v.clone(),
-                ttl_secs: None,
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+            Ok({
+                self.0
+                    .lock()
+                    .map_err(|e| engine_ports::KeyValueError(e.to_string()))?
+                    .get(key)
+                    .map(|v| KeyValueEntry {
+                        value: v.clone(),
+                        ttl_secs: None,
+                    })
             })
         }
-        async fn put(&self, key: &str, entry: KeyValueEntry) {
+        async fn put(
+            &self,
+            key: &str,
+            entry: KeyValueEntry,
+        ) -> Result<(), engine_ports::KeyValueError> {
             self.0
                 .lock()
                 .map(|mut m| m.insert(key.to_owned(), entry.value))
                 .ok();
+            Ok(())
         }
-        async fn delete(&self, key: &str) {
+        async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().map(|mut m| m.remove(key)).ok();
+            Ok(())
         }
     }
 
@@ -260,6 +275,10 @@ mod auth_code_flow_tests {
                 consent_check: engine_ports::ConsentCheckMode::Warn,
                 registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: require_iss,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
@@ -470,15 +489,23 @@ mod auth_code_flow_tests {
         // #105: the answer may arrive on ANOTHER flow than the one
         // that stashed the grant — the openid4vp login the consent
         // opened. The state correlates it back: the handoff indexes
-        // the state to the owning flow, beside the stash itself.
+        // the state to the owning flow and its session, beside the stash
+        // itself. The context names no session, so the index lies under
+        // the empty owner key.
         let state = stash_valid_state().await;
         let entry = ctx
             .ports
             .kv
-            .get(&format!("oid4vci:auth-code-state:{state}"))
+            .get(&format!("oid4vci:auth-code-state:0::{state}"))
             .await
+            .expect("the store answers")
             .expect("the state index");
-        assert_eq!(entry.value, b"flow-1".to_vec());
+        let owner: serde_json::Value =
+            serde_json::from_slice(&entry.value).expect("the index holds JSON");
+        assert_eq!(
+            owner,
+            serde_json::json!({ "session": "", "flow": "flow-1" })
+        );
     }
 
     // ── The RFC 9207 `iss` gate (go-wallet-backend#551's rule, the FAPI2
@@ -782,24 +809,35 @@ mod renewal_flow_tests {
     struct MemKv(Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>);
     #[async_trait::async_trait]
     impl engine_ports::KeyValue for MemKv {
-        async fn get(&self, key: &str) -> Option<engine_ports::KeyValueEntry> {
-            self.0
-                .lock()
-                .ok()?
-                .get(key)
-                .map(|v| engine_ports::KeyValueEntry {
-                    value: v.clone(),
-                    ttl_secs: None,
-                })
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+            Ok({
+                self.0
+                    .lock()
+                    .map_err(|e| engine_ports::KeyValueError(e.to_string()))?
+                    .get(key)
+                    .map(|v| engine_ports::KeyValueEntry {
+                        value: v.clone(),
+                        ttl_secs: None,
+                    })
+            })
         }
-        async fn put(&self, key: &str, entry: engine_ports::KeyValueEntry) {
+        async fn put(
+            &self,
+            key: &str,
+            entry: engine_ports::KeyValueEntry,
+        ) -> Result<(), engine_ports::KeyValueError> {
             self.0
                 .lock()
                 .map(|mut m| m.insert(key.to_owned(), entry.value))
                 .ok();
+            Ok(())
         }
-        async fn delete(&self, key: &str) {
+        async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().map(|mut m| m.remove(key)).ok();
+            Ok(())
         }
     }
 
@@ -863,6 +901,10 @@ mod renewal_flow_tests {
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),
                 require_authorization_response_issuer: false,
+                metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+                request_encryption:
+                    engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+                issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             }),
             peer,
             request_context: wmp_core::context::RequestContext::default(),

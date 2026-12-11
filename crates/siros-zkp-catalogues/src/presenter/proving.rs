@@ -3,12 +3,9 @@
 
 use std::fmt;
 
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::signature::Signature;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_mdoc::{
-    device_signing_input, signature_verifies, DeviceNameSpaces, SessionTranscript, SigStructure,
-};
+use crate::signature::{verifies, Signature};
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, SigStructure};
+use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_req::{
     PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
 };
@@ -17,7 +14,8 @@ use super::answer::{Answer, Unanswerable};
 use super::Session;
 use crate::age::Unencodable;
 use crate::attestation::{OpenedSeed, UsableAttestation};
-use crate::catalogue::{nym_auth_doc_type, Item, NymAuthQuery};
+use crate::catalogue::{Item, NymAuthQuery};
+use crate::catalogue::{Prf, Pseudonym};
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::prover::{
     ProofJob, ProofOutput, Prover, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
@@ -25,7 +23,10 @@ use crate::prover::{
 use crate::request::NymAuthRequest;
 use crate::rulebook::NymAuthRulebook;
 use crate::system::{pair_code, NymAuthSystem, Unsupported};
-use crate::verifier_id::{pseudonym_sha256, verifier_input, ProverInput, PseudonymValue};
+use crate::verifier_id::{
+    aes_block, pseudonym_aes128, pseudonym_sha256, verifier_input, ProverInput, PseudonymValue,
+    VerifierInput,
+};
 
 /// Why no presentation was made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +46,8 @@ pub enum ProveError {
     PseudonymMismatch,
     /// The prover's `zk_proof` breaks the proof backend's length rules.
     ZkProofLength,
+    /// The SessionTranscript or `Proof` does not encode as CBOR.
+    Encoding,
 }
 
 impl ProveError {
@@ -66,6 +69,22 @@ impl ProveError {
             Self::Prover(e) => e.code(),
             Self::PseudonymMismatch => "pseudonym_mismatch",
             Self::ZkProofLength => "zk_proof_length",
+            Self::Encoding => "presentation_unencodable",
+        }
+    }
+}
+
+/// A prover's refusal: `credential_form` rejects the credential (system rulebooks, Section 9),
+/// and every other refusal is the prover's.
+impl From<ProverFailure> for ProveError {
+    fn from(failure: ProverFailure) -> Self {
+        match failure {
+            ProverFailure::CredentialForm => {
+                Self::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
+            }
+            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
+                Self::Prover(failure)
+            }
         }
     }
 }
@@ -75,6 +94,9 @@ impl From<Unanswerable> for ProveError {
         match e {
             Unanswerable::OtherQuery => Self::OtherQuery,
             Unanswerable::ProofDate => Self::ProofDate,
+            Unanswerable::Layout => {
+                Self::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
+            }
             Unanswerable::Failed(errors) => Self::Rejected(errors),
         }
     }
@@ -110,14 +132,14 @@ impl Prepared {
         build(answer, request.session())
     }
 
-    /// The statement of `answer` in `session` — the `Prepared` of a host
-    /// that holds the engine's verified facts (the `Handover` and the
-    /// `verifier_id`) rather than the engine's own
-    /// [`VerifiedRequest`](siros_oid4vp::VerifiedRequest): the wasm
-    /// presenter's entry (the hidden web wallet, #45). The session is the
-    /// engine-validated request's — the engine's trust gates stay the
-    /// authority; this constructor only skips the re-borrow, it validates
-    /// nothing.
+    /// The statement of `answer` in `session`: the `Prepared` of a host that holds the
+    /// session's verified facts (its SessionTranscript and `verifier_id`) in place of the
+    /// authenticated request, such as the wasm presenter (#45). The host's request validation
+    /// stays the authority; this constructor validates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ProveError::NotUsable`] for an `age_check` bound the system does not encode.
     pub fn in_session(answer: Answer<'_>, session: &Session) -> Result<Self, ProveError> {
         build(answer, session)
     }
@@ -127,13 +149,17 @@ impl Prepared {
 fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> {
     let (pair, attestation, seed) = answer.into_parts();
     let pseudonym_item = pair.pseudonym().pseudonym;
-    let session_transcript = SessionTranscript::new(session.handover.session_transcript());
+    let session_transcript = session.transcript.clone();
     let data_to_sign = device_signing_input(
         &session_transcript,
-        &nym_auth_doc_type(),
+        &pair
+            .option()
+            .query()
+            .doc_type()
+            .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?,
         &DeviceNameSpaces::empty(),
-        SignatureAlgorithm::Es256,
-    );
+    )
+    .map_err(|_| ProveError::Encoding)?;
     let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
         ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
     })?;
@@ -148,12 +174,14 @@ fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> 
         session_transcript,
         challenge_digest: data_to_sign.digest(),
     };
-    let pseudonym = pseudonym_sha256(
-        pseudonym_item.config(),
+    let pseudonym = pseudonym_value(
+        pseudonym_item,
         seed.secret_seed(),
-        &ProverInput::ZEROS,
         &statement.verifier_input,
-    );
+    )
+    .ok_or(ProveError::NotUsable(PairRefusal::Unsupported(
+        Unsupported::Prf,
+    )))?;
     let option = pair.option();
     let results = results(option.query(), option.option(), &pseudonym);
     Ok(Prepared {
@@ -165,6 +193,29 @@ fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> 
         results,
         pseudonym,
     })
+}
+
+/// The pseudonym of `pseudonym` over the seed and `verifier_input`, by its PRF: `sha-256`
+/// (rulebook 0.5) or `aes-128` (nym_auth 0.7), each with the `prover_input` of the `ssc`
+/// configurations. `None` for `hashdh-bls12381g1`, which no mdoc system computes.
+pub(crate) fn pseudonym_value(
+    pseudonym: &Pseudonym,
+    seed: &[u8; 16],
+    verifier_input: &VerifierInput,
+) -> Option<PseudonymValue> {
+    match pseudonym.prf() {
+        Prf::Sha256 => Some(pseudonym_sha256(
+            pseudonym.config(),
+            seed,
+            &ProverInput::ZEROS,
+            verifier_input,
+        )),
+        Prf::Aes128 => Some(pseudonym_aes128(
+            seed,
+            &aes_block(pseudonym.config(), &ProverInput::ZEROS, verifier_input),
+        )),
+        Prf::HashdhBls12381G1 => None,
+    }
 }
 
 /// `results`: the pseudonym under its handle, `true` under the handle of a function without a
@@ -214,15 +265,15 @@ impl Prepared {
         &self,
         device_signature: &Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
-        let device_key = self.attestation.credential().mdoc().device_key();
-        if !signature_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
+        let device_key = self.attestation.credential().attested().device_key();
+        if !verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
                 CredentialCode::DeviceBinding,
             )]));
         }
         Ok(ProofJob::new(
             self.statement.clone(),
-            self.attestation.credential().mdoc().clone(),
+            self.attestation.credential().attested().clone(),
             self.seed.clone(),
             device_signature.clone(),
         ))
@@ -264,7 +315,7 @@ impl Prepared {
             system_id: self.statement.system.id(),
             proof_backend: self.statement.proof_backend.clone(),
             req_set: self.req_set,
-            proof: envelope.encode(),
+            proof: envelope.encode().map_err(|_| ProveError::Encoding)?,
             results: self.results.clone(),
         })
     }
@@ -282,14 +333,7 @@ impl Prepared {
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
-        let output = prover.prove(&job).map_err(|failure| match failure {
-            ProverFailure::CredentialForm => {
-                ProveError::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
-            }
-            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
-                ProveError::Prover(failure)
-            }
-        })?;
+        let output = prover.prove(&job)?;
         self.assemble(&output)
     }
 }

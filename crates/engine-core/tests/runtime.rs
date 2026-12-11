@@ -168,20 +168,31 @@ fn noop_ports() -> Ports {
     struct MemoryKv(parking_lot::Mutex<FxHashMap<String, Vec<u8>>>);
     #[async_trait::async_trait]
     impl engine_ports::KeyValue for MemoryKv {
-        async fn get(&self, key: &str) -> Option<engine_ports::KeyValueEntry> {
-            self.0
-                .lock()
-                .get(key)
-                .map(|value| engine_ports::KeyValueEntry {
-                    value: value.clone(),
-                    ttl_secs: None,
-                })
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+            Ok({
+                self.0
+                    .lock()
+                    .get(key)
+                    .map(|value| engine_ports::KeyValueEntry {
+                        value: value.clone(),
+                        ttl_secs: None,
+                    })
+            })
         }
-        async fn put(&self, key: &str, entry: engine_ports::KeyValueEntry) {
+        async fn put(
+            &self,
+            key: &str,
+            entry: engine_ports::KeyValueEntry,
+        ) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().insert(key.to_owned(), entry.value);
+            Ok(())
         }
-        async fn delete(&self, key: &str) {
+        async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().remove(key);
+            Ok(())
         }
     }
     struct NoopTelemetry;
@@ -199,6 +210,9 @@ fn noop_ports() -> Ports {
         consent_check: engine_ports::ConsentCheckMode::Warn,
         registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
+        metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+        issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
         notifications: std::sync::Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
         ),
@@ -487,18 +501,36 @@ async fn an_authorization_answer_routes_to_the_flow_the_state_names() {
         .await
         .expect("start the vehicle");
 
-    // The stash's state index → the owner (#105's correlation).
-    runtime
-        .ports()
-        .kv
-        .put(
-            "oid4vci:auth-code-state:the-stashed-state",
+    // The owner's stash, which waits for the state, and the state index
+    // → the owner (#105's correlation). The request names no session, so
+    // the index lies under the empty owner key.
+    let kv = runtime.ports().kv.clone();
+    for (key, value) in [
+        (
+            "oid4vci:auth-code:0::owner-1",
+            serde_json::json!({
+                "code_verifier": "the-verifier",
+                "state": "the-stashed-state",
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "the-client",
+                "offer_params": {},
+            }),
+        ),
+        (
+            "oid4vci:auth-code-state:0::the-stashed-state",
+            serde_json::json!({ "session": "", "flow": "owner-1" }),
+        ),
+    ] {
+        kv.put(
+            key,
             engine_ports::KeyValueEntry {
-                value: b"owner-1".to_vec(),
+                value: value.to_string().into_bytes(),
                 ttl_secs: Some(600),
             },
         )
-        .await;
+        .await
+        .expect("the store holds it");
+    }
 
     // The client answers the LOGIN flow; the state names the owner.
     let result = runtime
@@ -567,4 +599,129 @@ async fn an_answer_whose_state_names_no_stash_stays_on_its_own_flow() {
         matches!(err, HandlerError::Rpc(ref e) if e.code == wmp_core::error::ERR_METHOD_NOT_FOUND),
         "the family's own refusal, not a route: {err:?}"
     );
+}
+
+/// A request in the session `id` of the principal `owner`.
+fn owned_request(id: &str, owner: &str) -> RequestContext {
+    RequestContext {
+        session: Some(wmp_core::session::Session {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            ..wmp_core::session::Session::default()
+        }),
+        ..RequestContext::default()
+    }
+}
+
+/// An authorization answer to the flow `flow` with `state`.
+fn authorization_answer(flow: &str, state: &str) -> FlowActionParams {
+    FlowActionParams {
+        wmp: wmp_core::types::Metadata::default(),
+        flow_id: flow.to_owned(),
+        action: "authorization_complete".to_owned(),
+        params: raw_action_params(serde_json::json!({ "code": "the-code", "state": state })),
+    }
+}
+
+/// The state index maps a spent `state` to a flow whose stash waits for another `state`. An answer
+/// with the spent state from another session of the owner moves nothing. It gets the
+/// unknown-`state` answer, byte for byte, and each record of the flow stays as it was.
+#[tokio::test]
+async fn an_answer_with_a_state_its_flow_no_longer_waits_for_moves_nothing() {
+    let runtime = test_runtime();
+    runtime.register(Arc::new(EchoFlow)).expect("register");
+    let start = owned_request("ses-a", "/alice");
+    runtime
+        .start_flow(
+            &start,
+            &FlowStartParams {
+                wmp: wmp_core::types::Metadata::default(),
+                flow_type: "echo".to_owned(),
+                flow_id: "flow-w".to_owned(),
+                params: None,
+                timeout: None,
+            },
+        )
+        .await
+        .expect("the flow starts");
+
+    // The flow's stash waits for the current state. The index still maps the spent state to the
+    // flow.
+    let kv = runtime.ports().kv.clone();
+    for (key, value) in [
+        (
+            "oid4vci:auth-code:5:ses-a:flow-w",
+            serde_json::json!({
+                "code_verifier": "the-verifier",
+                "state": "the-current-state",
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "the-client",
+                "offer_params": {},
+            }),
+        ),
+        (
+            "oid4vci:auth-code-state:6:/alice:the-spent-state",
+            serde_json::json!({ "session": "ses-a", "flow": "flow-w" }),
+        ),
+    ] {
+        kv.put(
+            key,
+            engine_ports::KeyValueEntry {
+                value: value.to_string().into_bytes(),
+                ttl_secs: Some(600),
+            },
+        )
+        .await
+        .expect("the store holds it");
+    }
+    let records = [
+        "oid4vci:auth-code:5:ses-a:flow-w",
+        "oid4vci:auth-code-state:6:/alice:the-spent-state",
+        "runtime:flow:5:ses-a:flow-w",
+        "oid4vci:auth-code:5:ses-b:flow-w",
+        "runtime:flow:5:ses-b:flow-w",
+    ];
+    let mut before = Vec::new();
+    for key in records {
+        before.push(
+            kv.get(key)
+                .await
+                .expect("the store answers")
+                .map(|e| e.value),
+        );
+    }
+
+    let answering = owned_request("ses-b", "/alice");
+    let unknown = runtime
+        .handle_action(
+            &answering,
+            &authorization_answer("flow-w", "a-state-no-grant-carries"),
+        )
+        .await
+        .expect_err("an unknown state reaches no flow");
+    let spent = runtime
+        .handle_action(
+            &answering,
+            &authorization_answer("flow-w", "the-spent-state"),
+        )
+        .await
+        .expect_err("the spent state reaches no flow");
+    let wire = |err: &HandlerError| serde_json::to_string(&err.to_rpc()).expect("serializes");
+    assert_eq!(wire(&spent), wire(&unknown));
+
+    let mut after = Vec::new();
+    for key in records {
+        after.push(
+            kv.get(key)
+                .await
+                .expect("the store answers")
+                .map(|e| e.value),
+        );
+    }
+    assert_eq!(after, before);
+    let own = runtime
+        .handle_action(&start, &authorization_answer("flow-w", "the-current-state"))
+        .await
+        .expect("the flow's own session still reaches it");
+    assert_eq!(own.flow_id, "flow-w");
 }

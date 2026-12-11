@@ -9,8 +9,8 @@
 
 mod support;
 
-use siros_mdoc::Mdoc;
-use siros_zkp_catalogues::pattern::receipt::{seed_commits, seed_path};
+use siros_mdoc::stored::StoredMdoc as Mdoc;
+use siros_zkp_catalogues::pattern::receipt::{seed_commits, seed_path, ReceiptError};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use support::*;
 
@@ -32,7 +32,7 @@ fn the_issuing_seed_commits_a_foreign_seed_does_not() {
     // The fixture's own relation: SHA-256(SEED) is the issued ssc.
     assert_eq!(
         seed_commits::<NymAuthRulebook>(&credential, &SEED),
-        Some(true)
+        Ok(true)
     );
     // A seed that is not the issuing one — the stale-seed shape (#167's live
     // class, #186's receipt refusal).
@@ -40,15 +40,15 @@ fn the_issuing_seed_commits_a_foreign_seed_does_not() {
     assert_ne!(stale, SEED);
     assert_eq!(
         seed_commits::<NymAuthRulebook>(&credential, &stale),
-        Some(false)
+        Ok(false)
     );
 }
 
 #[test]
-fn a_credential_of_another_doctype_is_not_judged() {
-    // The seam's fail-open (#186's rule): a credential the rulebook does not
-    // read is not the check's to judge — the caller decides (the store takes
-    // the record as delivered; the proving step validates the document).
+fn a_credential_of_another_doctype_is_an_error() {
+    // privatedata-spec 5A.2: the wallet verifies the commitment before it
+    // stores the seed. A credential the rulebook does not read gives the seed
+    // no commitment, and the check refuses to judge it.
     let other = Mdoc::parse(&issue(
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec {
@@ -57,5 +57,8 @@ fn a_credential_of_another_doctype_is_not_judged() {
         },
     ))
     .unwrap();
-    assert_eq!(seed_commits::<NymAuthRulebook>(&other, &SEED), None);
+    assert_eq!(
+        seed_commits::<NymAuthRulebook>(&other, &SEED),
+        Err(ReceiptError::OtherDocType)
+    );
 }

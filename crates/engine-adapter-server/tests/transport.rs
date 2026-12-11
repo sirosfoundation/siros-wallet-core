@@ -758,9 +758,10 @@ impl FlowHandler for SignAskFlow {
             .host()
             .request_sign(engine_ports::SignParams {
                 flow_id: params.flow_id.clone(),
+                purpose: engine_ports::SignPurpose::KeyProof,
                 to_sign: vec![1, 2, 3],
-                credential_configuration_id: None,
-                key_id: None,
+                credential_configuration_id: Some("pid".to_owned()),
+                key_id: Some("device".to_owned()),
                 algorithm: "ES256".to_owned(),
             })
             .await
@@ -841,6 +842,21 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let child = child_start
         .pointer("/params/flow_id")
         .expect("the child start names its flow");
+    // The WMP `sign` ask keeps `main`'s members and values: those of `main`'s `SignParams` at
+    // 53f74591 (`engine-ports/src/lib.rs:189-207`), the bytes as an array of numbers. No WMP
+    // document defines these members: WMP Core §6.4 gives the `sign` flow `action`, `nonce`,
+    // `audience` and `payload`. The ask's `purpose` stays off the wire.
+    assert_eq!(
+        child_start.pointer("/params/params"),
+        Some(&serde_json::json!({
+            "flow_id": "flow-1",
+            "to_sign": [1, 2, 3],
+            "credential_configuration_id": "pid",
+            "key_id": "device",
+            "algorithm": "ES256",
+        })),
+        "the sign ask's params: {child_start}"
+    );
 
     // The client's completion: the answer the wallet signed, posted back
     // through the same POST /wmp route the dispatch serves.
@@ -940,6 +956,101 @@ async fn an_ask_that_times_out_cancels_the_child() {
     // The client is told the ask is off.
     let mut seen = String::new();
     streamed_message(&mut stream, &mut seen, "wmp.flow.cancel", "::consent::").await;
+}
+
+/// Catches a wallet's decline read as a failure: a child flow's `wmp.flow.error` whose
+/// `data.reason` is `rejected` is the responder's decline (WMP Core §6.2), which the Host port
+/// reports as `Declined` and `main`'s flow answers the Verifier as `access_denied` (WMP OpenID4x
+/// §3.2.6). Another error stays the ask's failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_flow_rejected_by_the_wallet_is_a_decline() {
+    let server = test_server();
+    let session = create_session(&server).await;
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    let mut stream = response.into_body().into_data_stream();
+    let mut seen = String::new();
+    let bridge = engine_adapter_server::host_bridge::WmpHostBridge::new(server.peer.clone());
+    // (the parent flow, the child's error data, the Host port's error)
+    let rows = [
+        (
+            "flow-declined",
+            serde_json::json!({ "reason": "rejected" }),
+            true,
+        ),
+        (
+            "flow-failed",
+            serde_json::json!({ "reason": "invalid_state" }),
+            false,
+        ),
+    ];
+    for (parent, data, declined) in rows {
+        let ask = tokio::spawn({
+            let bridge = bridge.clone();
+            let session = session.clone();
+            async move {
+                let ctx = wmp_core::context::RequestContext::default();
+                bridge
+                    .request(
+                        &ctx,
+                        parent,
+                        &session,
+                        "consent",
+                        &serde_json::json!({ "flow_id": parent }),
+                        std::time::Duration::from_secs(5),
+                    )
+                    .await
+            }
+        });
+        let child_start = streamed_message(
+            &mut stream,
+            &mut seen,
+            "wmp.flow.start",
+            &format!("{parent}::"),
+        )
+        .await;
+        let child = child_start
+            .pointer("/params/flow_id")
+            .expect("the child start names its flow")
+            .clone();
+        let (status, _) = post_wmp(
+            &server,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "wmp.flow.error",
+                "params": {
+                    "wmp": { "session_id": session, "version": "0.1" },
+                    "flow_id": child,
+                    "code": -31006,
+                    "message": "declined",
+                    "data": data,
+                }
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{parent}");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), ask)
+            .await
+            .expect("the ask ends in time")
+            .expect("the task joins");
+        let error = outcome.expect_err("the child flow ended in an error");
+        let host_error = error.into_host_error();
+        assert_eq!(
+            matches!(host_error, engine_ports::HostError::Declined),
+            declined,
+            "{parent}: {host_error:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

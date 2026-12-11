@@ -14,11 +14,14 @@
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::dispatch::PageClock;
+
 use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
     DpopProofResult, EvaluationRequest, EvaluationResponse, Host, HostError, HttpClient, HttpError,
-    HttpRequest, HttpResponse, KeyValue, KeyValueEntry, MatchParams, MatchResult, Pdp, PdpError,
-    Rng, SignParams, SignResult, SigningKeyParams, SigningKeyResult, VpParams, VpResult,
+    HttpRequest, HttpResponse, KeyValue, KeyValueEntry, KeyValueError, MatchParams, MatchResult,
+    Pdp, PdpError, ProofParams, ProofResult, Rng, SeedParams, SeedResult, SignParams, SignResult,
+    SigningKeyParams, SigningKeyResult, VpParams, VpResult,
 };
 
 /// Spawns a non-Send (JS) future on the JS event loop and hands its
@@ -61,12 +64,13 @@ pub struct JsHttpRequest {
     /// The body, as raw bytes.
     pub body: Vec<u8>,
     /// The fetch purpose the engine declared (for the page's
-    /// logging and policy).
-    pub purpose: String,
+    /// logging and policy): its variant's name, such as
+    /// `"RequestObject"`.
+    pub purpose: engine_ports::FetchPurpose,
     /// The response size limit the engine declared.
     pub max_response_bytes: u64,
-    /// The redirect policy the engine declared: `"none"` or
-    /// `"max:N"`.
+    /// The redirect policy the engine declared: `"none"`, or
+    /// `"max:N"` for at most N hops.
     pub redirects: String,
     /// Whether the engine allows plaintext http.
     pub allow_plaintext: bool,
@@ -99,20 +103,48 @@ pub struct JsFetchHttp {
     fetch: js_sys::Function,
 }
 
-/// The serializer every value that crosses INTO JavaScript uses: maps
-/// become plain objects, never `Map` (a JS host reading
-/// `params.dcql_query.credentials` sees `undefined` against a `Map`,
-/// `Object.keys(aMap)` answers `[]` and `JSON.stringify(Map)` answers
-/// `{}` — found live in the realeyes demo: every raw-JSON member of a
-/// host ask arrived as a nested `Map` and the whole DCQL read as
-/// empty). The raw-JSON members still carry serde_json's
-/// `arbitrary_precision` number tags when the build enables it
-/// (jose-rs does, feature-additively) — a JS host unwraps those at its
-/// own boundary; maps-as-objects is the boundary's share.
-pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(
-    value: &T,
-) -> Result<wasm_bindgen::JsValue, serde_wasm_bindgen::Error> {
-    value.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+/// The serializer every value that crosses into JavaScript uses: JSON text, then `JSON.parse`,
+/// as [`crate::WasmEngine::request`] answers its results. A map becomes a plain object, which a
+/// JS host reads by property (`params.dcql_query.credentials`). A number becomes a JavaScript
+/// number (RFC 8259 §6). serde_wasm_bindgen's serializer writes serde_json's arbitrary-precision
+/// number as `{"$serde_json::private::Number": "0"}`, and jose-rs turns that feature on in this
+/// build.
+pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(value: &T) -> Result<JsValue, String> {
+    let text = serde_json::to_string(value).map_err(|err| err.to_string())?;
+    js_sys::JSON::parse(&text).map_err(|err| format!("JSON.parse refused the value: {err:?}"))
+}
+
+/// The value `value` holds, read through `JSON.stringify` and serde_json: a type that denies
+/// unknown fields refuses a member it does not declare. serde_wasm_bindgen's struct reader
+/// visits the declared members alone, so it reads an unknown member as absent. A member whose
+/// value is `undefined` is absent (ECMA-262 §25.5.2.2).
+pub(crate) fn from_js_value<T: serde::de::DeserializeOwned>(value: &JsValue) -> Result<T, String> {
+    let text = js_sys::JSON::stringify(value)
+        .map_err(|err| format!("JSON.stringify refused the value: {err:?}"))?
+        .as_string()
+        .ok_or_else(|| "the value has no JSON text".to_owned())?;
+    serde_json::from_str(&text).map_err(|err| err.to_string())
+}
+
+/// The rejection of a callback for the End-User's decline or cancellation: `{declined: true}`.
+/// The engine reads it as [`HostError::Declined`].
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Declined {
+    /// `true`.
+    pub declined: bool,
+}
+
+/// The error of a callback that threw `thrown` or rejected with it: the End-User's decline when
+/// it is an object whose `declined` member is `true` ([`Declined`]), else the host's failure
+/// with `what` and the value.
+fn rejection(thrown: &JsValue, what: &str) -> HostError {
+    let declined = thrown.is_object()
+        && from_js_value::<Declined>(thrown).is_ok_and(|declined| declined.declined);
+    if declined {
+        HostError::Declined
+    } else {
+        host_error(format!("{what}: {thrown:?}"))
+    }
 }
 
 impl JsFetchHttp {
@@ -136,9 +168,12 @@ impl HttpClient for JsFetchHttp {
             url: request.url,
             headers,
             body: request.body,
-            purpose: format!("{:?}", request.purpose),
+            purpose: request.purpose,
             max_response_bytes: request.max_response_bytes as u64,
-            redirects: format!("{:?}", request.redirects),
+            redirects: match request.redirects {
+                engine_ports::RedirectPolicy::None => "none".to_owned(),
+                engine_ports::RedirectPolicy::Max(hops) => format!("max:{hops}"),
+            },
             allow_plaintext: request.allow_plaintext,
             timeout_ms: request.timeout_ms,
         };
@@ -157,17 +192,18 @@ impl HttpClient for JsFetchHttp {
                 serde_wasm_bindgen::from_value(answer).map_err(|err| {
                     js_error(format!("the fetch answer is not the engine's shape: {err}"))
                 })?;
-            let mut headers = Vec::new();
-            let flat = &response.headers;
-            let mut index = 0;
-            while index + 1 < flat.len() {
-                let pair = (
-                    flat.get(index).cloned().unwrap_or_default(),
-                    flat.get(index + 1).cloned().unwrap_or_default(),
-                );
-                headers.push(pair);
-                index += 2;
+            let (pairs, rest) = response.headers.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(js_error(format!(
+                    "the fetch answer's headers hold {} items, where a flat [name, value, ...] \
+                     array holds pairs",
+                    response.headers.len()
+                )));
             }
+            let headers = pairs
+                .iter()
+                .map(|[name, value]| (name.clone(), value.clone()))
+                .collect();
             Ok(HttpResponse {
                 status: response.status,
                 headers,
@@ -182,24 +218,34 @@ impl HttpClient for JsFetchHttp {
 /// The wallet's UI callbacks behind the Host port. Every callback
 /// returns a Promise; the ask's parameters are plain JS objects of
 /// the same shape the serde types serialize to.
+///
+/// The engine asks `match`, `consent`, `txCode`, `openAuthorization`, `vp`, `dpopProof` and
+/// `attestation` whether or not the page gave them. The ask of an absent one fails at once with
+/// [`HostError::Cannot`], as a callback's rejection does.
 pub struct JsHost {
-    #[allow(missing_docs)]
+    /// `sign(params) -> Promise<{signature}>`: the key proofs, the client assertion, and the core
+    /// path's presentations.
     pub sign: js_sys::Function,
-    #[allow(missing_docs)]
-    pub r#match: js_sys::Function,
-    #[allow(missing_docs)]
-    pub consent: js_sys::Function,
-    #[allow(missing_docs)]
-    pub tx_code: js_sys::Function,
-    #[allow(missing_docs)]
-    pub open_authorization: js_sys::Function,
-    #[allow(missing_docs)]
-    pub vp: js_sys::Function,
-    #[allow(missing_docs)]
-    pub dpop_proof: js_sys::Function,
-    #[allow(missing_docs)]
-    pub attestation: js_sys::Function,
-    #[allow(missing_docs)]
+    /// `match(params) -> Promise<{selections}>` of `main`'s path.
+    pub r#match: Option<js_sys::Function>,
+    /// `consent(params) -> Promise<{consented}>` of `main`'s path.
+    pub consent: Option<js_sys::Function>,
+    /// `txCode({flow_id}) -> Promise<string>`: the pre-authorized grant's transaction code.
+    pub tx_code: Option<js_sys::Function>,
+    /// `openAuthorization({flow_id, url}) -> Promise<void>`: opens `url` in the user's browser.
+    /// For an issuance flow, `url` is the authorization-code grant's authorization URL. For a
+    /// presentation flow, it is the `redirect_uri` that the Verifier answered. `flow_id` names
+    /// the flow.
+    pub open_authorization: Option<js_sys::Function>,
+    /// `vp(params) -> Promise<{vp_token, refusal?}>` of `main`'s path.
+    pub vp: Option<js_sys::Function>,
+    /// `dpopProof(params) -> Promise<{proof}>`. Without an answer, the engine's DPoP key signs.
+    pub dpop_proof: Option<js_sys::Function>,
+    /// `attestation(params) -> Promise<{wia, pop}>`: the OAuth client attestation. Without an
+    /// answer, the requests go without one.
+    pub attestation: Option<js_sys::Function>,
+    /// The optional `progress(payload)`, which the engine calls on no flow: each flow's
+    /// progress reaches the page through the config's `onNotification`.
     pub progress: Option<js_sys::Function>,
     /// The optional `signingKey(params) -> Promise<{jwk}>`: the public
     /// JWK of the key the engine is about to sign with, for the proof
@@ -219,6 +265,91 @@ pub struct JsHost {
     /// credential response with its held private key. Absent, the
     /// legacy engine-held decrypt.
     pub decrypt_credential_response: Option<js_sys::Function>,
+    /// The optional `credentialSelection(params) -> Promise<{credential_configuration_ids}>`:
+    /// the End-User's choice among the offered configurations under the `user_selects` policy
+    /// (the Go engine's `awaiting_selection` and `select_credential`). Absent, a
+    /// multi-configuration offer under that policy fails closed.
+    pub credential_selection: Option<js_sys::Function>,
+    /// The optional `keyAttestation(params) -> Promise<{key_attestation}>`: the Key Attestation
+    /// of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0 Appendix F.3).
+    /// The page draws the keys and obtains the attestation from its wallet provider. Absent, a
+    /// flow whose `proof_types` names `attestation` fails at the proof.
+    pub key_attestation: Option<js_sys::Function>,
+    /// The optional `holderCommitment(params) -> Promise<{psc}>`: the `psc` commitment of the
+    /// SIROS `org.siros.holder_commitments` extension, which the page derives for the credential
+    /// type and the issuer. Absent, a configuration that advertises it fails.
+    pub holder_commitment: Option<js_sys::Function>,
+    /// The optional `auxiliaryData(params) -> Promise<{values}>`: the values of the `to_issuer`
+    /// Credential Auxiliary Data entries, such as nym_auth's `psc` commitment. Absent, the
+    /// wallet sends no optional entry, and a required one fails the configuration.
+    pub auxiliary_data: Option<js_sys::Function>,
+    /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
+    /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
+    /// presentation on `main`'s path.
+    pub presentation: PresentationCallbacks,
+}
+
+/// The page's optional callbacks for the presentation core's asks: the core path's set, given
+/// whole or not at all.
+#[derive(Default)]
+pub struct PresentationCallbacks {
+    /// The core path's asks; `None` runs every presentation on `main`'s path.
+    pub core: Option<CoreAsks>,
+}
+
+/// The core path's asks. The core path asks each of the four once the End-User acts, so a page
+/// gives all four or none (design §10.4: a host that answers the core consent answers the rest).
+pub struct CoreAsks {
+    /// `wallet(params) -> Promise<WalletResult>`: the held credentials and their wording.
+    pub wallet: js_sys::Function,
+    /// `coreConsent(params) -> Promise<{ids}>`: the End-User's consent on siros-consent-ui's
+    /// screens.
+    pub core_consent: js_sys::Function,
+    /// `authentication(params) -> Promise<AuthenticationResult>`: the End-User's
+    /// authentication at the strength the presentation needs.
+    pub authentication: js_sys::Function,
+    /// `act(params) -> Promise<{act}>`: the End-User's act on a held error.
+    pub act: js_sys::Function,
+    /// The `zkp_req` format's asks; `None` runs a request with a `zkp_req` query on `main`'s
+    /// path.
+    pub zkp: Option<ZkpAsks>,
+}
+
+/// The `zkp_req` format's asks, given both or neither.
+pub struct ZkpAsks {
+    /// `seed(params) -> Promise<{secret_seed}>`: the `secret_seed` of a credential the wallet
+    /// holds under the `zkp_req` format, base64url.
+    pub seed: js_sys::Function,
+    /// `prove(params) -> Promise<{answer}>`: the answer of the page's prover, such as the
+    /// proving module in its Web Worker, to the job on siros-zkp-catalogues' wire, both
+    /// base64url. The page answers once the proof is made; the engine awaits it.
+    pub prove: js_sys::Function,
+}
+
+impl PresentationCallbacks {
+    /// The core path's ask `pick` names, when the page gave the core path's set.
+    fn core(&self, pick: fn(&CoreAsks) -> &js_sys::Function) -> Option<&js_sys::Function> {
+        self.core.as_ref().map(pick)
+    }
+
+    /// The `zkp_req` format's ask `pick` names, when the page gave both.
+    fn zkp(&self, pick: fn(&ZkpAsks) -> &js_sys::Function) -> Option<&js_sys::Function> {
+        self.core
+            .as_ref()
+            .and_then(|core| core.zkp.as_ref())
+            .map(pick)
+    }
+}
+
+/// How a callback's answer is read.
+#[derive(Clone, Copy)]
+enum Reader {
+    /// serde_wasm_bindgen, which reads a typed array as bytes: the `main` asks, whose answers
+    /// may carry a `Uint8Array`.
+    Bindgen,
+    /// JSON text ([`from_js_value`]), which refuses a member the answer's type does not declare:
+    /// the presentation core's and the `zkp_req` format's asks, whose answers are JSON.
+    Json,
 }
 
 impl JsHost {
@@ -228,17 +359,33 @@ impl JsHost {
         function: &js_sys::Function,
         ask: &impl serde::Serialize,
     ) -> Result<T, HostError> {
+        Self::call_with(function, ask, Reader::Bindgen).await
+    }
+
+    /// Calls a callback as [`JsHost::call`] does, its answer read by `reader`. A callback that
+    /// throws `{declined: true}` at once declines, as one that rejects with it.
+    async fn call_with<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: &js_sys::Function,
+        ask: &impl serde::Serialize,
+        reader: Reader,
+    ) -> Result<T, HostError> {
         let value =
             to_js_value(ask).map_err(|err| host_error(format!("serialize the ask: {err}")))?;
         let function = function.clone();
         await_js(spawn_js(async move {
             let promise = function
                 .call1(&JsValue::NULL, &value)
-                .map_err(|err| host_error(format!("the callback refused: {err:?}")))?;
+                .map_err(|err| rejection(&err, "the callback threw"))?;
             let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                 .await
-                .map_err(|err| host_error(format!("the callback failed: {err:?}")))?;
-            serde_wasm_bindgen::from_value(answer).map_err(|err| {
+                .map_err(|err| rejection(&err, "the callback failed"))?;
+            let read = match reader {
+                Reader::Bindgen => {
+                    serde_wasm_bindgen::from_value(answer).map_err(|err| err.to_string())
+                }
+                Reader::Json => from_js_value(&answer),
+            };
+            read.map_err(|err| {
                 host_error(format!(
                     "the callback's answer is not the engine's shape: {err}"
                 ))
@@ -246,6 +393,50 @@ impl JsHost {
         }))
         .await
         .map_err(host_error)?
+    }
+}
+
+impl JsHost {
+    /// Calls a callback the engine asks whether or not the page gave it. The ask of an absent
+    /// one, named `name`, fails at once with [`HostError::Cannot`], as a rejection does.
+    async fn given<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        name: &str,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        match function {
+            Some(function) => Self::call(function, ask).await,
+            None => Err(host_error(format!(
+                "the page did not provide the {name} host callback"
+            ))),
+        }
+    }
+
+    /// Calls an optional callback; an absent one is an unanswered port.
+    async fn optional<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        Self::optional_with(function, ask, Reader::Bindgen).await
+    }
+
+    /// Calls an optional callback whose answer is JSON ([`Reader::Json`]).
+    async fn optional_json<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        Self::optional_with(function, ask, Reader::Json).await
+    }
+
+    async fn optional_with<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+        reader: Reader,
+    ) -> Result<T, HostError> {
+        match function {
+            Some(function) => Self::call_with(function, ask, reader).await,
+            None => Err(HostError::Unsupported),
+        }
     }
 }
 
@@ -259,11 +450,10 @@ impl Host for JsHost {
         &self,
         params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
+        // A page without the callback exposes no signing key.
         match &self.signing_key {
             Some(signing_key) => Self::call(signing_key, &params).await,
-            None => Err(HostError::Cannot(
-                "the page did not provide the signingKey host callback".to_owned(),
-            )),
+            None => Err(HostError::Unsupported),
         }
     }
 
@@ -294,41 +484,113 @@ impl Host for JsHost {
     }
 
     async fn request_match(&self, params: MatchParams) -> Result<MatchResult, HostError> {
-        Self::call(&self.r#match, &params).await
+        Self::given(self.r#match.as_ref(), "match", &params).await
     }
 
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
-        Self::call(&self.consent, &params).await
+        Self::given(self.consent.as_ref(), "consent", &params).await
     }
 
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
-        Self::call(&self.tx_code, &serde_json::json!({ "flow_id": flow_id })).await
+        let ask = FlowAsk {
+            flow_id: flow_id.to_owned(),
+        };
+        Self::given(self.tx_code.as_ref(), "txCode", &ask).await
     }
 
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
-        Self::call(
-            &self.open_authorization,
-            &serde_json::json!({ "flow_id": flow_id, "url": url }),
-        )
-        .await
+        let ask = AuthorizationAsk {
+            flow_id: flow_id.to_owned(),
+            url: url.to_owned(),
+        };
+        Self::given(self.open_authorization.as_ref(), "openAuthorization", &ask).await
     }
 
     async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
-        Self::call(&self.vp, &params).await
+        Self::given(self.vp.as_ref(), "vp", &params).await
     }
 
     async fn request_dpop_proof(
         &self,
         params: DpopProofParams,
     ) -> Result<DpopProofResult, HostError> {
-        Self::call(&self.dpop_proof, &params).await
+        Self::given(self.dpop_proof.as_ref(), "dpopProof", &params).await
     }
 
     async fn request_attestation(
         &self,
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
-        Self::call(&self.attestation, &params).await
+        Self::given(self.attestation.as_ref(), "attestation", &params).await
+    }
+
+    async fn request_holder_commitment(
+        &self,
+        params: engine_ports::HolderCommitmentParams,
+    ) -> Result<engine_ports::HolderCommitmentResult, HostError> {
+        Self::optional(self.holder_commitment.as_ref(), &params).await
+    }
+
+    async fn request_auxiliary_data(
+        &self,
+        params: engine_ports::AuxiliaryDataParams,
+    ) -> Result<engine_ports::AuxiliaryDataResult, HostError> {
+        Self::optional(self.auxiliary_data.as_ref(), &params).await
+    }
+
+    async fn request_key_attestation(
+        &self,
+        params: engine_ports::KeyAttestationParams,
+    ) -> Result<engine_ports::KeyAttestationResult, HostError> {
+        Self::optional(self.key_attestation.as_ref(), &params).await
+    }
+
+    async fn request_credential_selection(
+        &self,
+        params: engine_ports::CredentialSelectionParams,
+    ) -> Result<engine_ports::CredentialSelectionResult, HostError> {
+        Self::optional(self.credential_selection.as_ref(), &params).await
+    }
+
+    async fn request_wallet(
+        &self,
+        params: engine_ports::WalletParams,
+    ) -> Result<engine_ports::WalletResult, HostError> {
+        Self::optional_json(self.presentation.core(|asks| &asks.wallet), &params).await
+    }
+
+    async fn request_core_consent(
+        &self,
+        params: engine_ports::CoreConsentParams,
+    ) -> Result<engine_ports::CoreConsentResult, HostError> {
+        Self::optional_json(self.presentation.core(|asks| &asks.core_consent), &params).await
+    }
+
+    async fn request_authentication(
+        &self,
+        params: engine_ports::AuthenticationParams,
+    ) -> Result<engine_ports::AuthenticationResult, HostError> {
+        Self::optional_json(self.presentation.core(|asks| &asks.authentication), &params).await
+    }
+
+    async fn request_act(
+        &self,
+        params: engine_ports::ActParams,
+    ) -> Result<engine_ports::ActResult, HostError> {
+        Self::optional_json(self.presentation.core(|asks| &asks.act), &params).await
+    }
+
+    /// Whether the page gave both `seed` and `prove`, beside the core path's set.
+    fn proves(&self) -> bool {
+        self.presentation.zkp(|asks| &asks.seed).is_some()
+    }
+
+    async fn request_seed(&self, params: SeedParams) -> Result<SeedResult, HostError> {
+        Self::optional_json(self.presentation.zkp(|asks| &asks.seed), &params).await
+    }
+
+    async fn request_proof(&self, params: ProofParams) -> Result<ProofResult, HostError> {
+        Self::optional_json(self.presentation.zkp(|asks| &asks.prove), &params).await
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
@@ -341,44 +603,90 @@ impl Host for JsHost {
     }
 }
 
-/// The PDP behind a JS callback: `evaluate(request) ->
-/// Promise<{trusted, decision?}>` — the page's trust proxy.
+/// The PDP behind the page's callbacks: `evaluate(request) -> Promise<{trusted, decision?}>`,
+/// and the optional `resolve(request) -> Promise<{metadata}>`. The page's trust proxy answers
+/// both: `/v1/evaluate`, and `/v1/resolve` with the DID document it resolved.
 pub struct JsPdp {
     evaluate: js_sys::Function,
+    resolve: Option<js_sys::Function>,
 }
 
 impl JsPdp {
-    /// The PDP over the page's evaluate callback.
-    pub fn new(evaluate: js_sys::Function) -> Self {
-        Self { evaluate }
+    /// The PDP over the page's `evaluate` callback and its optional `resolve` callback.
+    pub fn new(evaluate: js_sys::Function, resolve: Option<js_sys::Function>) -> Self {
+        Self { evaluate, resolve }
     }
+}
+
+/// The page's resolution: the resolved document, as `/v1/resolve` states it under
+/// `context.trust_metadata`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Resolution {
+    /// The resolved document, a JSON value.
+    pub metadata: serde_json::Value,
+}
+
+/// The ask of a callback that names its flow alone: `txCode`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct FlowAsk {
+    /// The flow.
+    pub flow_id: String,
+}
+
+/// The ask of `openAuthorization`: the authorization URL the host opens.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct AuthorizationAsk {
+    /// The flow.
+    pub flow_id: String,
+    /// The URL.
+    pub url: String,
+}
+
+/// Calls a PDP callback with the serialized request and deserializes its answer.
+async fn ask_pdp<T: serde::de::DeserializeOwned + Send + 'static>(
+    callback: &js_sys::Function,
+    request: &impl serde::Serialize,
+) -> Result<T, PdpError> {
+    let value = to_js_value(request)
+        .map_err(|err| PdpError::Error(format!("serialize the PDP request: {err}")))?;
+    let callback = callback.clone();
+    await_js(spawn_js(async move {
+        let promise = callback
+            .call1(&JsValue::NULL, &value)
+            .map_err(|err| PdpError::Error(format!("the PDP callback refused: {err:?}")))?;
+        let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
+            .await
+            .map_err(|err| PdpError::Error(format!("the PDP callback failed: {err:?}")))?;
+        serde_wasm_bindgen::from_value(answer)
+            .map_err(|err| PdpError::Error(format!("the PDP answer is malformed: {err}")))
+    }))
+    .await
+    .map_err(PdpError::Error)?
 }
 
 #[async_trait::async_trait]
 impl Pdp for JsPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        let value = to_js_value(&request)
-            .map_err(|err| PdpError::Error(format!("serialize the evaluation: {err}")))?;
-        let evaluate = self.evaluate.clone();
-        await_js(spawn_js(async move {
-            let promise = evaluate
-                .call1(&JsValue::NULL, &value)
-                .map_err(|err| PdpError::Error(format!("the evaluate call refused: {err:?}")))?;
-            let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                .await
-                .map_err(|err| PdpError::Error(format!("the evaluate failed: {err:?}")))?;
-            serde_wasm_bindgen::from_value(answer)
-                .map_err(|err| PdpError::Error(format!("the evaluate answer is malformed: {err}")))
-        }))
-        .await
-        .map_err(PdpError::Error)?
+        ask_pdp(&self.evaluate, &request).await
     }
 
+    /// The DID resolution of a DID-identified Verifier (design §10.4, the trust questions:
+    /// `Resolve` goes to `Pdp::resolve`). A page without the callback answers
+    /// [`PdpError::NotImplemented`], and both paths refuse the request (#332).
     async fn resolve(
         &self,
-        _request: engine_ports::ResolveRequest,
+        request: engine_ports::ResolveRequest,
     ) -> Result<engine_ports::ResolveResponse, PdpError> {
-        Err(PdpError::NotImplemented)
+        let Some(resolve) = &self.resolve else {
+            return Err(PdpError::NotImplemented);
+        };
+        let resolution: Resolution = ask_pdp(resolve, &request).await?;
+        let metadata = serde_json::to_vec(&resolution.metadata)
+            .map_err(|err| PdpError::Error(format!("the resolved document: {err}")))?;
+        Ok(engine_ports::ResolveResponse {
+            metadata,
+            trust_info: None,
+        })
     }
 }
 
@@ -436,6 +744,31 @@ impl engine_ports::Clock for JsClock {
     }
 }
 
+/// The engine's clock when the page gives `now`: the time the latest request read from it
+/// ([`PageClock::now`]). The flows then read the page's clock, as the WMP sessions do. A sleep runs
+/// on the JS event loop, as [`JsClock`]'s does.
+pub struct PageNow {
+    clock: PageClock,
+}
+
+impl PageNow {
+    /// The engine's clock over the page's.
+    pub fn new(clock: PageClock) -> Self {
+        Self { clock }
+    }
+}
+
+#[async_trait::async_trait]
+impl engine_ports::Clock for PageNow {
+    fn now_unix(&self) -> i64 {
+        self.clock.now()
+    }
+
+    async fn sleep(&self, duration_ms: u64) {
+        engine_ports::Clock::sleep(&JsClock, duration_ms).await;
+    }
+}
+
 /// The setTimeout dance without pulling in all of web-sys: the global
 /// setTimeout, available in every browser and Node.
 fn web_stub_set_timeout(resolve: &js_sys::Function, duration_ms: u64) {
@@ -452,116 +785,129 @@ fn web_stub_set_timeout(resolve: &js_sys::Function, duration_ms: u64) {
     }
 }
 
-/// The flow stash behind optional JS callbacks: `get(key) ->
-/// Promise<string?>`, `put(key, value)`, `del(key)` — the
-/// authorization-code resume survives a same-tab redirect when the
-/// page persists (localStorage); without the callbacks the stash is
-/// in-memory.
-pub struct JsKeyValue {
-    #[allow(missing_docs)]
-    pub get: Option<js_sys::Function>,
-    #[allow(missing_docs)]
-    pub put: Option<js_sys::Function>,
-    #[allow(missing_docs)]
-    pub del: Option<js_sys::Function>,
-    memory: std::sync::Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>,
+/// The flow stash: the authorization-code resume and the session records. They survive a page
+/// reload when the page persists them through its `kv` callbacks.
+pub enum JsKeyValue {
+    /// The page's three callbacks: `get(key) -> Promise<string?>`, `put(key, value, ttlSecs)` and
+    /// `del(key)`. `ttlSecs` is the entry's time to live in seconds, `undefined` for none: the
+    /// page drops the entry once it passes.
+    Page {
+        #[allow(missing_docs)]
+        get: js_sys::Function,
+        #[allow(missing_docs)]
+        put: js_sys::Function,
+        #[allow(missing_docs)]
+        del: js_sys::Function,
+    },
+    /// The engine's memory, for a page that gives no `kv`.
+    Memory(std::sync::Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>),
 }
 
 impl JsKeyValue {
-    /// The persistence over the page's optional callbacks.
-    pub fn new(
-        get: Option<js_sys::Function>,
-        put: Option<js_sys::Function>,
-        del: Option<js_sys::Function>,
-    ) -> Self {
-        Self {
-            get,
-            put,
-            del,
-            memory: std::sync::Mutex::new(rustc_hash::FxHashMap::default()),
-        }
+    /// The stash in the engine's memory.
+    #[must_use]
+    pub fn memory() -> Self {
+        Self::Memory(std::sync::Mutex::new(rustc_hash::FxHashMap::default()))
     }
+}
+
+/// A page `kv` callback's failure: `what` and the thrown or rejected value.
+fn kv_error(what: &str, thrown: &JsValue) -> KeyValueError {
+    KeyValueError(format!("the page's kv {what}: {thrown:?}"))
+}
+
+/// Calls the page's `kv` callback `callback` with `args` and awaits its Promise: the answer, or
+/// the callback's failure.
+async fn kv_call(
+    what: &'static str,
+    callback: &js_sys::Function,
+    args: js_sys::Array,
+) -> Result<JsValue, KeyValueError> {
+    let callback = callback.clone();
+    await_js(spawn_js(async move {
+        let promise = callback
+            .apply(&JsValue::NULL, &args)
+            .map_err(|err| kv_error(what, &err))?;
+        wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
+            .await
+            .map_err(|err| kv_error(what, &err))
+    }))
+    .await
+    .map_err(KeyValueError)?
 }
 
 #[async_trait::async_trait]
 impl KeyValue for JsKeyValue {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-        if let Some(get) = &self.get {
-            let value = serde_wasm_bindgen::to_value(&key).ok()?;
-            let get = get.clone();
-            let stored = await_js(spawn_js(async move {
-                let promise = get.call1(&JsValue::NULL, &value).ok()?;
-                let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                    .await
-                    .ok()?;
-                let stored: Option<String> = serde_wasm_bindgen::from_value(answer).ok()?;
-                Some(stored)
-            }))
+    /// `get(key)`: the stored string, or `null` or `undefined` for none. Any other answer, a
+    /// throw or a rejection fails the read.
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError> {
+        let get = match self {
+            Self::Page { get, .. } => get,
+            Self::Memory(memory) => {
+                return Ok(memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .get(key)
+                    .map(|value| KeyValueEntry {
+                        value: value.clone(),
+                        ttl_secs: None,
+                    }))
+            }
+        };
+        let answer = kv_call("get", get, js_sys::Array::of1(&JsValue::from_str(key))).await?;
+        if answer.is_null() || answer.is_undefined() {
+            return Ok(None);
+        }
+        let stored = answer
+            .as_string()
+            .ok_or_else(|| kv_error("get answered no string", &answer))?;
+        Ok(Some(KeyValueEntry {
+            value: stored.into_bytes(),
+            ttl_secs: None,
+        }))
+    }
+
+    /// `put(key, value, ttlSecs)`: the value is UTF-8 text, as `get` answers it.
+    async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError> {
+        let put = match self {
+            Self::Page { put, .. } => put,
+            Self::Memory(memory) => {
+                memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .insert(key.to_owned(), entry.value);
+                return Ok(());
+            }
+        };
+        let value = String::from_utf8(entry.value)
+            .map_err(|err| KeyValueError(format!("the entry of {key} is no UTF-8: {err}")))?;
+        let ttl = match entry.ttl_secs {
+            Some(seconds) => JsValue::from_f64(seconds as f64),
+            None => JsValue::UNDEFINED,
+        };
+        let args = js_sys::Array::of3(&JsValue::from_str(key), &JsValue::from_str(&value), &ttl);
+        kv_call("put", put, args).await.map(drop)
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), KeyValueError> {
+        let del = match self {
+            Self::Page { del, .. } => del,
+            Self::Memory(memory) => {
+                memory
+                    .lock()
+                    .map_err(|err| KeyValueError(err.to_string()))?
+                    .remove(key);
+                return Ok(());
+            }
+        };
+        kv_call("del", del, js_sys::Array::of1(&JsValue::from_str(key)))
             .await
-            .ok()??;
-            return stored.map(|value| KeyValueEntry {
-                value: value.into_bytes(),
-                ttl_secs: None,
-            });
-        }
-        self.memory
-            .lock()
-            .ok()?
-            .get(key)
-            .map(|value| KeyValueEntry {
-                value: value.clone(),
-                ttl_secs: None,
-            })
-    }
-
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
-        if let Some(put) = &self.put {
-            let key = serde_wasm_bindgen::to_value(&key);
-            let value = String::from_utf8(entry.value)
-                .ok()
-                .and_then(|value| serde_wasm_bindgen::to_value(&value).ok());
-            if let (Ok(key), Some(value)) = (key, value) {
-                let put = put.clone();
-                let _ = await_js(spawn_js(async move {
-                    if let Ok(promise) = put.call2(&JsValue::NULL, &key, &value) {
-                        let _ =
-                            wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                                .await;
-                    }
-                }))
-                .await;
-            }
-            return;
-        }
-        if let Ok(mut memory) = self.memory.lock() {
-            memory.insert(key.to_owned(), entry.value);
-        }
-    }
-
-    async fn delete(&self, key: &str) {
-        if let Some(del) = &self.del {
-            let key = serde_wasm_bindgen::to_value(&key);
-            if let Ok(key) = key {
-                let del = del.clone();
-                let _ = await_js(spawn_js(async move {
-                    if let Ok(promise) = del.call1(&JsValue::NULL, &key) {
-                        let _ =
-                            wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                                .await;
-                    }
-                }))
-                .await;
-            }
-            return;
-        }
-        if let Ok(mut memory) = self.memory.lock() {
-            memory.remove(key);
-        }
+            .map(drop)
     }
 }
 
-/// The no-op telemetry: the page observes through the progress
-/// callback.
+/// The no-op telemetry: the page observes the flows through the
+/// config's `onNotification`.
 pub struct NoTelemetry;
 
 impl engine_ports::Telemetry for NoTelemetry {

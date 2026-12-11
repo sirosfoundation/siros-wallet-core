@@ -99,6 +99,15 @@ pub enum KeyAlgorithmError {
     /// The flow start's `client_key_alg` names no supported algorithm.
     #[error("client_key_alg must be ES256 or ES384, got {0}")]
     ClientKey(String),
+    /// The peer's member is no array of algorithm names (RFC 9449 §5.1, OpenID4VCI 1.0
+    /// Appendix F.1: a JSON array of JWS `alg` values).
+    #[error("the {member} advertised is no array of algorithm names: {advertised}")]
+    Malformed {
+        /// The metadata member.
+        member: &'static str,
+        /// What the peer advertised, as JSON.
+        advertised: String,
+    },
     /// The peer advertises none of the wallet's algorithms.
     #[error("the {member} advertised ({advertised:?}) names none of the wallet's algorithms ({preference:?})")]
     NoCommon {
@@ -163,8 +172,9 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
-    /// [`KeyAlgorithmError::NoCommon`] when the member names none of the preference's
-    /// algorithms.
+    /// [`KeyAlgorithmError::Malformed`] when the member is no array of strings (RFC 9449 §5.1,
+    /// OpenID4VCI 1.0 Appendix F.1); [`KeyAlgorithmError::NoCommon`] when it names none of the
+    /// preference's algorithms.
     pub fn negotiate(
         &self,
         member: &'static str,
@@ -179,13 +189,16 @@ impl KeyPreference {
         };
         let names: Vec<String> = advertised
             .as_array()
-            .map(|names| {
+            .and_then(|names| {
                 names
                     .iter()
-                    .filter_map(|n| n.as_str().map(str::to_owned))
-                    .collect()
+                    .map(|name| name.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
             })
-            .unwrap_or_default();
+            .ok_or_else(|| KeyAlgorithmError::Malformed {
+                member,
+                advertised: advertised.to_string(),
+            })?;
         self.0
             .iter()
             .copied()
@@ -202,8 +215,8 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
-    /// [`KeyAlgorithmError::NoCommon`] when the server accepts none of the wallet's
-    /// algorithms.
+    /// [`KeyAlgorithmError::Malformed`] for a member that is no array of names;
+    /// [`KeyAlgorithmError::NoCommon`] when the server accepts none of the wallet's algorithms.
     pub fn dpop_algorithm(
         &self,
         metadata: &super::types::AsMetadata,
@@ -219,6 +232,7 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
+    /// [`KeyAlgorithmError::Malformed`] for a member that is no array of names;
     /// [`KeyAlgorithmError::NoCommon`] when the configuration accepts none of the wallet's
     /// algorithms.
     pub fn proof_algorithm(

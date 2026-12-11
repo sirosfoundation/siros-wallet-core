@@ -5,27 +5,43 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use p256::ecdsa::signature::{Keypair, Signer};
-use siros_codec::chain::CertificateChain;
-use siros_codec::date::DateTime;
-use siros_dcql::DcqlQuery;
-use siros_trust::{IssuerChain, QueryAuthorities, TrustStore};
-use x509_cert::builder::{Builder, CertificateBuilder, Profile};
+use serde_json::value::RawValue;
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::request::Query;
+use siros_trust::{IssuerChain, TrustStore};
+use x509_cert::builder::profile::BuilderProfile;
+use x509_cert::builder::{Builder, CertificateBuilder};
+use x509_cert::certificate::TbsCertificate;
 use x509_cert::der::asn1::{AnyRef, GeneralizedTime, ObjectIdentifier, OctetString};
 use x509_cert::der::Encode;
 use x509_cert::ext::pkix::{AuthorityKeyIdentifier, BasicConstraints, InhibitAnyPolicy, KeyUsage};
+use x509_cert::ext::Extension;
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{
     AlgorithmIdentifier, DynSignatureAlgorithmIdentifier, EncodePublicKey,
     SignatureAlgorithmIdentifier, SignatureBitStringEncoding, SubjectPublicKeyInfoOwned,
+    SubjectPublicKeyInfoRef,
 };
 use x509_cert::time::{Time, Validity};
 
 /// The time of every case: 2026-10-26T12:00:00Z.
 pub const NOW: &str = "2026-10-26T12:00:00Z";
 
-pub fn at(text: &str) -> DateTime {
-    DateTime::parse(text).unwrap()
+/// The instant `YYYY-MM-DDThh:mm:ssZ` names: the days since 1970-01-01 of the proleptic
+/// Gregorian calendar, each of 86,400 seconds (RFC 3339, POSIX's seconds since the Epoch).
+pub fn at(text: &str) -> Timestamp {
+    let field = |range: std::ops::Range<usize>| text[range].parse::<i64>().unwrap();
+    let (year, month, day) = (field(0..4), field(5..7), field(8..10));
+    let (hour, minute, second) = (field(11..13), field(14..16), field(17..19));
+    // Howard Hinnant's days_from_civil.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Timestamp(u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).unwrap())
 }
 
 /// A signing key of a fixed scalar.
@@ -46,8 +62,8 @@ impl Key {
 
     fn spki(&self) -> SubjectPublicKeyInfoOwned {
         match self {
-            Self::P256(key) => SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).unwrap(),
-            Self::P384(key) => SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).unwrap(),
+            Self::P256(key) => SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).unwrap(),
+            Self::P384(key) => SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).unwrap(),
         }
     }
 }
@@ -203,13 +219,10 @@ impl Cert {
 
     fn built(&self) -> Vec<u8> {
         let time = |text: &str| {
-            let unix = Duration::from_secs(at(text).unix() as u64);
+            let unix = Duration::from_secs(at(text).0);
             Time::GeneralTime(GeneralizedTime::from_unix_duration(unix).unwrap())
         };
-        let validity = Validity {
-            not_before: time(self.validity.0),
-            not_after: time(self.validity.1),
-        };
+        let validity = Validity::new(time(self.validity.0), time(self.validity.1));
         match (&self.signer, self.sha512_declared) {
             (Key::P256(key), true) => {
                 self.build::<_, p256::ecdsa::DerSignature>(validity, &Sha512Declared(key.clone()))
@@ -225,15 +238,15 @@ impl Cert {
         S::VerifyingKey: EncodePublicKey,
         Signature: SignatureBitStringEncoding,
     {
+        let profile = Names {
+            issuer: Name::from_str(&self.issuer).unwrap(),
+            subject: Name::from_str(&self.subject).unwrap(),
+        };
         let mut builder = CertificateBuilder::new(
-            Profile::Manual {
-                issuer: Some(Name::from_str(&self.issuer).unwrap()),
-            },
+            profile,
             SerialNumber::new(&[0x01, self.subject.len() as u8]).unwrap(),
             validity,
-            Name::from_str(&self.subject).unwrap(),
             self.key.spki(),
-            signer,
         )
         .unwrap();
         if let Some(ca) = self.ca {
@@ -259,7 +272,36 @@ impl Cert {
                 })
                 .unwrap();
         }
-        builder.build::<Signature>().unwrap().to_der().unwrap()
+        builder
+            .build::<S, Signature>(signer)
+            .unwrap()
+            .to_der()
+            .unwrap()
+    }
+}
+
+/// The builder's profile: the names as given, and no extension beyond those a case adds.
+struct Names {
+    issuer: Name,
+    subject: Name,
+}
+
+impl BuilderProfile for Names {
+    fn get_issuer(&self, _subject: &Name) -> Name {
+        self.issuer.clone()
+    }
+
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+
+    fn build_extensions(
+        &self,
+        _spk: SubjectPublicKeyInfoRef<'_>,
+        _issuer_spk: SubjectPublicKeyInfoRef<'_>,
+        _tbs: &TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<Extension>> {
+        Ok(Vec::new())
     }
 }
 
@@ -333,11 +375,11 @@ fn explicit_false_critical(der: &[u8], signer: &Key) -> Vec<u8> {
     let signature = match signer {
         Key::P256(key) => {
             let signature: p256::ecdsa::DerSignature = key.sign(&tbs);
-            signature.to_bytes().to_vec()
+            signature.as_bytes().to_vec()
         }
         Key::P384(key) => {
             let signature: p384::ecdsa::DerSignature = key.sign(&tbs);
-            signature.to_bytes().to_vec()
+            signature.as_bytes().to_vec()
         }
     };
     let mut bits = vec![0x00];
@@ -350,26 +392,26 @@ fn explicit_false_critical(der: &[u8], signer: &Key) -> Vec<u8> {
 
 /// The chain of the DER certificates `first` and `rest`.
 pub fn chain_of(first: &[u8], rest: &[&[u8]]) -> IssuerChain {
-    let rest = rest.iter().map(|der| der.to_vec()).collect();
-    IssuerChain::parse(&CertificateChain::new(first.to_vec(), rest)).unwrap()
+    IssuerChain::parse(first, rest.iter().copied()).unwrap()
 }
 
 /// The chain of `certificates`, the signer's first.
 pub fn chain(certificates: &[&Cert]) -> IssuerChain {
     let (first, rest) = certificates.split_first().unwrap();
-    let rest = rest.iter().map(|c| c.der()).collect();
-    IssuerChain::parse(&CertificateChain::new(first.der(), rest)).unwrap()
+    let rest: Vec<Vec<u8>> = rest.iter().map(|c| c.der()).collect();
+    IssuerChain::parse(&first.der(), rest.iter().map(Vec::as_slice)).unwrap()
 }
 
-/// The authorities of a `mso_mdoc` query with `trusted_authorities` `authorities`; `null`
-/// writes a query without the member.
-pub fn authorities(authorities: serde_json::Value) -> QueryAuthorities {
+/// `with` over a `mso_mdoc` query with `trusted_authorities` `authorities`; `null` writes a query
+/// without the member.
+pub fn over_query<R>(authorities: serde_json::Value, with: impl FnOnce(&Query<'_>) -> R) -> R {
     let mut query = serde_json::json!({"id": "pid", "format": "mso_mdoc", "meta": {}});
     if !authorities.is_null() {
         query["trusted_authorities"] = authorities;
     }
-    let query = DcqlQuery::parse(&serde_json::json!({ "credentials": [query] })).unwrap();
-    QueryAuthorities::of(&query.credentials()[0]).unwrap()
+    let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string());
+    let dcql = dcql.unwrap();
+    with(&Query::read_all(&dcql).unwrap()[0])
 }
 
 /// A store record with one entry per `(type, value, certificates)`.

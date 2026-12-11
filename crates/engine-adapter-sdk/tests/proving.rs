@@ -1,0 +1,179 @@
+//! The wire of an app's `zkp_req` prover through the SDK's exports. The oracles: nym_auth 0.7's
+//! vectors (the public rulebook's `test-vectors/nym_auth_v0.7/`), and siros-zkp-catalogues' own
+//! reading and writing of the wire (`ProofJob::decode`, `ProofAnswer::encode`), byte for byte.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use engine_adapter_sdk::proving::{
+    decode_proof_job, encode_proof_answer, ProofAnswer, ProofWireError, ProverRefusal,
+};
+use siros_openid4vp::cbor::{self, Value as Cbor};
+use siros_zkp_catalogues::attestation::Opening;
+use siros_zkp_catalogues::prover::{ProofJob, ProverFailure};
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
+use siros_zkp_catalogues::testing::v07::{prepared07, query07, vectors, Channel07};
+use siros_zkp_catalogues::testing::TestProver;
+use siros_zkp_catalogues::wire;
+
+/// Catches an export that reads a job or writes an answer otherwise than the wire: each 0.7
+/// vector's job in each session decodes to the values siros-zkp-catalogues reads, the vector's
+/// seed and credential among them, and the answer encodes to its bytes.
+#[test]
+fn the_vectors_job_and_answer_cross_the_exports_as_the_wire_holds_them() {
+    let query = query07(Some("13-17"));
+    for vector in vectors() {
+        for channel in [Channel07::Redirect, Channel07::DcApi] {
+            let row = format!("{} {channel:?}", vector.name);
+            let job = prepared07(&vector, &query, channel)
+                .expect("prepares")
+                .job(&vector.device_signature(channel))
+                .expect("the job")
+                .encode()
+                .expect("encodes");
+
+            let exported = decode_proof_job(job.clone()).unwrap_or_else(|e| panic!("{row}: {e}"));
+            let internal = ProofJob::<NymAuthRulebook>::decode(&job).expect("decodes");
+            let statement = internal.statement();
+            assert_eq!(
+                exported.secret_seed,
+                vector.secret_seed(),
+                "{row}: the vector's seed"
+            );
+            // privatedata-spec 5A.2: a Secret Value is never logged.
+            let text = format!("{exported:?}");
+            assert!(
+                !text.contains(&format!("{:?}", exported.secret_seed)),
+                "{row}: the Debug text holds no seed"
+            );
+            assert_eq!(
+                exported.issuer_signed,
+                URL_SAFE_NO_PAD.decode(vector.data()).expect("base64url"),
+                "{row}: the vector's credential"
+            );
+            assert_eq!(
+                exported.proof_time,
+                vector.proof_time().to_string(),
+                "{row}: the vector's T"
+            );
+            let internal_birth = match internal.opening() {
+                Opening::Ssc => None,
+                Opening::Bsc(birth_date) => Some(birth_date.as_bytes().to_vec()),
+            };
+            assert_eq!(
+                (
+                    exported.system_id.as_str(),
+                    exported.proof_backend.as_str(),
+                    exported.issuer_certificate.as_slice(),
+                    exported.earliest.clone(),
+                    exported.cutoff.clone(),
+                    exported.verifier_input.as_slice(),
+                    exported.session_transcript.as_slice(),
+                    exported.challenge_digest.as_slice(),
+                    exported.birth_date.clone(),
+                    exported.device_signature.as_slice(),
+                ),
+                (
+                    statement.system.id().as_str(),
+                    statement.proof_backend.as_str(),
+                    statement.issuer.certificate().der(),
+                    statement.earliest.map(|date| date.to_string()),
+                    statement.cutoff.map(|date| date.to_string()),
+                    statement.verifier_input.as_bytes().as_slice(),
+                    statement.session_transcript.as_bytes(),
+                    statement.challenge_digest.as_bytes(),
+                    internal_birth,
+                    internal.device_signature().as_bytes(),
+                ),
+                "{row}: the wire's values"
+            );
+            assert!(
+                exported.birth_date.is_some(),
+                "{row}: 0.7's bsc opens a birth date"
+            );
+
+            let answer = wire::ProofAnswer::of(&job, &TestProver { fail: None })
+                .encode()
+                .expect("encodes");
+            let wire::ProofAnswer::Proved(output) =
+                wire::ProofAnswer::decode(&answer).expect("an answer")
+            else {
+                panic!("{row}: the test prover proves")
+            };
+            assert_eq!(
+                encode_proof_answer(ProofAnswer::Proved {
+                    zk_proof: output.zk_proof.as_bytes().to_vec(),
+                    pseudonym: output.pseudonym.as_bytes().to_vec(),
+                }),
+                Ok(answer),
+                "{row}: the proof's answer, byte for byte"
+            );
+        }
+    }
+}
+
+/// Catches a refusal written under another code, a refusal of an unreadable job other than the
+/// one siros-zkp-catalogues answers, and a pseudonym of another length than 32 bytes on the
+/// wire.
+#[test]
+fn refusals_cross_the_exports_as_the_wire_holds_them() {
+    let refusals = [
+        (ProverRefusal::CredentialForm, ProverFailure::CredentialForm),
+        (ProverRefusal::Cancelled, ProverFailure::Cancelled),
+        (ProverRefusal::Unavailable, ProverFailure::Unavailable),
+        (ProverRefusal::Failed, ProverFailure::Failed),
+    ];
+    for (refusal, failure) in refusals {
+        assert_eq!(
+            encode_proof_answer(ProofAnswer::Refused { refusal }),
+            Ok(wire::ProofAnswer::Refused(failure)
+                .encode()
+                .expect("encodes")),
+            "{}",
+            failure.code()
+        );
+    }
+
+    // The job's device signature replaced by the other session's: a signature over no data
+    // this job's session gives.
+    let vector = &vectors()[0];
+    let job = prepared07(vector, &query07(Some("13-17")), Channel07::Redirect)
+        .expect("prepares")
+        .job(&vector.device_signature(Channel07::Redirect))
+        .expect("the job")
+        .encode()
+        .expect("encodes");
+    let Cbor::Map(members) = cbor::decode(&job).expect("CBOR") else {
+        panic!("the job is a map")
+    };
+    let other = vector
+        .device_signature(Channel07::DcApi)
+        .as_bytes()
+        .to_vec();
+    let members = members
+        .into_iter()
+        .map(|(key, value)| match key.as_text() {
+            Some("device_signature") => (key, Cbor::Bytes(other.clone())),
+            _ => (key, value),
+        })
+        .collect();
+    let job = cbor::encode_deterministic(&Cbor::Map(members)).expect("encodes");
+    let wire::ProofAnswer::Refused(expected) =
+        wire::ProofAnswer::of(&job, &TestProver { fail: None })
+    else {
+        panic!("a job whose signature is another session's proves nothing")
+    };
+    match decode_proof_job(job) {
+        Err(ProofWireError::JobUnread { refusal, .. }) => {
+            assert_eq!(ProverFailure::from(refusal), expected);
+        }
+        other => panic!("a job whose signature is another session's reads: {other:?}"),
+    }
+
+    assert_eq!(
+        encode_proof_answer(ProofAnswer::Proved {
+            zk_proof: vec![1, 2, 3],
+            pseudonym: vec![0; 31],
+        }),
+        Err(ProofWireError::PseudonymLength { length: 31 })
+    );
+}

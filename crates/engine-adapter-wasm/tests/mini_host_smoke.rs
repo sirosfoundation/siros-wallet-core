@@ -29,7 +29,7 @@ fn scripted_fetch() -> js_sys::Function {
             return Promise.resolve({ status: 200, headers: [], body: bytes(JSON.stringify({
                 credential_issuer: "https://issuer.example",
                 authorization_servers: ["https://as.example"],
-                credential_configurations_supported: { MiniDegree: { scope: "openid" } }
+                credential_configurations_supported: { MiniDegree: { scope: "openid", format: "dc+sd-jwt" } }
             })) });
         }
         if (request.url === "https://as.example/.well-known/oauth-authorization-server") {

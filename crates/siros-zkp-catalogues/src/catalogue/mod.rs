@@ -2,9 +2,10 @@
 //! nym_auth Credential Query follows (nym_auth rulebook, "Presentation" and "Function
 //! catalogue").
 
-use serde_json::{Map, Value};
-use siros_codec::date::Date;
-use siros_dcql::{DocType, HolderBinding};
+use crate::date::Date;
+use siros_openid4vp::json::{Node, Object};
+use siros_openid4vp::request::HolderBinding;
+use siros_zkp_req::DocType;
 use siros_zkp_req::{
     CredentialType, FnId, ItemIndex, QueryOption, ReqItem, ReturnHandle, ZkpReqQuery,
 };
@@ -30,14 +31,10 @@ pub const BBS_SCHEMA_ID: &str = "eu.europa.ec.eudi.nym_auth.bbs.1";
 /// schema identifier of the `bbs_cd` form. No query but `zkp_req` discloses their attributes.
 pub const ATTESTATION_TYPES: [&str; 2] = [MDOC_DOCTYPE, BBS_SCHEMA_ID];
 
-/// The attributes of a nym_auth attestation that nothing discloses: the commitments, the seed
-/// and the birth date (R-G6).
-pub const UNDISCLOSABLE: [&str; 4] = ["ssc", "psc", "secret_seed", "birth_date"];
-
 /// The form of the attestation a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Form {
-    /// `mso_mdoc`, `doctype_value` [`MDOC_DOCTYPE`].
+    /// `mso_mdoc`, `doctype_value` [`MDOC_DOCTYPE`] or any `docType` in the item layout.
     Mdoc,
     /// `bbs_cd`, `schema_id_value` [`BBS_SCHEMA_ID`].
     BbsCd,
@@ -113,25 +110,37 @@ impl Config {
 pub enum Prf {
     /// `sha-256`.
     Sha256,
+    /// `aes-128` (nym_auth 0.7, "PRF `aes-128`").
+    Aes128,
     /// `hashdh-bls12381g1`.
     HashdhBls12381G1,
 }
 
 impl Prf {
-    fn parse(text: &str) -> Option<Self> {
+    /// The PRF named `text`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "sha-256" => Some(Self::Sha256),
+            "aes-128" => Some(Self::Aes128),
             "hashdh-bls12381g1" => Some(Self::HashdhBls12381G1),
             _ => None,
         }
     }
 
-    /// Whether the catalogue defines this PRF for `form` and `config`.
-    fn defined_for(self, form: Form, config: &Config) -> bool {
+    /// Whether the catalogue defines this PRF for `form` and `config` (nym_auth 0.7, `pseudonym`,
+    /// "Parameters"): `sha-256` for `mso_mdoc` and every configuration; `aes-128` for `mso_mdoc`
+    /// and the configurations whose `prover_input` is public; `hashdh-bls12381g1` for `bbs_cd`
+    /// and `known-offender-matching-ssc`.
+    #[must_use]
+    pub fn defined_for(self, form: Form, config: &Config) -> bool {
         match (self, form) {
             (Self::Sha256, Form::Mdoc) => true,
+            (Self::Aes128, Form::Mdoc) => !matches!(config, Config::UserManagedPseudonymXsiteSsc),
             (Self::HashdhBls12381G1, Form::BbsCd) => *config == Config::KnownOffenderMatchingSsc,
-            (Self::Sha256, Form::BbsCd) | (Self::HashdhBls12381G1, Form::Mdoc) => false,
+            (Self::Sha256 | Self::Aes128, Form::BbsCd) | (Self::HashdhBls12381G1, Form::Mdoc) => {
+                false
+            }
         }
     }
 }
@@ -306,6 +315,17 @@ impl Catalogued {
 }
 
 impl NymAuthQuery {
+    /// The query's `doctype_value` (OpenID4VP 1.0, B.2.3): the `docType` the device signature
+    /// binds in `DeviceAuthentication` (nym_auth 0.7, "Binding"). `None` for the `bbs_cd`
+    /// form.
+    #[must_use]
+    pub fn doc_type(&self) -> Option<DocType> {
+        match self.query().credential_type() {
+            CredentialType::MsoMdoc { doctype } => Some(doctype.clone()),
+            _ => None,
+        }
+    }
+
     /// Reads `query` against the catalogue. A query for another credential type comes back as
     /// [`Catalogued::OtherType`].
     ///
@@ -316,7 +336,7 @@ impl NymAuthQuery {
         let Some(form) = form_of(query.credential_type())? else {
             return Ok(Catalogued::OtherType(query));
         };
-        if query.holder_binding() == HolderBinding::Optional {
+        if query.holder_binding() == HolderBinding::Waived {
             return Err(CatalogueRule::HolderBindingWaived);
         }
         let items = query
@@ -383,16 +403,16 @@ impl NymAuthQuery {
     }
 }
 
+/// The form a query asks for. nym_auth 0.7, "Credential Query": for `mso_mdoc`,
+/// `doctype_value` is `"eu.europa.ec.eudi.nym_auth.1"`, or any `docType` in the item layout.
 fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRule> {
     match credential_type {
-        CredentialType::MsoMdoc { doctype } => {
-            Ok((doctype.as_str() == MDOC_DOCTYPE).then_some(Form::Mdoc))
-        }
+        CredentialType::MsoMdoc { .. } => Ok(Some(Form::Mdoc)),
         CredentialType::Profiled {
             source_format,
             meta,
         } if source_format.as_str() == "bbs_cd" => match meta.get("schema_id_value") {
-            Some(Value::String(schema)) => Ok((schema == BBS_SCHEMA_ID).then_some(Form::BbsCd)),
+            Some(Node::String(schema)) => Ok((schema == BBS_SCHEMA_ID).then_some(Form::BbsCd)),
             None => Err(CatalogueRule::SchemaIdInvalid(ParamFault::Absent)),
             Some(_) => Err(CatalogueRule::SchemaIdInvalid(ParamFault::WrongType)),
         },
@@ -442,19 +462,15 @@ fn read_item(index: ItemIndex, item: &ReqItem, form: Form) -> Result<Item, Catal
     }
 }
 
-fn only_params(
-    index: ItemIndex,
-    params: &Map<String, Value>,
-    known: &[&str],
-) -> Result<(), CatalogueRule> {
-    if params.keys().any(|k| !known.contains(&k.as_str())) {
+fn only_params(index: ItemIndex, params: &Object<'_>, known: &[&str]) -> Result<(), CatalogueRule> {
+    if params.names().any(|k| !known.contains(&k)) {
         return Err(CatalogueRule::ParamUnknown { item: index });
     }
     Ok(())
 }
 
 /// The string parameter `name`.
-fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str, ParamFault> {
+fn text_param<'p>(params: &'p Object<'_>, name: &str) -> Result<&'p str, ParamFault> {
     params
         .get(name)
         .ok_or(ParamFault::Absent)?
@@ -464,7 +480,7 @@ fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str,
 
 fn read_pseudonym(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     form: Form,
 ) -> Result<Pseudonym, CatalogueRule> {
     only_params(index, params, &["config", "ver", "prf", "verifier_context"])?;
@@ -477,10 +493,14 @@ fn read_pseudonym(
                 CatalogueRule::VerifierContextInvalid { item: index, fault }
             }
         })?;
-    match params.get("ver").map(Value::as_u64) {
-        Some(Some(1)) => {}
-        Some(Some(_)) => return Err(ver_invalid(index, ParamFault::Value)),
-        Some(None) => return Err(ver_invalid(index, ParamFault::WrongType)),
+    // nym_auth catalogue, "Parameters": `ver` is an integer, and any integer other than 1,
+    // whatever its size, makes the query invalid.
+    match params.get("ver") {
+        Some(Node::Number(ver)) if ver.as_u64() == Some(1) => {}
+        Some(Node::Number(ver)) if ver.is_integer() => {
+            return Err(ver_invalid(index, ParamFault::Value))
+        }
+        Some(_) => return Err(ver_invalid(index, ParamFault::WrongType)),
         None => return Err(ver_invalid(index, ParamFault::Absent)),
     }
     let prf_invalid = |fault| CatalogueRule::PrfInvalid { item: index, fault };
@@ -509,7 +529,7 @@ enum ConfigFault {
 
 /// The configuration named `name`. `verifier_context` is required for account recovery and
 /// forbidden elsewhere.
-fn read_config(name: &str, context: Option<&Value>) -> Result<Config, ConfigFault> {
+fn read_config(name: &str, context: Option<&Node<'_>>) -> Result<Config, ConfigFault> {
     let config = match name {
         "known-offender-matching-ssc" => Config::KnownOffenderMatchingSsc,
         "known-offender-matching-psc" => Config::KnownOffenderMatchingPsc,
@@ -530,10 +550,7 @@ fn read_config(name: &str, context: Option<&Value>) -> Result<Config, ConfigFaul
     }
 }
 
-fn read_age_check(
-    index: ItemIndex,
-    params: &Map<String, Value>,
-) -> Result<AgeCheck, CatalogueRule> {
+fn read_age_check(index: ItemIndex, params: &Object<'_>) -> Result<AgeCheck, CatalogueRule> {
     // Two grammars, one item — the verifier chains speak both (the
     // catalogue aligns with the deployed code, the rulebook's v0.5
     // `range`-only direction notwithstanding): the rulebook's `range`
@@ -544,46 +561,39 @@ fn read_age_check(
     // not answer: issue #149; the native wallet's
     // `PredicateFunctions.AGE_CHECK` accepts it). ONE form per item,
     // never mixed; at least one bound in the bound form.
-    if let Some(range) = params.get("range") {
+    if params.get("range").is_some() {
         // The `range` form: the rulebook's grammar, unchanged. A bound
         // parameter beside it is a parameter the form does not define.
-        if params.keys().any(|k| k != "range") {
-            return Err(CatalogueRule::ParamUnknown { item: index });
-        }
+        only_params(index, params, &["range"])?;
         let syntax = |fault| CatalogueRule::RangeSyntax { item: index, fault };
-        let text = range
-            .as_str()
-            .ok_or_else(|| syntax(ParamFault::WrongType))?;
-        let range = AgeRange::parse(text).map_err(|e| match e {
-            RangeError::Syntax => syntax(ParamFault::Value),
-            RangeError::Inverted => CatalogueRule::RangeInverted { item: index },
-        })?;
+        let range =
+            AgeRange::parse(text_param(params, "range").map_err(syntax)?).map_err(|e| match e {
+                RangeError::Syntax => syntax(ParamFault::Value),
+                RangeError::Inverted => CatalogueRule::RangeInverted { item: index },
+            })?;
         return Ok(AgeCheck::Range(range));
     }
     // The bound form: `ge` and/or `le` as full dates, inclusive.
-    if params.keys().any(|k| k != "ge" && k != "le") {
-        return Err(CatalogueRule::ParamUnknown { item: index });
-    }
-    let bound =
-        |value: Option<&Value>, name: &'static str| -> Result<Option<Date>, CatalogueRule> {
-            match value {
-                None => Ok(None),
-                Some(text) => {
-                    let text = text.as_str().ok_or_else(|| bound_syntax(index, name))?;
-                    // The circuits compare ten ASCII characters: only a
-                    // four-digit canonical `full-date` parses (the
-                    // native reader's rule; the round-trip check
-                    // refuses every other ISO spelling).
-                    let date = Date::parse(text).ok_or_else(|| bound_syntax(index, name))?;
-                    if date.to_string() != text {
-                        return Err(bound_syntax(index, name));
-                    }
-                    Ok(Some(date))
+    only_params(index, params, &["ge", "le"])?;
+    let bound = |name: &'static str| -> Result<Option<Date>, CatalogueRule> {
+        match params.get(name) {
+            None => Ok(None),
+            Some(value) => {
+                let text = value.as_str().ok_or_else(|| bound_syntax(index, name))?;
+                // The circuits compare ten ASCII characters: only a
+                // four-digit canonical `full-date` parses (the
+                // native reader's rule; the round-trip check
+                // refuses every other ISO spelling).
+                let date = Date::parse(text).ok_or_else(|| bound_syntax(index, name))?;
+                if date.to_string() != text {
+                    return Err(bound_syntax(index, name));
                 }
+                Ok(Some(date))
             }
-        };
-    let earliest = bound(params.get("ge"), "ge")?;
-    let cutoff = bound(params.get("le"), "le")?;
+        }
+    };
+    let earliest = bound("ge")?;
+    let cutoff = bound("le")?;
     if earliest.is_none() && cutoff.is_none() {
         // No `range`, no bound: the item says nothing. The `range`
         // form's absent arm (`err_range_bare_age` pins it); this is the

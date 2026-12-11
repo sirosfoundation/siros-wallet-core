@@ -8,12 +8,14 @@
 //! chain's (#198). The registry does not dispatch the verifier side: a verifier names its
 //! chain, as the verifier builds and the e2e differential drives both.
 
+use crate::date::DateTime;
+use serde_json::value::RawValue;
 use serde_json::Value;
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::date::DateTime;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_dcql::{CredentialQuery, QueryError};
-use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
+use siros_explain::Explain;
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces};
+use siros_openid4vp::cbor::Value as Cbor;
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::request::{DcqlRule, Query};
 use siros_trust::{Certificate, IssuerChain, PathRefusal};
 use siros_zkp_req::{
     answered_option, EncodingError, InputName, ProofBackend, ProofEnvelope, QueryOption,
@@ -22,7 +24,7 @@ use siros_zkp_req::{
 
 use crate::age::{Bounds, Unencodable};
 use crate::attestation::{DocumentSigner, DocumentSignerError};
-use crate::catalogue::{has_result, nym_auth_doc_type, NymAuthQuery, PseudonymItem};
+use crate::catalogue::{has_result, NymAuthQuery, PseudonymItem};
 use crate::outcome::InvalidRequest;
 use crate::presenter::Session;
 use crate::prover::{ProofFailure, ProofVerifier, Statement, ISSUER_KEY_SET, PROOF_TIME};
@@ -58,7 +60,7 @@ pub struct VerifyInput<'a> {
 /// What an accepted presentation establishes, over the rulebook's system tag — the
 /// reference chain's verdict is `Verified<NymAuthSystem>`; the standard pattern's
 /// (`crate::pattern`) is `Verified<R::System>` for the rulebook `R` it verified for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Verified<S> {
     /// The system.
     pub system: S,
@@ -77,9 +79,9 @@ pub struct Verified<S> {
 /// Why the Verifier's own query is unusable: `request`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum OwnQueryFault {
-    /// DCQL refuses it (OpenID4VP 1.0, Section 6).
-    #[error("DCQL refuses it (OpenID4VP 1.0, Section 6)")]
-    Dcql(#[source] QueryError),
+    /// The core's DCQL reader refuses it (OpenID4VP 1.0, Section 6), with the rule's message.
+    #[error("DCQL refuses it (OpenID4VP 1.0, Section 6): {0}")]
+    Dcql(&'static str),
     /// It breaks a rule of `zkp_req` or of the catalogue.
     #[error("it breaks a rule of `zkp_req` or of the catalogue")]
     Invalid(#[source] InvalidRequest),
@@ -173,6 +175,10 @@ pub enum Rejection {
     Results(#[source] ResultsFault),
     /// The system's verifier refused the proof.
     Proof(#[source] ProofFailure),
+    /// The Verifier's clock lies before 1970.
+    Clock,
+    /// The session's SessionTranscript does not encode as CBOR.
+    Transcript,
 }
 
 impl Rejection {
@@ -190,7 +196,9 @@ impl Rejection {
             Self::Results(_) => "results",
             Self::Proof(ProofFailure::Invalid) => "proof_invalid",
             Self::Proof(ProofFailure::PublicInput) => "public_input",
-            Self::Proof(ProofFailure::Internal) => "verifier_internal",
+            Self::Proof(ProofFailure::Internal) | Self::Clock | Self::Transcript => {
+                "verifier_internal"
+            }
         }
     }
 }
@@ -275,8 +283,11 @@ pub fn verify(
         return Err(Rejection::ProofTime(ProofTimeError::Tolerance));
     }
     let chain = IssuerChain::new(checked.signer.certificate().clone(), Vec::new());
+    let now = u64::try_from(input.now.unix())
+        .map(Timestamp)
+        .map_err(|_| Rejection::Clock)?;
     chain
-        .validate_path(input.trust_anchors, input.now)
+        .validate_path(input.trust_anchors, now)
         .map(drop)
         .map_err(|refusal| Rejection::IssuerKeySet(IssuerKeySetError::Untrusted(refusal)))?;
     let (earliest, cutoff) = checked
@@ -287,13 +298,16 @@ pub fn verify(
         .query
         .option_pseudonym(&checked.option)
         .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let session_transcript = SessionTranscript::new(input.session.handover.session_transcript());
+    let session_transcript = input.session.transcript.clone();
     let challenge_digest = device_signing_input(
         &session_transcript,
-        &nym_auth_doc_type(),
+        &checked
+            .query
+            .doc_type()
+            .ok_or(Rejection::Request(OwnQueryFault::OtherType))?,
         &DeviceNameSpaces::empty(),
-        SignatureAlgorithm::Es256,
     )
+    .map_err(|_| Rejection::Transcript)?
     .digest();
     let statement = Statement {
         system: checked.system,
@@ -347,9 +361,14 @@ fn own_query(
     client_metadata: &Value,
 ) -> Result<(NymAuthQuery, ZkpFormats), Rejection> {
     let invalid = |rule: InvalidRequest| Rejection::Request(OwnQueryFault::Invalid(rule));
-    let query = CredentialQuery::parse(query)
-        .map_err(|error| Rejection::Request(OwnQueryFault::Dcql(error)))?;
-    let parsed = ZkpReqQuery::parse(&query).map_err(|r| invalid(r.into()))?;
+    let refused = |id| Rejection::Request(OwnQueryFault::Dcql(id));
+    let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string())
+        .map_err(|e| refused(DcqlRule::QueryNotObject(e.into()).id()))?;
+    let queries = Query::read_all(&dcql).map_err(|refusal| refused(refusal.rule().id()))?;
+    let query = queries
+        .first()
+        .ok_or_else(|| refused(DcqlRule::Credentials.id()))?;
+    let parsed = ZkpReqQuery::parse(query).map_err(|r| invalid(r.into()))?;
     let formats =
         ZkpFormats::from_client_metadata(client_metadata).map_err(|r| invalid(r.into()))?;
     let query = NymAuthQuery::from_query(parsed)

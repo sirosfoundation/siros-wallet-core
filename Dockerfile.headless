@@ -23,6 +23,7 @@ RUN rustup target add x86_64-unknown-linux-musl \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY xtask/ xtask/
 RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl \
     && mkdir -p /build/holder-data
 

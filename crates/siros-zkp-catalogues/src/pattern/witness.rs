@@ -10,8 +10,9 @@
 
 use std::fmt;
 
-use siros_codec::date::DateTime;
-use siros_mdoc::{signature_verifies, Mdoc};
+use crate::date::DateTime;
+use crate::signature::verifies;
+use siros_mdoc::stored::StoredMdoc as Mdoc;
 use siros_trust::AdmittedIssuer;
 use zeroize::Zeroizing;
 
@@ -127,9 +128,9 @@ impl<R: Rulebook + ?Sized> Tested<R> {
             Ok(Reading::OtherDocType) => return Err(Unusable::OtherDocType),
             Err(e) => return Err(Unusable::Unreadable(Unreadable::Form(e))),
         };
-        let signer = DocumentSigner::parse(document_signer)
+        let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
-        let signed = signature_verifies(
+        let signed = verifies(
             &signer.public_key(),
             read.parts().sig_structure.as_bytes(),
             &read.parts().issuer_signature,
@@ -239,10 +240,7 @@ impl<R: Rulebook + ?Sized> Usable<R> {
         if issuer.leaf() != Some(tested.signer().certificate()) {
             return Err(OtherIssuer::Certificate);
         }
-        if !issuer
-            .authorities()
-            .are_those_of(query.query().credential_query())
-        {
+        if !issuer.is_for(query.query().id(), query.query().trusted_authorities()) {
             return Err(OtherIssuer::Query);
         }
         Ok(Self { tested, issuer })

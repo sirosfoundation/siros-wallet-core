@@ -187,3 +187,64 @@ fn a_released_reservation_returns_the_nonce_to_available() {
         "the released nonce is available again"
     );
 }
+
+/// Core §4.5.2: the token is single-use. Of the rotations that present one
+/// token at once, exactly one succeeds, and the store holds its successor.
+/// GET then SET in place of the store's compare-and-set left several
+/// successors in the first round against valkey/valkey:8.
+#[test]
+fn concurrent_rotations_leave_exactly_one_successor() {
+    use std::sync::{Arc, Barrier};
+    use wmp_core::session::StoreError;
+    /// The rounds of the race.
+    const ROUNDS: usize = 50;
+    /// The concurrent rotations per round.
+    const RIVALS: usize = 8;
+    let Some((sessions, _)) = stores() else {
+        return;
+    };
+    let store = Arc::new(sessions);
+    let pid = std::process::id();
+    for round in 0..ROUNDS {
+        let id = format!("ses-race-{pid}-{round}");
+        let mut record = session(&id);
+        record.resumption_token = "tok-0".to_owned();
+        store.create(record).expect("create");
+        let barrier = Arc::new(Barrier::new(RIVALS));
+        let rivals: Vec<_> = (1..=RIVALS)
+            .map(|rival| {
+                let (store, barrier, id) = (store.clone(), barrier.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let token = format!("tok-{rival}");
+                    barrier.wait();
+                    let result = store.rotate_resumption_token(0, &id, "tok-0", &token, None);
+                    (token, result)
+                })
+            })
+            .collect();
+        let results: Vec<_> = rivals
+            .into_iter()
+            .map(|rival| rival.join().expect("the rival finishes"))
+            .collect();
+        let winners: Vec<&String> = results
+            .iter()
+            .filter_map(|(token, result)| result.as_ref().ok().map(|_| token))
+            .collect();
+        assert_eq!(winners.len(), 1, "round {round}: {results:?}");
+        for (token, result) in &results {
+            if Some(&token) != winners.first() {
+                assert_eq!(result, &Err(StoreError::TokenMismatch), "round {round}");
+            }
+        }
+        let stored = store
+            .get(&id)
+            .expect("the store answers")
+            .expect("the session stays");
+        assert_eq!(
+            Some(&&stored.resumption_token),
+            winners.first(),
+            "round {round}: the store holds the winner's token"
+        );
+        store.delete(&id).expect("delete");
+    }
+}

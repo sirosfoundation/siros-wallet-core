@@ -21,8 +21,9 @@ use wmp_core::methods::{FlowActionParams, FlowStartParams};
 
 // ─── The harness ─────────────────────────────────────────────────────────
 
-/// The issuer metadata: two configurations with display entries, the
-/// shape the `available_credentials` progress carries.
+/// The issuer metadata: configurations with display entries, the
+/// shape the `available_credentials` progress carries. `FormatlessDegree`
+/// lacks the `format` that OpenID4VCI 1.0 §12.2.4 makes REQUIRED.
 const TWO_CONFIGURATION_METADATA: &str = r#"{
     "credential_issuer": "https://issuer.example",
     "credential_endpoint": "https://issuer.example/credential",
@@ -45,6 +46,9 @@ const TWO_CONFIGURATION_METADATA: &str = r#"{
         "Passport": {
             "format": "dc+sd-jwt",
             "vct": "https://vc.siros.example/passport"
+        },
+        "FormatlessDegree": {
+            "vct": "https://vc.siros.example/degree"
         }
     }
 }"#;
@@ -56,6 +60,9 @@ const TWO_CONFIGURATION_METADATA: &str = r#"{
 struct ScriptedHttp {
     credential_requests: Mutex<Vec<Vec<u8>>>,
     credential_fail_from: Option<usize>,
+    /// The `format` a draft-era issuer sends beside each credential. `None` answers OpenID4VCI
+    /// 1.0's Credential Response, which carries no `format` (§8.3).
+    response_format: Option<&'static str>,
     token_requests: Mutex<usize>,
 }
 
@@ -112,7 +119,12 @@ impl HttpClient for ScriptedHttp {
                             .into_bytes(),
                     });
                 }
-                serde_json::json!({ "credential": format!("credential-jwt-{index}") }).to_string()
+                let mut response =
+                    serde_json::json!({ "credential": format!("credential-jwt-{index}") });
+                if let Some(format) = self.response_format {
+                    response["format"] = serde_json::Value::String(format.to_owned());
+                }
+                response.to_string()
             }
             "https://issuer.example/token" => {
                 *self.token_requests.lock().expect("lock") += 1;
@@ -185,20 +197,32 @@ impl Pdp for TrustedPdp {
 struct MemKv(Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>);
 #[async_trait::async_trait]
 impl KeyValue for MemKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-        self.0.lock().ok()?.get(key).map(|value| KeyValueEntry {
-            value: value.clone(),
-            ttl_secs: None,
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok({
+            self.0
+                .lock()
+                .map_err(|e| engine_ports::KeyValueError(e.to_string()))?
+                .get(key)
+                .map(|value| KeyValueEntry {
+                    value: value.clone(),
+                    ttl_secs: None,
+                })
         })
     }
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         self.0
             .lock()
             .map(|mut map| map.insert(key.to_owned(), entry.value))
             .ok();
+        Ok(())
     }
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         self.0.lock().map(|mut map| map.remove(key)).ok();
+        Ok(())
     }
 }
 
@@ -282,6 +306,15 @@ fn test_context_with_failures(
     host: Arc<SelectingHost>,
     credential_fail_from: Option<usize>,
 ) -> (FlowContext, Arc<ScriptedHttp>, Arc<CaptureTransport>) {
+    scripted_context(host, credential_fail_from, None)
+}
+
+/// The flow context over the scripted ports, with each knob of [`ScriptedHttp`].
+fn scripted_context(
+    host: Arc<SelectingHost>,
+    credential_fail_from: Option<usize>,
+    response_format: Option<&'static str>,
+) -> (FlowContext, Arc<ScriptedHttp>, Arc<CaptureTransport>) {
     let store = Arc::new(wmp_core::session::MemorySessionStore::new());
     let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(
@@ -311,6 +344,7 @@ fn test_context_with_failures(
     let http = Arc::new(ScriptedHttp {
         credential_requests: Mutex::new(Vec::new()),
         credential_fail_from,
+        response_format,
         token_requests: Mutex::new(0),
     });
     let ctx = FlowContext {
@@ -328,6 +362,10 @@ fn test_context_with_failures(
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: false,
+            metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -958,5 +996,118 @@ async fn zero_successes_fail_the_flow_with_one_error() {
     assert!(
         completion_result(&transport).is_none(),
         "no completion on zero successes"
+    );
+}
+
+// ─── The completion entry's format ───────────────────────────────────────
+
+/// Each completion entry carries the format of the configuration its request named
+/// (OpenID4VCI 1.0 §12.2.4). The issuer answers 1.0 Credential Responses, which carry no
+/// `format` (§8.3). The table holds the formats of `TWO_CONFIGURATION_METADATA`.
+#[tokio::test]
+async fn each_entry_carries_its_configurations_format() {
+    let host = Arc::new(SelectingHost {
+        answer: None,
+        asks: Mutex::new(Vec::new()),
+    });
+    let (ctx, _http, transport) = test_context(host);
+
+    Oid4vciFlow
+        .start_flow(&ctx, &start_params(&["UniversityDegree", "Mdl"]))
+        .await
+        .expect("the flow completes");
+
+    let completion = completion_result(&transport).expect("the flow completed");
+    let entries = completion
+        .get("credentials")
+        .and_then(|v| v.as_array())
+        .expect("the credentials array");
+    let table = [("UniversityDegree", "dc+sd-jwt"), ("Mdl", "mso_mdoc")];
+    assert_eq!(entries.len(), table.len(), "one entry per configuration");
+    for (entry, (configuration, format)) in entries.iter().zip(table) {
+        assert_eq!(entry["credential_configuration_id"], configuration);
+        assert_eq!(entry["format"], format, "the format of {configuration}");
+    }
+}
+
+/// A draft-era response whose `format` differs from the configuration's fails the issuance with
+/// the flow error, whose reason names both formats.
+#[tokio::test]
+async fn a_response_format_that_differs_from_the_configurations_fails() {
+    let host = Arc::new(SelectingHost {
+        answer: None,
+        asks: Mutex::new(Vec::new()),
+    });
+    let (ctx, _http, transport) = scripted_context(host, None, Some("mso_mdoc"));
+
+    let refusal = Oid4vciFlow
+        .start_flow(&ctx, &start_params(&["UniversityDegree"]))
+        .await
+        .expect_err("the inconsistent response fails the issuance");
+    let wmp_core::handler::HandlerError::Rpc(rpc) = refusal else {
+        panic!("the refusal is an Rpc error");
+    };
+    assert_eq!(rpc.code, wmp_core::error::ERR_FLOW_ERROR);
+    let reason = rpc
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_str::<serde_json::Value>(data.get()).ok())
+        .and_then(|data| {
+            data.get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .expect("the reason");
+    assert!(
+        reason.contains("\"mso_mdoc\"") && reason.contains("\"dc+sd-jwt\""),
+        "the reason names both formats: {reason}"
+    );
+    assert!(
+        completion_result(&transport).is_none(),
+        "no completion for the inconsistent response"
+    );
+}
+
+/// An offer of a configuration without `format` fails before the token request: the
+/// pre-authorized code stays unspent. The reason names the configuration (OpenID4VCI 1.0
+/// §12.2.4).
+#[tokio::test]
+async fn a_configuration_without_format_fails_before_the_token_request() {
+    let host = Arc::new(SelectingHost {
+        answer: None,
+        asks: Mutex::new(Vec::new()),
+    });
+    let (ctx, http, transport) = test_context(host);
+
+    let refusal = Oid4vciFlow
+        .start_flow(&ctx, &start_params(&["FormatlessDegree"]))
+        .await
+        .expect_err("the configuration without format refuses the flow");
+    let wmp_core::handler::HandlerError::Rpc(rpc) = refusal else {
+        panic!("the refusal is an Rpc error");
+    };
+    assert_eq!(rpc.code, wmp_core::error::ERR_FLOW_ERROR);
+    let reason = rpc
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_str::<serde_json::Value>(data.get()).ok())
+        .and_then(|data| {
+            data.get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .expect("the reason");
+    assert!(
+        reason.contains("\"FormatlessDegree\" has no format"),
+        "the reason names the configuration: {reason}"
+    );
+    assert_eq!(
+        *http.token_requests.lock().expect("lock"),
+        0,
+        "no token request for an issuance that cannot complete"
+    );
+    assert!(
+        completion_result(&transport).is_none(),
+        "no completion for the refused flow"
     );
 }

@@ -13,10 +13,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::json;
-use siros_codec::date::Date;
-use siros_dcql::CredentialQuery;
 use siros_zkp_catalogues::age::{Bound as DateBound, Bounds};
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::date::Date;
+use siros_zkp_catalogues::testing::read_query;
 use siros_zkp_req::ZkpReqQuery;
 
 /// The item the demo's preset carries, verbatim (realeyes server.mjs:
@@ -40,8 +40,7 @@ fn catalogue_of(age_item: serde_json::Value) -> NymAuthQuery {
             age_item
         ]
     });
-    let credential_query = CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(&query, ZkpReqQuery::parse).unwrap().unwrap();
     match NymAuthQuery::from_query(zkp_query).unwrap() {
         Catalogued::NymAuth(nym) => nym,
         Catalogued::OtherType(_) => panic!("the nym_auth query catalogued"),
@@ -134,8 +133,7 @@ fn refused_code(age_item: serde_json::Value) -> String {
             age_item
         ]
     });
-    let credential_query = CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(&query, ZkpReqQuery::parse).unwrap().unwrap();
     NymAuthQuery::from_query(zkp_query)
         .unwrap_err()
         .code()

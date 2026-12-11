@@ -15,17 +15,29 @@ default = ["credential"]
 # matcher needs only the catalogue and the systems, and builds without it.
 credential = [
     "dep:siros-mdoc",
-    "siros-mdoc/crypto",
-    "siros-oid4vp/crypto",
+    "dep:p256",
+    "dep:p384",
     "dep:siros-trust",
-    "siros-trust/chain",
     "dep:zeroize",
+    "dep:aes",
 ]
 # The nym_auth request of a verified request (N2), and the presentation of a usable answer.
-request = ["credential", "siros-oid4vp/crypto"]
+request = ["credential"]
+# The `zkp_req` format plug-in of the core's flows: its phase 1, its phase 2 over the host's
+# prover and seed store, its card's statements and its registration.
+plugin = [
+    "request",
+    "siros-zkp-req/direct-post-cwt",
+    "dep:siros-i18n",
+    "dep:siros-syntax",
+    "siros-i18n?/derive",
+    "siros-openid4vp/register",
+]
 # A test issuer, signed requests and host, for this crate's tests and those of the bindings.
 test-fixtures = [
     "request",
+    "dep:siros-x509",
+    "dep:siros-testkit",
     "dep:p256",
     "dep:rand_core",
     "dep:x509-cert",
@@ -37,26 +49,40 @@ test-fixtures = [
 ]
 
 [dependencies]
-siros-codec = { workspace = true }
-siros-display = { workspace = true, default-features = false }
-siros-dcql = { workspace = true }
-siros-oid4vp = { workspace = true }
+# The core's requests, sessions and identifiers, its CBOR, and the JWE modes nym_auth's policy
+# names.
+siros-openid4vp = { workspace = true, features = ["resolve", "cbor", "dc-api", "uri"] }
 siros-zkp-req = { workspace = true }
+siros-explain = { workspace = true }
+# The plug-in's statements (`Message`) and its refusals (`AllOf`).
+siros-i18n = { workspace = true, optional = true }
+siros-syntax = { workspace = true, optional = true }
+base64 = { workspace = true }
+# The signed requests of `test-fixtures`, authenticated through the core's x509_san_dns.
+siros-x509 = { workspace = true, optional = true }
+siros-testkit = { workspace = true, optional = true }
 siros-mdoc = { workspace = true, optional = true }
 siros-trust = { workspace = true, optional = true }
 serde_json = { workspace = true }
 sha2 = { version = "0.10.9", features = ["oid"] }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "alloc", "pkcs8"], optional = true }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc"], optional = true }
 thiserror = { workspace = true }
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"], optional = true }
 der = { version = "0.7.10", optional = true }
 zeroize = { version = "1.8.1", optional = true }
+# AES-128 (FIPS 197): the `aes-128` pseudonym and the opening of `bsc` and `psc` (nym_auth 0.7).
+aes = { version = "0.8.4", optional = true }
 rand_core = { version = "0.6.4", optional = true }
 
 # This crate, on itself, to switch on `test-fixtures` for its own tests; ciborium reads
 # presentations independently of this workspace's CBOR code.
 [dev-dependencies]
-siros-zkp-catalogues = { path = ".", features = ["test-fixtures"] }
+siros-zkp-catalogues = { path = ".", features = ["test-fixtures", "plugin"] }
+# An openid_federation Verifier, whose metadata the trust decision states.
+siros-federation = { workspace = true }
+siros-i18n = { workspace = true }
+siros-mdoc = { workspace = true }
 siros-zkp-req = { workspace = true, features = ["vp-token"] }
 ciborium = { workspace = true }
 serde_json = { workspace = true }

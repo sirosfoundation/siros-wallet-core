@@ -19,15 +19,16 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use siros_codec::date::DateTime;
-use siros_trust::{
-    AdmittedIssuer, Certificate, ChainRefusal, IssuerChain, QueryAuthorities, TrustStore,
-    Unadmitted,
-};
+use siros_mdoc::stored::StoredMdoc;
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::wallet::DerCertificate;
+use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitted};
 use siros_zkp_backend_longfellow::{LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::VegaNymAuth;
+use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
 use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
@@ -39,40 +40,48 @@ use siros_zkp_catalogues::prover::{ProofVerifier, Prover};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
-    client_metadata, device_signature, expected_pseudonym, issue, query, session, Issuer, Spec,
-    CLIENT_ID, NONCE, NOW, SEED,
+    client_metadata, device_signature, expected_pseudonym, issue, query, read_query, session,
+    Issuer, Spec, CLIENT_ID, NONCE, NOW, SEED,
 };
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
 use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
 use zeroize::Zeroizing;
 
-fn artifact(path: &str) -> Vec<u8> {
+/// The fetched artifact at `path`, checked against `system`'s pin.
+fn pinned(system: NymAuthSystem, path: &str) -> Pinned {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../artifacts")
         .join(path);
-    std::fs::read(&file).unwrap_or_else(|e| {
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| {
         panic!(
             "{}: {e}; run proving/scripts/fetch-artifacts.sh",
             file.display()
         )
-    })
+    });
+    Pinned::check(&system.circuit_artifact().compressed, bytes).unwrap()
 }
 
 /// The admission of the fixture credential's issuer for the query, at `now`.
 fn admission(
     query: &Value,
-    mdoc: &siros_mdoc::Mdoc,
+    mdoc: &StoredMdoc,
     now: DateTime,
-) -> Result<AdmittedIssuer, Unadmitted<ChainRefusal>> {
-    let authorities =
-        QueryAuthorities::of(&siros_dcql::CredentialQuery::parse(query).unwrap()).unwrap();
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    AdmittedIssuer::resolve(
-        &authorities,
-        Some(&chain),
-        &TrustStore::parse("[]").unwrap(),
-        now,
+) -> Result<AdmittedIssuer, Unadmitted> {
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain.certificates().skip(1).map(DerCertificate::as_bytes),
     )
+    .unwrap();
+    read_query(query, |query| {
+        AdmittedIssuer::resolve(
+            query,
+            Some(&chain),
+            &TrustStore::parse("[]").unwrap(),
+            Timestamp(u64::try_from(now.unix()).unwrap()),
+        )
+    })
+    .unwrap()
 }
 
 /// The config-composed chain for `query` and `data` with `system`: the pattern's phases
@@ -84,8 +93,7 @@ fn config_prepared(
     seed: &[u8; 16],
 ) -> ConfigPrepared<NymAuthRulebook> {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = siros_dcql::CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(query, ZkpReqQuery::parse).unwrap().unwrap();
     let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query).unwrap() {
         siros_zkp_catalogues::pattern::grammar::Read::Query(query) => *query,
         _ => panic!("the fixture query is a nym_auth query"),
@@ -97,7 +105,7 @@ fn config_prepared(
         .map(|option| option.pair(&formats, spec, now.date()))
         .find_map(Result::ok)
         .unwrap();
-    let mdoc = siros_mdoc::Mdoc::parse(data).unwrap();
+    let mdoc = StoredMdoc::parse(data).unwrap();
     let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
     let usable = ConfigUsable::new(tested, issuer, &config_query).unwrap();
@@ -113,8 +121,7 @@ fn reference_prepared(
     seed: &[u8; 16],
 ) -> siros_zkp_catalogues::presenter::Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = siros_dcql::CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(query, ZkpReqQuery::parse).unwrap().unwrap();
     let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
         Catalogued::NymAuth(nym) => nym,
         Catalogued::OtherType(_) => panic!("the fixture query is a nym_auth query"),
@@ -125,7 +132,7 @@ fn reference_prepared(
         .map(|option| option.pair(&formats, system, now.date()))
         .find_map(Result::ok)
         .unwrap();
-    let mdoc = siros_mdoc::Mdoc::parse(data).unwrap();
+    let mdoc = StoredMdoc::parse(data).unwrap();
     let tested = TestedAttestation::of(&mdoc, now).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
     let usable =
@@ -182,7 +189,7 @@ fn run(
         query: &query,
         client_metadata: &metadata,
         session: &reference_session,
-        presentation: &presentation.encode(),
+        presentation: &presentation.encode().unwrap(),
         now: DateTime::from_unix(NOW + 5).unwrap(),
         tolerance: Tolerance::seconds(60, 600),
         trust_anchors: &trust_anchors,
@@ -194,7 +201,7 @@ fn run(
         .results
         .iter()
         .any(|(handle, value)| *handle == "nym"
-            && *value == siros_codec::cbor::Value::Bytes(pseudonym.clone())));
+            && *value == siros_openid4vp::cbor::Value::Bytes(pseudonym.clone())));
 
     // And the reference's own Verifier accepts the config path's presentation.
     verify(&input, verifier).unwrap();
@@ -204,7 +211,7 @@ fn run(
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn longfellow_config_composed() {
-    let circuits = artifact("longfellow/circuits.zst");
+    let circuits = pinned(NymAuthSystem::LongfellowV1, "longfellow/circuits.zst");
     let prover = LongfellowProver::load(&circuits).unwrap();
     let verifier = LongfellowVerifier::load(&circuits).unwrap();
     run(NymAuthSystem::LongfellowV1, &prover, &verifier);
@@ -214,6 +221,6 @@ fn longfellow_config_composed() {
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn vega_config_composed() {
-    let keys = VegaNymAuth::load(&artifact("vega/shapes.zst")).unwrap();
+    let keys = VegaNymAuth::load(&pinned(NymAuthSystem::VegaV1, "vega/shapes.zst")).unwrap();
     run(NymAuthSystem::VegaV1, &keys, &keys);
 }

@@ -6,15 +6,17 @@
 //!
 //! The pattern owns the checks; the rulebook owns the assertions — which function has a
 //! result, the names of the proof inputs, the systems table and the derivations the
-//! statement rebuild runs. The vocabulary — [`Rejection`], [`Verified`], [`Tolerance`],
+//! statement rebuild runs. The vocabulary — [`Rejection`], [`Verified`], [`Tolerance`](crate::verify::Tolerance),
 //! the fault types — is the reference's, so both paths refuse with the same values.
 
+use crate::date::DateTime;
+use serde_json::value::RawValue;
 use serde_json::Value;
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::date::DateTime;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_dcql::CredentialQuery;
-use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
+use siros_explain::Explain;
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType};
+use siros_openid4vp::cbor::Value as Cbor;
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::request::{DcqlRule, Query as CredentialQuery};
 use siros_trust::IssuerChain;
 use siros_zkp_req::{
     answered_option, InputName, ProofEnvelope, QueryOption, ZkProof, ZkpFormats, ZkpPresentation,
@@ -133,8 +135,11 @@ pub fn verify<R: Rulebook + ?Sized>(
         return Err(Rejection::ProofTime(ProofTimeError::Tolerance));
     }
     let chain = IssuerChain::new(checked.signer.certificate().clone(), Vec::new());
+    let now = u64::try_from(input.now.unix())
+        .map(Timestamp)
+        .map_err(|_| Rejection::Clock)?;
     chain
-        .validate_path(input.trust_anchors, input.now)
+        .validate_path(input.trust_anchors, now)
         .map(drop)
         .map_err(|refusal| Rejection::IssuerKeySet(IssuerKeySetError::Untrusted(refusal)))?;
     let (earliest, cutoff) = checked
@@ -145,13 +150,13 @@ pub fn verify<R: Rulebook + ?Sized>(
         .query
         .option_pseudonym(&checked.option)
         .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let session_transcript = SessionTranscript::new(input.session.handover.session_transcript());
+    let session_transcript = input.session.transcript.clone();
     let challenge_digest = device_signing_input(
         &session_transcript,
-        &siros_dcql::DocType::new(R::DOCTYPE),
+        &DocType::new(R::DOCTYPE),
         &DeviceNameSpaces::empty(),
-        SignatureAlgorithm::Es256,
     )
+    .map_err(|_| Rejection::Transcript)?
     .digest();
     let statement = Statement {
         system: checked.spec.tag,
@@ -187,9 +192,15 @@ fn own_query<R: Rulebook + ?Sized>(
     client_metadata: &Value,
 ) -> Result<(Query<R>, ZkpFormats), Rejection> {
     let invalid = |rule: InvalidRequest| Rejection::Request(OwnQueryFault::Invalid(rule));
-    let query = CredentialQuery::parse(query)
-        .map_err(|error| Rejection::Request(OwnQueryFault::Dcql(error)))?;
-    let parsed = ZkpReqQuery::parse(&query).map_err(|r| invalid(r.into()))?;
+    let refused = |id| Rejection::Request(OwnQueryFault::Dcql(id));
+    let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string())
+        .map_err(|e| refused(DcqlRule::QueryNotObject(e.into()).id()))?;
+    let queries =
+        CredentialQuery::read_all(&dcql).map_err(|refusal| refused(refusal.rule().id()))?;
+    let query = queries
+        .first()
+        .ok_or_else(|| refused(DcqlRule::Credentials.id()))?;
+    let parsed = ZkpReqQuery::parse(query).map_err(|r| invalid(r.into()))?;
     let formats =
         ZkpFormats::from_client_metadata(client_metadata).map_err(|r| invalid(r.into()))?;
     let query = match Query::<R>::read(parsed).map_err(|r| invalid(r.into()))? {

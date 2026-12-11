@@ -1,16 +1,32 @@
 # @sirosfoundation/siros-wallet-core
 
-The SIROS wallet engine for the browser: the full OID4VCI and OID4VP
-flows compiled to WebAssembly, driving over a plain JSON-RPC surface.
+A wallet engine for web apps, compiled to WebAssembly. Your web app runs a digital identity wallet.
+The engine handles the protocols. It receives credentials from issuers over OpenID4VCI 1.0. It
+presents them to verifiers over OpenID4VP 1.0, including the browser's Digital Credentials API.
+Your app keeps the keys, the screens, the storage and the trust decisions.
 
-The engine is sans-network by design — every environmental effect goes
-through a port the page supplies: the HTTP behind your `fetch`, the
-wallet's keys and UI callbacks behind a host object, the trust
-decisions behind a PDP callback. The [OIDF conformance suites][plan]'s
-wallet plans (OID4VCI both grants, OID4VP every response mode including
-the Digital Credentials API channel) pass against this exact module.
+- **Issuance:** pre-authorized and authorization-code grants, transaction codes, DPoP, batches.
+- **Presentation:** SD-JWT VC and ISO mdoc, DCQL queries, signed requests, the Digital Credentials API.
+- **Consent first:** a presentation leaves only after the user consents on your screens.
+- **Your keys:** the engine asks your app for each signature with a credential's key.
+- **Zero-knowledge proofs:** the engine answers `zkp_req` requests, with the companion prover.
+- **Reload-proof:** a flow resumes after the redirect of an authorization-code grant.
+- **Conformance:** tested in CI against the OpenID Foundation's wallet test suites.
 
-[plan]: https://github.com/sirosfoundation/siros-conformance
+Take the engine, unless your wallet keeps its own OpenID4VP implementation:
+[Choose how your wallet uses the package](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/explanation.md#choose-how-your-wallet-uses-the-package).
+
+## Status and requirements
+
+- **Version:** below 1.0, so a minor release can change the API. The
+  [CHANGELOG](https://github.com/sirosfoundation/siros-wallet-core/blob/main/CHANGELOG.md) lists
+  each change. A page written for 0.18 or earlier follows
+  [Upgrade from 0.18](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/upgrade-from-0.18.md).
+- **Tested in:** Chromium, by the conformance suites, and Node.js, by the engine's own tests.
+- **Needs:** WebAssembly, ES modules, `fetch` and `crypto.getRandomValues`. The prover also needs
+  Web Workers and Cache Storage.
+- **TypeScript:** include the `ESNext.Disposable` library (TypeScript 5.2 or later), or set
+  `skipLibCheck`. The typings use `Symbol.dispose`.
 
 ## Install
 
@@ -18,89 +34,117 @@ the Digital Credentials API channel) pass against this exact module.
 npm install @sirosfoundation/siros-wallet-core
 ```
 
-## Use
+To use your own build, follow
+[Build the packages from source](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/build-from-source.md).
 
-The module is a standard wasm-bindgen `--target web` build: `init`
-takes the wasm URL and returns a promise; the engine constructor takes
-the config object with the page's callbacks.
+## A quick example
 
-```js
-import init, { WasmEngine } from '@sirosfoundation/siros-wallet-core';
+This page presents a test credential to a verifier. The built-in demo host (`host: "mini"`) holds
+the test credential and accepts every request. Your wallet replaces it with its own screens and
+keys.
 
-// Bundler-friendly: the URL resolves beside the JS the bundler emits.
-const wasm = await init(
-  new URL('@sirosfoundation/siros-wallet-core/engine_adapter_wasm_bg.wasm', import.meta.url)
-);
+```ts
+import init, { WasmEngine } from "@sirosfoundation/siros-wallet-core";
+import type { EngineHttpRequest } from "@sirosfoundation/siros-wallet-core";
 
+declare const verifierLink: string; // the verifier's openid4vp:// link, often a QR code
+declare const wordingSource: string; // the consent screens' texts, in MessageFormat 2
+
+async function engineFetch(request: EngineHttpRequest) {
+  const headers = new Headers();
+  for (let i = 0; i + 1 < request.headers.length; i += 2) headers.append(request.headers[i], request.headers[i + 1]);
+  const body = request.body.length > 0 ? new Uint8Array(request.body) : undefined;
+  const response = await fetch(request.url, { method: request.method, headers, body });
+  const flat: string[] = [];
+  response.headers.forEach((value, name) => flat.push(name, value));
+  return { status: response.status, headers: flat, body: Array.from(new Uint8Array(await response.arrayBuffer())) };
+}
+
+await init();
 const engine = new WasmEngine({
-  // The engine's HTTP: the page's fetch behind the port.
-  fetch: async (request) => {
-    const response = await fetch(request.url, {
-      method: request.method,
-      headers: new Headers(
-        request.headers.flatMap((h, i, all) => (i % 2 === 0 ? [[h, all[i + 1]]] : []))
-      ),
-      body: request.body.length ? new Uint8Array(request.body) : undefined,
-    });
-    const body = new Uint8Array(await response.arrayBuffer());
-    return {
-      status: response.status,
-      headers: [...response.headers].flatMap(([name, value]) => [name, value]),
-      body: [...body],
-    };
-  },
-
-  // The wallet's host side: the keys, the consent, the presentation.
-  host: 'mini', // or a host object — see the repository docs
-  // host: { sign, match, consent, txCode, openAuthorization, vp, ... }
-
-  // The trust decisions (the go-trust AuthZEN shape).
-  pdp: { evaluate: async (request) => ({ trusted: true }) },
-
-  // The flow stash — localStorage keeps the authorization-code resume
-  // across a page reload.
-  kv: {
-    get: async (key) => localStorage.getItem('kv:' + key),
-    put: async (key, value) => localStorage.setItem('kv:' + key, value),
-    del: async (key) => localStorage.removeItem('kv:' + key),
+  fetch: engineFetch,
+  host: "mini",
+  wording: { locales: ["en"], sources: [wordingSource] },
+  pdp: { evaluate: async () => ({ trusted: true }) }, // trusts every verifier: for demos only
+  onNotification: (text) => {
+    const { params } = JSON.parse(text);
+    console.log(params.step ?? JSON.stringify(params.result));
   },
 });
-
-// Create a wallet session, then drive the flows over JSON-RPC.
-const session = await engine.request('wmp.session.create', {
-  wmp: { version: '0.1', sender: 'my-wallet' },
-  capabilities_offered: { flows: { max_concurrent: 16 } },
-  security: { mode: 'tls' },
-});
-
-// An OID4VP authorization request (by value, by reference, or the
-// Digital Credentials API's request object — the engine parses all
-// the forms).
-const result = await engine.request('wmp.flow.start', {
-  wmp: { session_id: session.wmp.session_id, version: '0.1' },
-  flow_id: 'flow-1',
-  flow_type: 'oid4vp',
-  params: 'openid4vp://?request_uri=https://verifier.example/request',
+const session = (await engine.request("wmp.session.create", {
+  wmp: { version: "0.1" },
+  capabilities_offered: { flows: { max_concurrent: 1 } },
+})) as { wmp: { session_id: string } };
+await engine.request("wmp.flow.start", {
+  wmp: { version: "0.1", session_id: session.wmp.session_id },
+  flow_id: "first-presentation",
+  flow_type: "oid4vp",
+  params: verifierLink,
 });
 ```
 
-The engine's notifications (`wmp.flow.progress`, `wmp.flow.complete`,
-`wmp.flow.error`) reach the page through the optional `onNotification`
-callback — the completion carries the flow results the resolved
-`wmp.flow.start` answer alone does not (the Digital Credentials API
-response is one: OpenID4VP 1.0 §8.4's data returns through the host,
-never an HTTP POST).
+The console shows each step of the flow, then the result:
 
-The full WMP method surface, the host callback contracts, and the
-conformance harness live in the
-[repository](https://github.com/sirosfoundation/siros-wallet-core).
+```text
+parsing_request
+request_parsed
+evaluating_verifier_trust
+trust_evaluated
+credential_selection
+submitting_response
+{"answer_error":null,"credential_ids":["mini-pid"],"dc_api_response":null,"presented":true,"redirect_uri":null,"response_code":null}
+```
 
-## Requirements
+The [tutorial](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/tutorial.md)
+builds this page step by step, with a verifier to run it against.
 
-- A browser or worker with WebAssembly (ESM).
-- The page supplies every environmental effect — the module itself
-  makes no network calls except through the `fetch` callback.
+## What your app provides
 
-## License
+| Your app provides | Config member |
+| --- | --- |
+| The network: each HTTP request to issuers and verifiers | `fetch` |
+| The keys, the screens and the user's decisions | `host` |
+| The trust decisions on issuers and verifiers | `pdp` |
+| Storage that outlives a page reload | `kv` |
+| A listener for the progress and the result of each flow | `onNotification` |
 
-BSD-2-Clause — see [LICENSE](./LICENSE).
+## Documentation
+
+- Tutorial: [Present your first credential](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/tutorial.md)
+- How-to guides:
+  - [Connect your wallet's screens and keys](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/connect-screens-and-keys.md)
+  - [Receive credentials from an issuer](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/receive-credentials.md)
+  - [Present credentials to a verifier](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/present-credentials.md)
+  - [Register the credentials your wallet holds](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/register-credentials.md)
+  - [Resume a flow after a page reload](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/resume-after-reload.md)
+  - [Decide which issuers and verifiers to trust](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/decide-trust.md)
+  - [Present with zero-knowledge proofs](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/present-with-zero-knowledge-proofs.md)
+  - [Run under a strict Content Security Policy](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/run-under-strict-csp.md)
+  - [Upgrade from 0.18](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/upgrade-from-0.18.md)
+  - [Build the packages from source](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/build-from-source.md)
+- Reference:
+  - [The engine and its configuration](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/reference/engine.md)
+  - [The host's callbacks](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/reference/callbacks.md)
+  - [WMP methods, notifications and errors](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/reference/methods.md)
+  - [Policies](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/reference/policies.md)
+  - [The prover package](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/reference/prover.md)
+- Explanation: [How the browser engine works](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/explanation.md)
+
+## Related packages
+
+- **The prover**, `siros-zkp-req-wasm`, makes the zero-knowledge proofs in a Web Worker. You build
+  it from source in this repository.
+- **The Kotlin SDK**, [siros-sdk-kotlin](https://github.com/sirosfoundation/siros-sdk-kotlin), and
+  **the Swift SDK**, [siros-sdk-swift](https://github.com/sirosfoundation/siros-sdk-swift), run the
+  same engine in Android and iOS apps.
+
+## Support
+
+Report bugs and ask questions in the
+[issue tracker](https://github.com/sirosfoundation/siros-wallet-core/issues).
+
+## Licence
+
+BSD-2-Clause: see
+[LICENSE](https://github.com/sirosfoundation/siros-wallet-core/blob/main/LICENSE). The prover
+links code under MPL-2.0 and Apache-2.0. A page that serves the prover carries their notices.

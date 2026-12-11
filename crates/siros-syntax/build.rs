@@ -1,8 +1,9 @@
-//! Reads SIX's ISO 4217 List One, `list-one.xml`, into the rows `Currency` reads: one row per
-//! alphabetic code, the code packed in 15 bits (5 per letter) as two big-endian bytes, then its
-//! minor units (255 for `N.A.`), the rows ascending by code. An entry is a country without a
-//! universal currency, or a currency with its alphabetic code, numeric code and minor units. Any
-//! other text fails the build, as does a code listed with two minor units.
+//! Writes `ISO`, the schema source `src/iso.schemas` with the rows of its table `iso4217` read
+//! from SIX's ISO 4217 List One, `list-one.xml`: one row per alphabetic code, the code and its
+//! minor units as the file writes them (`N.A.` for a code without), ascending by code. An entry
+//! is a country without a universal currency, or a currency with its alphabetic code, numeric
+//! code and minor units. Any other text fails the build, as does a code listed with two minor
+//! units, and a source without one `iso4217 =` line.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
@@ -27,12 +28,15 @@
 
 use std::fmt::Write as _;
 
-/// One currency: its packed code, then its minor units, so rows sort by code.
+/// One currency: its alphabetic code, then its minor units as written, so rows sort by code.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Row {
-    packed: u16,
-    minor: u8,
+struct Row<'a> {
+    code: &'a str,
+    minor: &'a str,
 }
+
+/// The line of `src/iso.schemas` the table's rows follow.
+const TABLE: &str = "iso4217 =\n";
 
 /// The file's text from byte `at` on.
 struct Cursor<'a> {
@@ -88,7 +92,7 @@ impl<'a> Cursor<'a> {
 
     /// The text before `</name>`, which `read` takes, and the end tag. The text holds neither
     /// markup nor a reference.
-    fn text<T>(&mut self, name: &str, read: fn(&str) -> Option<T>) -> Result<T, String> {
+    fn text<T>(&mut self, name: &str, read: fn(&'a str) -> Option<T>) -> Result<T, String> {
         let at = self.at;
         let length = self
             .rest
@@ -103,7 +107,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// The element `<name>`, after white space, its text taken by `read`.
-    fn element<T>(&mut self, name: &str, read: fn(&str) -> Option<T>) -> Result<T, String> {
+    fn element<T>(&mut self, name: &str, read: fn(&'a str) -> Option<T>) -> Result<T, String> {
         self.open(name)?;
         self.text(name, read)
     }
@@ -114,16 +118,9 @@ fn named(text: &str) -> Option<()> {
     (!text.is_empty()).then_some(())
 }
 
-/// An alphabetic code, packed: three uppercase letters.
-fn packed(code: &str) -> Option<u16> {
-    if code.len() != 3 {
-        return None;
-    }
-    code.bytes().try_fold(0u16, |packed, letter| {
-        letter
-            .is_ascii_uppercase()
-            .then(|| packed * 32 + u16::from(letter - b'A'))
-    })
+/// An alphabetic code: three uppercase letters.
+fn code(code: &str) -> Option<&str> {
+    (code.len() == 3 && code.bytes().all(|letter| letter.is_ascii_uppercase())).then_some(code)
 }
 
 /// A numeric code: three digits.
@@ -131,13 +128,10 @@ fn numeric(code: &str) -> Option<()> {
     (code.len() == 3 && code.bytes().all(|digit| digit.is_ascii_digit())).then_some(())
 }
 
-/// Minor units: one digit, or `N.A.` as 255.
-fn minor(units: &str) -> Option<u8> {
-    match units.as_bytes() {
-        b"N.A." => Some(255),
-        &[digit] if digit.is_ascii_digit() => Some(digit - b'0'),
-        _ => None,
-    }
+/// Minor units: one digit, or `N.A.`.
+fn minor(units: &str) -> Option<&str> {
+    let digit = matches!(units.as_bytes(), [digit] if digit.is_ascii_digit());
+    (digit || units == "N.A.").then_some(units)
 }
 
 /// A date: `YYYY-MM-DD`.
@@ -152,7 +146,7 @@ fn date(text: &str) -> Option<()> {
 }
 
 /// The row of the entry after `<CcyNtry>`, `None` for a country without a universal currency.
-fn entry(cursor: &mut Cursor<'_>) -> Result<Option<Row>, String> {
+fn entry<'a>(cursor: &mut Cursor<'a>) -> Result<Option<Row<'a>>, String> {
     cursor.element("CtryNm", named)?;
     cursor.space();
     if !cursor.eat("<CcyNm>") {
@@ -163,16 +157,16 @@ fn entry(cursor: &mut Cursor<'_>) -> Result<Option<Row>, String> {
     if cursor.eat("</CcyNtry>") {
         return Ok(None);
     }
-    let packed = cursor.element("Ccy", packed)?;
+    let code = cursor.element("Ccy", code)?;
     cursor.element("CcyNbr", numeric)?;
     let minor = cursor.element("CcyMnrUnts", minor)?;
     cursor.space();
     cursor.expect("</CcyNtry>")?;
-    Ok(Some(Row { packed, minor }))
+    Ok(Some(Row { code, minor }))
 }
 
 /// The rows of `file`, one per entry with a currency.
-fn rows(file: &str) -> Result<Vec<Row>, String> {
+fn rows(file: &str) -> Result<Vec<Row<'_>>, String> {
     let mut cursor = Cursor { rest: file, at: 0 };
     cursor.expect(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#)?;
     cursor.space();
@@ -203,45 +197,32 @@ fn rows(file: &str) -> Result<Vec<Row>, String> {
     }
 }
 
-/// The code's letters.
-fn letters(packed: u16) -> String {
-    [10, 5, 0]
-        .into_iter()
-        .map(|shift| char::from(b'A' + ((packed >> shift) & 31) as u8))
-        .collect()
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=list-one.xml");
-    let path = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR")?).join("list-one.xml");
-    let mut rows = rows(&std::fs::read_to_string(path)?)?;
+    println!("cargo::rerun-if-changed=src/iso.schemas");
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
+    let file = std::fs::read_to_string(manifest.join("list-one.xml"))?;
+    let mut rows = rows(&file)?;
     rows.sort_unstable();
     rows.dedup();
     if let Some([row, _]) = rows
         .windows(2)
-        .find(|pair| matches!(pair, [a, b] if a.packed == b.packed))
+        .find(|pair| matches!(pair, [a, b] if a.code == b.code))
     {
-        return Err(format!(
-            "list-one.xml lists {} with two minor units",
-            letters(row.packed)
-        )
-        .into());
+        return Err(format!("list-one.xml lists {} with two minor units", row.code).into());
     }
-    let rows: Vec<[u8; 3]> = rows
-        .iter()
-        .map(|row| {
-            let [high, low] = row.packed.to_be_bytes();
-            [high, low, row.minor]
-        })
-        .collect();
-    let mut out = String::new();
-    writeln!(
-        out,
-        "pub(crate) const CURRENCIES: [[u8; 3]; {}] = {rows:?};",
-        rows.len()
-    )?;
-    let path = std::path::Path::new(&std::env::var("OUT_DIR")?).join("iso4217.rs");
+    let source = std::fs::read_to_string(manifest.join("src/iso.schemas"))?;
+    let (before, after) = source
+        .split_once(TABLE)
+        .filter(|(_, after)| !after.contains(TABLE))
+        .ok_or("src/iso.schemas: one `iso4217 =` line expected")?;
+    let mut out = format!("{before}{TABLE}");
+    for row in rows {
+        writeln!(out, "  {} {}", row.code, row.minor)?;
+    }
+    out.push_str(after);
+    let path = std::path::Path::new(&std::env::var("OUT_DIR")?).join("iso.schemas");
     std::fs::write(path, out)?;
     Ok(())
 }

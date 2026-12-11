@@ -13,8 +13,6 @@
 //! group — spec PR #55), §9.4 (the session→group mapping: the relay
 //! that hosts the session knows it); wmp-core §3.8 (the error codes).
 
-use std::collections::BTreeMap;
-
 use base64::Engine;
 use wmp_core::context::RequestContext;
 use wmp_core::error::{
@@ -54,7 +52,7 @@ fn create_params(session: &str, group: &str) -> GroupCreateParams {
         accepted_credential_types: Vec::new(),
         accepted_identity_schemes: Vec::new(),
         group_info: String::new(),
-        welcomes: BTreeMap::new(),
+        welcomes: Default::default(),
     }
 }
 

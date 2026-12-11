@@ -18,14 +18,11 @@
 )]
 
 use serde_json::{json, Value};
-use siros_codec::date::DateTime;
-use siros_dcql::CredentialQuery;
-use siros_mdoc::Mdoc;
-use siros_trust::{
-    AdmittedIssuer, Certificate, ChainRefusal, IssuerChain, QueryAuthorities, TrustStore,
-    Unadmitted,
-};
+use siros_mdoc::stored::StoredMdoc as Mdoc;
+use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitted};
 use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::pattern::verify as config_verify;
 use siros_zkp_catalogues::registry::{self, entry, Shape};
 use siros_zkp_catalogues::system::NymAuthSystem;
@@ -64,19 +61,25 @@ fn the_entries_resolve_and_an_unknown_id_refuses() {
 
 /// The admission of the fixture credential's issuer chain for the query, against an empty
 /// trust store, at `now` — the same glue the wasm presenter and the e2e chains run.
-fn admission(
-    query: &Value,
-    mdoc: &Mdoc,
-    now: DateTime,
-) -> Result<AdmittedIssuer, Unadmitted<ChainRefusal>> {
-    let authorities = QueryAuthorities::of(&CredentialQuery::parse(query).unwrap()).unwrap();
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    AdmittedIssuer::resolve(
-        &authorities,
-        Some(&chain),
-        &TrustStore::parse("[]").unwrap(),
-        now,
+fn admission(query: &Value, mdoc: &Mdoc, now: DateTime) -> Result<AdmittedIssuer, Unadmitted> {
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain
+            .certificates()
+            .skip(1)
+            .map(siros_openid4vp::wallet::DerCertificate::as_bytes),
     )
+    .unwrap();
+    siros_zkp_catalogues::testing::read_query(query, |query| {
+        AdmittedIssuer::resolve(
+            query,
+            Some(&chain),
+            &TrustStore::parse("[]").unwrap(),
+            siros_openid4vp::host::Timestamp(u64::try_from(now.unix()).unwrap()),
+        )
+    })
+    .unwrap()
 }
 
 /// The presentation of `query` and `data` with `system`, in the session of [`NONCE`],
@@ -90,8 +93,9 @@ fn present(
     seed: &[u8; 16],
 ) -> registry::Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let formats = siros_zkp_req::ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
     let mdoc = Mdoc::parse(data).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
@@ -119,8 +123,9 @@ fn prepare(
     seed: &[u8; 16],
 ) -> registry::Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let formats = siros_zkp_req::ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
     let mdoc = Mdoc::parse(data).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
@@ -175,7 +180,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
     let metadata = client_metadata();
     let session = session(&query, NONCE);
 
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         for composition in [
             present as fn(Shape, NymAuthSystem, &Value, &str, &[u8; 16]) -> _,
             prepare,
@@ -204,15 +209,18 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
             let config_bytes = config
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             let native_bytes = native
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             let default_bytes = default
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             assert_eq!(config_bytes, native_bytes, "{system:?}: the entries differ");
             assert_eq!(
                 default_bytes, config_bytes,

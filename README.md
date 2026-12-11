@@ -8,14 +8,12 @@
 The Rust wallet core of SIROS: one workspace for what a wallet computes, on
 both sides of the WMP engine seam.
 
-**The presentation core** answers OpenID4VP 1.0 presentation requests and the
-W3C Digital Credentials API, from request intake to the response: DCQL, SD-JWT
-VC and ISO mdoc, issuer trust, display, transaction data on the PaSO model,
-`zkp_req` — extensions to DCQL that let a verifier state a zero-knowledge
-request and a wallet answer it; the first capability defined on it is
-nym_auth, a normal credential that happens to carry the capability of doing
-pseudonyms — and the presentation component that plans a consent view and
-turns the user's selection into the response.
+**The presentation core** answers an OpenID4VP 1.0 request, received by the W3C
+Digital Credentials API or by a URI: DCQL, SD-JWT VC and ISO mdoc, issuer
+trust, transaction data on the PaSO model and CSC's QES, consent, and the
+response; the caller performs every network call and key operation. `zkp_req`
+extends DCQL so a verifier states a zero-knowledge request and a wallet
+answers it; nym_auth is its first capability.
 
 **The WMP engine core** implements OpenID4VCI issuance and OpenID4VP
 presentation behind the Wallet Messaging Protocol, in one core with three
@@ -42,41 +40,101 @@ a socket, a clock, or a keystore.
 
 ### The presentation core
 
-| Crate | Role |
+A wallet receives an OpenID4VP 1.0 request, by the W3C Digital Credentials API
+or by a URI, and answers it; the caller performs every network call and key
+operation. `docs/wallet-core-design.md` is the contract of these crates.
+
+The crates ship no wording. Each declares its errors and statements as an id
+and named arguments, and the wallet's MessageFormat 2 sources word every one:
+the wallet's test of siros-i18n's `Context::check`, under its `check` feature,
+proves its sources complete for each locale it ships.
+
+| Crate | The problem it solves |
 | --- | --- |
-| `siros-codec` | Strict CBOR and JSON, base64url, the padded base64 of `x5c`, CBOR dates and shared types |
-| `siros-dcql` | The DCQL query model (OpenID4VP §6, construction by parsing only) and the shared request vocabulary |
-| `siros-sdjwt` | The stored SD-JWT VC (RFC 9901), disclosure selection, the KB-JWT signing input |
-| `siros-mdoc` | The stored mdoc, its MSO, disclosure, DeviceResponse and the DeviceAuthentication signing input |
-| `siros-oid4vp` | Request intake, client identifier prefixes, handovers, `vp_token`, response encryption and submissions |
-| `siros-trust` | The trust store, issuer chains, path validation, issuer admission |
-| `siros-wallet-state` | The decrypted wallet state of the private data container |
-| `siros-credential` | The format-independent credential with typed claims and validity |
-| `siros-display` | Display metadata, locale resolution, cards, claim rows, purpose lines |
-| `siros-transaction-data` | `transaction_data` on the PaSO model, definitions, projection, rendering, bindings |
-| `siros-zkp-req` | The `zkp_req` protocol layer: extensions to DCQL (`_req`, `_req_sets`, `vp_formats_supported.zkp_req`, the presentation) that carry ZKP requests and responses. Holds no prover and no system; format-neutral by design |
-| `siros-zkp-catalogues` | The catalogue crate: every `zkp_req` rulebook lands here as modules and features — capability growth never adds a crate. Today it holds nym_auth, a normal credential (an mdoc, stored in the wallet state and consented like any other) that happens to carry the capability of doing pseudonyms: its rulebook defines the functions (`pseudonym`, `age_check`) and the Longfellow and Vega systems that prove them |
-| `siros-presentation` | The plan of a request over the wallet's credentials, the consent view, the selection, the response |
+| `siros-openid4vp` | The core: a request in, a response built. Arrival, the envelope, routing, Verifier authentication, DCQL, matching and consent, phase 2, and every extension point's trait |
+| `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes, and draft 22's `x509_san_uri` |
+| `siros-did` | The `decentralized_identifier` Client Identifier Prefix: the `kid`'s verification method in the DID document the trust service resolves; under `mls`, `did:mls` with the Verifier named by its `x5c` leaf, and the drafts' `did` prefix of WMP's `did:mls` Client Identifier |
+| `siros-federation` | The `openid_federation` Client Identifier Prefix: the key and the metadata of the Trust Chain the trust service resolves, which replace `client_metadata`; without `signed`, the prefix's declaration for a matcher |
+| `siros-attestation` | The `verifier_attestation` Client Identifier Prefix: the Verifier Attestation JWT, its issuer's trust and signature, and the `cnf` key the request verifies under |
+| `siros-mdoc` | `mso_mdoc`: B.2.6's handover, the `DeviceMac` module, the stored mdoc's reading (`stored`), and its registration: the view with `validityInfo` (`registration`) |
+| `siros-sdjwt` | `dc+sd-jwt`: the issued SD-JWT read into its document and view with validity (`Registered`), and its presentation with a compact Key Binding JWT |
+| `siros-paso` | PaSO's transaction data, with the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules; `sealed-signals` seals an mdoc's risk signals with the last. `scheme` renders another scheme's transaction data with PaSO's engine under that scheme's settings, its payment types under PaSO's Payment rulebook and its JSON numbers through value templates |
+| `siros-qes` | CSC's QES transaction data; its SHA-3 approval hashes under `sha3` |
+| `siros-ts12` | TS12's payments and logins under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, and phase 2's Key Binding JWT claims. The matcher renders TS12 entries with siros-paso alone |
+| `siros-webuild` | WE BUILD's CS-02 rules: the Request Object claims CS-02 §8.2 requires (`Cs02Claims`) and the Verifier's error answer of CS-02 §8.3 (`Cs02ErrorAnswer`) |
+| `siros-credman` | Android Credential Manager's sets over the core's consent plans, their Standard and Payment entries, and each set's delegation (A9, K4), for the matcher; the registration, read in place: the wallet's wording compiled, holding its cards' texts resolved, from which the matcher resolves every text, and under `register` its writer |
+| `siros-consent-ui` | The wallet app's own consent screen: a consent plan, the authenticated Verifier and the wallet's labels, written as JSON for the app's UI; the End-User's choice goes back through the plan |
+| `siros-trust` | Issuer trust at registration: the trust store, issuer chains, the `Facts` the core matches a query's `trusted_authorities` against |
+| `siros-wallet-state` | The decrypted wallet state of the private data container, and the instance of a batch a presentation uses |
+| `siros-i18n` | The wallet's texts: a `Context` of MessageFormat 2 sources resolves an error or a statement (`Message`) to `Text` |
+| `siros-i18n-derive` | `#[derive(Message)]` for statements |
+| `siros-syntax` | Checked texts, keyed and non-empty lists, and values in their literal forms: numbers, amounts in the currencies of ISO 4217 List One (SIX, 2026-09-17), dates and times |
 | `siros-explain` | The error contract: a stable id and named arguments, each a typed value with its `Display` |
 | `siros-explain-derive` | `#[derive(Explain)]` beside `thiserror` |
 | `siros-derive-internals` | The field rules the two derives share: arguments, `Option`, `Arg` bounds, the id marker, the `check` row |
-| `siros-syntax` | Checked texts, keyed and non-empty lists, and values in their literal forms: numbers, amounts in the currencies of ISO 4217 List One (SIX, 2026-09-17), dates and times |
-| `siros-i18n` | The wallet's texts: a `Context` of MessageFormat 2 sources resolves an error or a statement (`Message`) to `Text` |
-| `siros-i18n-derive` | `#[derive(Message)]` for statements |
 | `siros-cldr` | Writes a language's CLDR format options as MF2 source |
+| `siros-testkit` | The core's test doubles |
+| `siros-integration` | The HAIP and WE BUILD builds end to end: every flow of the design, F1 to F13 |
+| `siros-zkp-req` | The `zkp_req` protocol layer: extensions to DCQL (`_req`, `_req_sets`, `vp_formats_supported.zkp_req`, the presentation) that carry ZKP requests and responses. Holds no prover and no system; format-neutral by design |
+| `siros-zkp-catalogues` | The catalogue crate: every `zkp_req` rulebook lands here as modules and features — capability growth never adds a crate. Today it holds nym_auth, a normal credential (an mdoc, stored in the wallet state and consented like any other) that happens to carry the capability of doing pseudonyms: its rulebook defines the functions (`pseudonym`, `age_check`) and the Longfellow and Vega systems that prove them |
 
-siros-i18n's format functions are features, which an app turns on as its
-wording calls them: `number` (`:number`, `:integer`), `currency` (`:currency`)
-and `date` (`:siros:date`, `:siros:time`, `:siros:datetime`). `derive` gives
-`#[derive(Message)]`. All four are defaults. `check` adds `Context::check`, the
-wallet's completeness test.
+Each mechanism of the core is a feature, which the crates that use it turn on;
+a build compiles what it registers. The right column names the core's features
+each crate turns on: those it always turns on, then `feature: core features`
+for each of its own features that turns more on. siros-i18n-formats' `Numbers`
+defines `:number` and `:integer`; the wallet's modules define every other
+format its wording calls.
 
-Rust 1.89 is the floor of every crate (`rust-version` in `Cargo.toml`).
+```text
+siros-openid4vp       the core: a request in, a response built   match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
+├── siros-x509        x509_hash, x509_san_dns, x509_san_uri       signed
+├── siros-did         decentralized_identifier; mls: did:mls      signed; mls: siros-x509
+├── siros-attestation verifier_attestation                        signed; siros-x509
+├── siros-federation  openid_federation                           signed: signed
+├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration   claims; resolve: resolve, cbor; register: register
+├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve; register: register
+├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor; scheme; styled: siros-i18n's styled
+├── siros-qes         CSC's QES transaction data                  sri; resolve: resolve; sha3: its SHA-3 approval hashes
+├── siros-credman     Credential Manager's sets and entries for the matcher; the entry emission; the registration; register: its writer   match
+├── siros-consent-ui  the wallet app's consent screen and its JSON   resolve; styled: siros-i18n's styled
+├── siros-ts12        TS12's PaSO metadata, settings and phase 2            transaction-data; siros-paso's scheme; resolve: resolve
+├── siros-webuild     WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer   signed, uri
+├── siros-trust       issuer trust at registration                match, resolve
+├── siros-zkp-req     zkp_req's protocol layer                    resolve, cbor
+├── siros-zkp-catalogues   the zkp_req rulebooks: nym_auth         resolve, cbor, dc-api, uri
+├── siros-testkit     the core's test doubles                     resolve, register, dc-api, request-decryption, cbor, sha3, blake2, k12, sri, claims
+└── siros-integration the HAIP and WE BUILD builds end to end     resolve
+siros-i18n            Message, Context, Text; catalogs            derive | load | write | styled | check
+siros-i18n-derive     #[derive(Message)]
+siros-syntax          checked!, Keyed, AllOf; values in their literal forms; ISO 4217 List One   write
+siros-cldr            CLDR format options as MF2 source
+siros-explain         the error contract: Explain, scope!         derive | check
+siros-explain-derive  #[derive(Explain)]
+siros-derive-internals the derives' shared field rules
+siros-wallet-state    the decrypted wallet state
+xtask                 the repository's build gates: cargo xtask builds, cargo xtask alone
+```
+
+Rust 1.89 is the floor of the workspace (`rust-version` in `Cargo.toml`).
+wmp-mls raises its own floor to 1.94 for openmls 0.10.
 
 `proving/` is a second workspace — the `zkp_req` proof backends
 (`siros-zkp-backend-longfellow`, `siros-zkp-backend-vega`) and the browser
 presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 [CONTRIBUTING.md](CONTRIBUTING.md#development).
+
+### main's adapters
+
+| Crate | Role |
+| --- | --- |
+| `engine-adapter-headless` | The headless holder: the engine with policy and a WSCD in place of a screen (`docs/siros-wallet-headless-design.md`) |
+| `engine-host-match` | A host's stored credentials as the presentation core's wallet: the registrations of its `request_wallet` answer, from a credential store or the wallet state |
+| `siros-brainpool` | ECDSA verification on brainpoolP320r1 and brainpoolP512r1 (RFC 5639), for engine-host-match's holder check. No RustCrypto crate implements either curve |
+
+The headless holder presents through siros-openid4vp, siros-sdjwt and siros-ts12.
+engine-host-match registers through siros-sdjwt, siros-mdoc, siros-zkp-catalogues' `zkp_req`
+plug-in, siros-trust and siros-wallet-state. `docs/legacy/wallet-core-architecture.md` is the
+architecture document of `main`'s presentation crates, which the engine's legacy flow cites.
 
 The Android credential picker (`matcher.wasm`, `siros-registration`,
 `android-credman`) and the Kotlin/Swift bindings of the matcher stay in
@@ -90,17 +148,24 @@ use). The gates CI holds:
 
 ```sh
 cargo fmt --all -- --check
+cargo xtask layout   # no test code under src/, no error without Explain, no statement with Display or a string literal in a field, no message source outside the test app and tests/
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --lib --no-default-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --all-features
 cargo test --locked --workspace --all-features
-python3 scripts/check_panic_sites.py Cargo.toml
+cargo test --locked -p siros-paso -p siros-ts12 --no-default-features   # the matcher's unstyled texts
+python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
+cargo metadata --locked --format-version 1 --manifest-path proving/Cargo.toml > /dev/null   # proving's lock holds what its manifests name
+cargo xtask builds   # each build of xtask/builds.json against the crates it excludes and its count
+cargo xtask alone    # each crate alone, built and documented, with and without its default features
 ```
 
-On a push to `main`, CI's per-merge tier also runs siros-i18n's ignored tests, its
-differentials against ICU4X 2.4: dates, times and years, plural categories, numbers and
-amounts in every currency.
+On a push to `main`, CI's per-merge tier also runs the workspace's ignored tests. Among them
+are siros-i18n-formats' differentials against ICU4X 2.4: dates, times and years, plural
+categories, numbers and amounts in every currency.
 
 ```sh
-cargo test --locked -p siros-i18n --all-features -- --ignored
+cargo test --locked --workspace --all-features -- --ignored
 ```
 
 Nothing panics outside the tests: a type makes the impossible state
@@ -148,11 +213,9 @@ disagree and the disagreement is decided) live in that repository's
 
 ## Provenance
 
-The presentation crates are an independent implementation, ported from the
-dc-matcher workspace (closed for placement, not content). The
+The presentation crates are an independent implementation. The
 [OpenWallet Foundation's Multipaz](https://github.com/openwallet-foundation/multipaz)
 project is a **conformance oracle only** — see
 [CONTRIBUTING.md](CONTRIBUTING.md#provenance) for the rule in full.
 
-`siros-dcql` is on [crates.io](https://crates.io/crates/siros-dcql); the other
-crates are `publish = false` until their first release.
+Every crate is `publish = false` until its first release.

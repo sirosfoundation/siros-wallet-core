@@ -12,12 +12,13 @@
 //! credential and the session, the Verifier from its own request, session, clock and trust
 //! configuration and from the prover-supplied values of the presentation.
 
-use siros_codec::date::{Date, DateTime};
-use siros_codec::signature::Signature;
-use siros_mdoc::{MessageDigest, SessionTranscript};
+use crate::date::{Date, DateTime};
+use crate::signature::Signature;
+use siros_mdoc::stored::MessageDigest;
+use siros_mdoc::SessionTranscript;
 use siros_zkp_req::{InputName, ProofBackend, ZkProof};
 
-use crate::attestation::{DocumentSigner, OpenedSeed};
+use crate::attestation::{DocumentSigner, OpenedSeed, Opening};
 use crate::pattern::Rulebook;
 use crate::verifier_id::{PseudonymValue, VerifierInput};
 
@@ -94,6 +95,19 @@ impl<R: Rulebook + ?Sized> ProofJob<R> {
         R::issuer_signed(&self.attestation)
     }
 
+    /// The rulebook's typed attestation.
+    #[must_use]
+    pub fn attestation(&self) -> &R::Attestation {
+        &self.attestation
+    }
+
+    /// What the seed opened: `ssc` of the v1 items, or `bsc` with its `birth_date`, a private
+    /// input of nym_auth 0.7's hash circuit (`systems/longfellow-nym_auth-0.7.md`, Section 7).
+    #[must_use]
+    pub fn opening(&self) -> &Opening {
+        self.seed.opening()
+    }
+
     /// The 16-byte `secret_seed`. It is zeroed when the job is dropped.
     #[must_use]
     pub fn secret_seed(&self) -> &[u8; 16] {
@@ -149,6 +163,19 @@ impl ProverFailure {
             Self::Unavailable => "prover_unavailable",
             Self::Failed => "prover_failed",
         }
+    }
+
+    /// The failure whose [`ProverFailure::code`] is `code`.
+    #[must_use]
+    pub fn of_code(code: &str) -> Option<Self> {
+        [
+            Self::CredentialForm,
+            Self::Cancelled,
+            Self::Unavailable,
+            Self::Failed,
+        ]
+        .into_iter()
+        .find(|failure| failure.code() == code)
     }
 }
 

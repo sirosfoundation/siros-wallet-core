@@ -180,7 +180,7 @@ Three pieces; the ports were built for exactly this:
 3. **The one real gap: `request_vp`.** The OID4VP wallet plans need a
    real VP the suite can verify, and VP construction is host-side by
    design. The presentation crates (`siros-sdjwt`, `siros-mdoc`,
-   `siros-presentation` — pure Rust, already in the workspace) build
+   `siros-openid4vp` — pure Rust, already in the workspace) build
    those; they are not yet exposed through the wasm adapter. Wiring them
    is the only substantive new work, and it is work the real SDK needs
    anyway.
@@ -191,10 +191,16 @@ Three pieces; the ports were built for exactly this:
   both grants, proofs, deferred, notification — all engine-side already;
   the mini host only signs. Objective evidence for the entire issuance
   half, fast.
-- **Phase 2 — the OID4VP wallet plans.** The presentation crates land in
-  the wasm adapter as the VP builder; the suite issues test credentials
-  to the mini-wallet through Phase 1's path, then verifies what it
-  presents.
+- **Phase 2 — the OID4VP wallet plans.** The suite issues test
+  credentials to the mini-wallet through Phase 1's path, then verifies
+  what it presents. Two paths build the presentation (design §10.4):
+  - The core path: the mini host gives its wallet when the page passes
+    `wording`. It registers its PID and its mDL through siros-sdjwt and
+    siros-mdoc, and the core builds and seals the VP. The path needs a
+    trust service in the wasm adapter.
+  - The engine's own flow: the mini host's `request_vp` builds the VP.
+    It runs every request outside the core's width, and every request of
+    a page without `wording`.
 - **Phase 3 — the Phase B milestone.** Both agreed plans green; the
   go-observed hard sunset can fire; the runs (plan links, suite
   versions) are recorded as `oidf`-provenance vectors, promoting the

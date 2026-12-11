@@ -36,8 +36,8 @@
 
 pub mod claims_path;
 pub mod oid4vci;
-pub mod oid4vp;
 pub mod runtime;
+pub mod setting;
 
 /// The engine's configuration, supplied by the adapter — a struct, never
 /// read from the environment inside the core. Mirrors the Go engine's
@@ -66,7 +66,9 @@ impl Default for EngineConfig {
 
 /// The ports the engine core runs on: everything environmental, in one
 /// struct, supplied by the adapter at construction. The core holds this
-/// and reaches through it; it never constructs one itself.
+/// and reaches through it. It copies it only to give a flow the host of
+/// the flow's session.
+#[derive(Clone)]
 pub struct Ports {
     /// The HTTP client the engine's fetches go through.
     pub http: std::sync::Arc<dyn engine_ports::HttpClient>,
@@ -108,6 +110,18 @@ pub struct Ports {
     /// `authorization_response_iss_parameter_supported`. Advertised
     /// support always requires `iss`, regardless of this knob.
     pub require_authorization_response_issuer: bool,
+    /// The `metadata_type` policy (the Go `http_client.metadata_type`): which form of the issuer
+    /// metadata the engine asks for and admits. Deployment policy; the default is
+    /// prefer-signed.
+    pub metadata_type: crate::oid4vci::types::MetadataType,
+    /// When the engine encrypts a Credential Request that the issuer does not require encrypted
+    /// (the Go `features.disable_opportunistic_request_encryption`). Deployment policy; the
+    /// default is opportunistic.
+    pub request_encryption: crate::oid4vci::encryption::RequestEncryptionPolicy,
+    /// Who selects the configurations of a multi-configuration offer when the flow start names
+    /// no `issuance_selection_policy` (the Go `server.engine_issuance_selection_policy`).
+    /// Deployment policy; the default is issue_all.
+    pub issuance_selection: crate::oid4vci::selection::SelectionPolicy,
     /// The notification context registry (#527/#528): the ephemeral,
     /// in-process store the OID4VCI completions register their
     /// issuance contexts in and the `credential_notification` flows

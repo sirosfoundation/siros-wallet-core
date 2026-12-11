@@ -1,13 +1,13 @@
 //! The session state, the store that persists it, and the in-memory store.
 
-use std::collections::BTreeMap;
 use std::sync::RwLock;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::persistence::Edit;
 use crate::token::tokens_equal;
-use crate::types::{Capabilities, SecurityMode};
+use crate::types::{Capabilities, OrderedMap, SecurityMode};
 
 /// Why a store operation failed — the analogue of go-wmp's sentinel errors,
 /// distinct from the numeric JSON-RPC codes.
@@ -69,7 +69,7 @@ pub struct Session {
     /// The session security configuration.
     pub security: SecurityMode,
     /// Free-form session metadata.
-    pub metadata: BTreeMap<String, String>,
+    pub metadata: OrderedMap<String, String>,
     /// The session's current single-use resumption token.
     pub resumption_token: String,
     /// When the session was created, unix seconds.
@@ -128,7 +128,7 @@ impl Session {
 /// A request method that needs the session maps the `None` to the
 /// `-31000` (Session not found) refusal — the refusal itself carries no
 /// hint of which case it was; a notification drops the message silently.
-/// An unauthenticated principal (an empty [`Principal::key`]) owns
+/// An unauthenticated principal (an empty [`Principal::key`](crate::principal::Principal::key)) owns
 /// nothing, so the gate fails closed for it too.
 pub fn owned_session(
     store: &dyn SessionStore,
@@ -375,8 +375,9 @@ impl SessionStore for MemorySessionStore {
 // ─── The file-backed store (#109) ───────────────────────────────────────────
 
 /// A file-backed [`SessionStore`] (#109): the sessions persist across
-/// restarts as a single JSON file, loaded on construction, atomically
-/// rewritten (tmp + rename) on every mutation. The engine's
+/// restarts as a single JSON file, loaded on construction, rewritten on
+/// every mutation so that a power loss leaves the old file or the new one
+/// whole (tmp, sync, rename, directory sync; #231). The engine's
 /// `ENGINE_PERSISTENCE_PATH` wires it; the memory store stays the default
 /// (an empty path).
 ///
@@ -388,42 +389,57 @@ pub struct FileSessionStore {
 }
 
 impl FileSessionStore {
-    /// Loads the sessions from `path` (an absent file = the empty store),
-    /// panicking on a read or parse error: a corrupt persistence file is a
-    /// deployment error the operator must see, not silently skip.
-    pub fn open(path: &str) -> Self {
-        let p = std::path::PathBuf::from(path);
-        let sessions: FxHashMap<String, Session> = match std::fs::read(&p) {
-            Ok(bytes) if !bytes.is_empty() => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!(
-                    "wmp-core: the session store at {} is corrupt ({e}), starting empty",
-                    p.display()
-                );
-                FxHashMap::default()
-            }),
-            _ => FxHashMap::default(),
-        };
-        Self {
-            path: p,
+    /// Loads the sessions from `path`. An absent file is the empty store.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Backend`], naming the path, for a file that does not
+    /// read or does not parse. The next flush would overwrite it, so a
+    /// corrupt persistence file is a deployment error the operator must
+    /// see (#231).
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_path_buf();
+        let sessions = crate::persistence::read_map(&path)
+            .map_err(|err| StoreError::Backend(format!("{}: {err}", path.display())))?;
+        Ok(Self {
+            path,
             sessions: RwLock::new(sessions),
+        })
+    }
+
+    /// Runs `body` on a copy of the sessions under the write lock. A changed
+    /// copy replaces the sessions once the file holds it, so the memory
+    /// never holds a state that the file lacks (#231).
+    fn commit<T>(
+        &self,
+        body: impl FnOnce(&mut FxHashMap<String, Session>) -> Result<Edit<T>, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
+        let mut next = sessions.clone();
+        let answer = match body(&mut next)? {
+            Edit::Unchanged(answer) => return Ok(answer),
+            Edit::Changed(answer) => answer,
+        };
+        match crate::persistence::write_map(&self.path, &next) {
+            Ok(()) => {
+                *sessions = next;
+                Ok(answer)
+            }
+            Err(err) => {
+                if err.replaced() {
+                    *sessions = next;
+                }
+                Err(StoreError::Backend(err.to_string()))
+            }
         }
     }
 
-    /// Atomically writes the sessions (tmp + rename).
-    fn flush(&self, sessions: &FxHashMap<String, Session>) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(sessions)
-            .map_err(|err| StoreError::Backend(format!("serialize the sessions: {err}")))?;
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|err| StoreError::Backend(format!("write the sessions: {err}")))
-    }
-
-    /// Runs `body` with the write lock, then flushes.
+    /// Runs `body`, which changes the sessions, through [`Self::commit`].
     fn mutate(&self, body: impl FnOnce(&mut FxHashMap<String, Session>)) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(poisoned)?;
-        body(&mut sessions);
-        self.flush(&sessions)
+        self.commit(|sessions| {
+            body(sessions);
+            Ok(Edit::Changed(()))
+        })
     }
 }
 
@@ -477,23 +493,11 @@ impl SessionStore for FileSessionStore {
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        let expired: Vec<String> = {
-            let sessions = self.sessions.read().map_err(poisoned)?;
-            sessions
-                .iter()
-                .filter(|(_, sess)| sess.is_expired(now))
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        let count = expired.len();
-        if count > 0 {
-            self.mutate(|map| {
-                for id in &expired {
-                    map.remove(id);
-                }
-            })?;
-        }
-        Ok(count)
+        self.commit(|sessions| {
+            let before = sessions.len();
+            sessions.retain(|_, sess| !sess.is_expired(now));
+            Ok(Edit::of(before - sessions.len()))
+        })
     }
 
     fn rotate_resumption_token(
@@ -507,29 +511,28 @@ impl SessionStore for FileSessionStore {
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        let mut sessions = self.sessions.write().map_err(poisoned)?;
-        // An absent session answers the session's own not-found — never
-        // `Unsupported`, which the service reads as "run the fallback
-        // path": a not-found must be answered directly (#228).
-        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
-        if session.is_expired(now) {
-            return Err(StoreError::NoSuchSession);
-        }
-        if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
-            return Err(StoreError::TokenMismatch);
-        }
-        if session
-            .resumption_token_expires_at
-            .is_some_and(|expires| now > expires)
-        {
-            return Err(StoreError::TokenExpired);
-        }
-        session.resumption_token = new_token.to_owned();
-        session.resumption_token_expires_at = expires_at;
-        let snapshot = session.clone();
-        drop(sessions);
-        let guard = self.sessions.read().map_err(poisoned)?;
-        self.flush(&guard)?;
-        Ok(snapshot)
+        // The rotation runs under the write lock. A failed write keeps the
+        // old token, the one that the file holds (#231).
+        self.commit(|sessions| {
+            // An absent session answers the session's own not-found — never
+            // `Unsupported`, which the service reads as "run the fallback
+            // path": a not-found must be answered directly (#228).
+            let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
+            if session.is_expired(now) {
+                return Err(StoreError::NoSuchSession);
+            }
+            if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
+                return Err(StoreError::TokenMismatch);
+            }
+            if session
+                .resumption_token_expires_at
+                .is_some_and(|expires| now > expires)
+            {
+                return Err(StoreError::TokenExpired);
+            }
+            session.resumption_token = new_token.to_owned();
+            session.resumption_token_expires_at = expires_at;
+            Ok(Edit::Changed(session.clone()))
+        })
     }
 }

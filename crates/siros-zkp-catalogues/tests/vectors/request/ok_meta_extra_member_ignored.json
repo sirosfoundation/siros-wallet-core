@@ -32,8 +32,8 @@
   },
   "expect": {
     "valid": {
-      "catalogue": false
+      "catalogue": true
     }
   },
-  "v0_4": "Section 1.1 reads the members DCQL defines for the format; schema_id_value means nothing for mso_mdoc and is ignored. doctype_value d is no nym_auth type, so the catalogue does not apply (v0.4: meta_type_value_invalid)."
+  "v0_4": "Section 1.1 reads the members DCQL defines for the format; schema_id_value means nothing for mso_mdoc and is ignored. nym_auth 0.7, Credential Query: doctype_value may be any docType in the item layout, so the catalogue applies to d (v0.4: meta_type_value_invalid)."
 }

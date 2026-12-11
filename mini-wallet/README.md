@@ -211,7 +211,7 @@ offer/request) are the library's internals — the page never speaks WMP.
 
 ## The presenter wasm build
 
-The zkp presenter (`presenter.wasmUrl`, `presenter.circuitsUrl`) builds
+The zkp presenter (`presenter.wasmUrl`) builds
 from **`proving/siros-zkp-req-wasm`** — NOT `crates/siros-zkp-req`
 (the protocol layer; wasm-pack refuses it: "crate-type must be cdylib").
 From the repo root:
@@ -222,12 +222,42 @@ wasm-pack build --target web --mode no-install
 # the artifacts: pkg/siros_zkp_req_wasm.js + siros_zkp_req_wasm_bg.wasm
 ```
 
-The circuits artifact the prover pins is fetched (never committed) by
-`proving/scripts/fetch-artifacts.sh`; the realeyes example serves the
-longfellow artifact as `public/circuits/mdoc-circuits.zst`. The engine
-wasm rides the npm tgz (with stock jose); a deployment that needs the
-4 MiB JWE cap (the ~1.1 MB zkp JARM) builds the engine with the local
-jose patch, as the realeyes harness does.
+The engine wasm rides the npm tgz (with stock jose). A deployment that
+needs the 4 MiB JWE cap (the ~1.1 MB zkp JARM) builds the engine with the
+local jose patch, as the realeyes harness does.
+
+## The circuit artifacts
+
+Each system's prover reads a circuit artifact its system file pins by size
+and SHA-256. `proving/scripts/fetch-artifacts.sh` fetches the pinned files
+(never committed). The wasm obtains a system's file from these sources, in
+order, and loads only a file that matches the pin:
+
+1. `presenter.cacheName`: a Cache Storage cache, which needs a secure
+   context. A cached copy that fails the pin is deleted.
+2. `presenter.circuitsUrl`: the URL of the v1 Longfellow file
+   (`circuits.zst`) under any name. The realeyes example serves it as
+   `public/circuits/mdoc-circuits.zst`.
+3. `presenter.mirrors`: base URLs, each ending in `/`. A system's file is
+   a base followed by its pinned name, such as `nym_auth_mdoc_v07.lfa2.zst` or
+   `nym_auth_mdoc_v07_item.lfa2.zst`.
+   A mirror's copy that matches is kept in the cache.
+
+The provers of `presenter.systems` load with the wasm, before any
+presentation. A fetch at a presentation tells the mirror which system the
+wallet uses, and when (`systems/longfellow-nym_auth-0.7.md`, Section 8).
+Without `systems`, the v1 Longfellow prover preloads when `circuitsUrl` is
+set. A presentation obtains the prover of the system it selects when that
+prover did not preload.
+
+```js
+presenter: {
+  wasmUrl: "/pkg/siros_zkp_req_wasm.js",
+  mirrors: ["/circuits/"],
+  cacheName: "zkp-artifacts",
+  systems: ["urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd"],
+}
+```
 
 ## What is wired and what is next
 

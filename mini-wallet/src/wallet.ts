@@ -104,8 +104,8 @@ export interface MiniWalletOptions {
   /** The engine module (see EngineModule): the page loads the published
    *  wasm its own way and hands it over. */
   engine?: EngineModule;
-  /** The zkp presenter: the browser presenter wasm + the circuits
-   *  artifact the page serves. When set, the wallet answers the
+  /** The zkp presenter: the browser presenter wasm and the sources of
+   *  its circuit artifacts. When set, the wallet answers the
    *  engine's `vp` ask itself (the page's `ui.consent` still gates
    *  every presentation; a page's own `ui.vp` replaces this seam) and
    *  defaults the `match` ask when the page provides none. */
@@ -160,12 +160,12 @@ export class MiniWallet {
         })
       : null;
     // The SDKs' optimization, web-side: START THE PROVING LOAD EARLY.
-    // The presenter's wasm and the pinned circuits load while the person
-    // reads the page, so the first presentation pays neither the load
-    // time in-flow (seconds on a phone's network) nor the in-flow
-    // exposure to a load blip — a page-load failure retries here, long
-    // before any flow needs the prover. Fire-and-forget: ready() never
-    // rejects (its catch answers null and re-arms the retry).
+    // The presenter's wasm and the provers of its preloaded systems load
+    // while the person reads the page, so the first presentation pays
+    // neither the load time in-flow (seconds on a phone's network) nor the
+    // in-flow exposure to a load blip — a page-load failure retries here,
+    // long before any flow needs the prover. Fire-and-forget: ready()
+    // never rejects (its catch answers null and re-arms the retry).
     if (options.presenter?.wasmUrl) {
       void this.#presenter?.ready();
     }
@@ -581,9 +581,10 @@ export class MiniWallet {
    *  DeliveredCredentialMetadata receipt check is the native twin): a
    *  delivered opening that does not commit refuses the store — the
    *  record is not held, the flow-error names the loss and the remedy.
-   *  The check judges only what it can read: a document whose ssc
-   *  does not parse fails OPEN (the proving step validates the
-   *  document itself), and a record with no opening stores as before
+   *  A seed the check cannot judge refuses the store too: a document
+   *  whose commitment does not read, or a check that throws
+   *  (privatedata-spec 5A.2: the wallet verifies the commitment before
+   *  it stores the seed). A record with no opening stores as before
    *  (the honest record-seed-missing refusal answers at present time).
    *  Returns null when the record was refused — #complete counts only
    *  what the wallet actually took. */
@@ -609,7 +610,26 @@ export class MiniWallet {
       const commitsOf = this.#presenter
         ? (s: Uint8Array, c: string) => this.#presenter!.seedCommitsToRecordSsc(s, c)
         : seedCommitsToRecordSsc;
-      if ((await commitsOf(seed, record.credential)) === false) {
+      let commits: boolean | null;
+      try {
+        commits = await commitsOf(seed, record.credential);
+      } catch (err) {
+        this.#opts.onEvent?.({
+          type: "flow-error",
+          flowId,
+          message: `the delivered record's seed cannot be checked against its credential (${refusalCode(err)}) — the record was not stored`,
+        });
+        return null;
+      }
+      if (commits === null) {
+        this.#opts.onEvent?.({
+          type: "flow-error",
+          flowId,
+          message: "the delivered record's seed cannot be checked: its credential's ssc does not read — the record was not stored",
+        });
+        return null;
+      }
+      if (!commits) {
         this.#opts.onEvent?.({
           type: "flow-error",
           flowId,
@@ -983,6 +1003,14 @@ function publicOf(jwk: Record<string, unknown>): Record<string, unknown> {
   // verify"). The public half carries no key_ops at all.
   delete out.key_ops;
   return out;
+}
+
+/** The `code` of the presenter's thrown refusal shape (`{error_code, kind,
+ *  code}`), else the error's message. */
+function refusalCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string") return code;
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** The browser fetch adapted to the engine's port — the shape the

@@ -1,0 +1,34 @@
+[package]
+name = "siros-credman"
+version = "0.1.0"
+description = "Android Credential Manager's side of the SIROS wallet core's matcher: the sets that show the consent plans, their Standard and Payment entries, the delegation of a set (A9, K4), and the registration the matcher reads its wording from"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+publish = false
+
+[features]
+# The registration writer, which the wallet links: it compiles the wallet's context.
+register = ["siros-i18n/write"]
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["match"] }
+siros-explain = { workspace = true }
+# General_Category, which a field's cut reads; siros-openid4vp links the same data.
+icu_properties = { workspace = true }
+# The matcher's context, opened from the registration's catalogs over the build's formatters.
+siros-i18n = { workspace = true }
+siros-syntax = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+siros-credman = { path = ".", features = ["register"] }
+siros-testkit = { workspace = true }
+# The segmentation a field's cuts are checked against.
+unicode-segmentation = { workspace = true }
+
+[lints]
+workspace = true

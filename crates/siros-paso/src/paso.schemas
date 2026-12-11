@@ -1,0 +1,54 @@
+---
+# PaSO View §3's value types other than an image and the text kinds, over siros-syntax's ISO
+# schemas, which load before.
+
+# date: an ISO 8601 calendar date, extended (2026-09-02) or basic (20260902), years 0001 to 9999.
+[schemas.paso_date]
+read =
+  {:date}
+  {year:4}{month:2}{day:2}
+check = year: year >= 1
+
+# A UTC offset in minutes east: Z, or ±hh:mm up to ±23:59.
+[schemas.paso_offset]
+read =
+  {zulu:[Z]}
+  {zone_sign:[+-]}{zone_hours:2}:{zone_minutes:2}
+let =
+  offset = if(zulu?, 0, (1 - 2 * (zone_sign = '-')) * (zone_hours * 60 + zone_minutes))
+  offset_sign = offset < 0
+  offset_hours = if(offset < 0, -offset, offset) / 60
+  offset_minutes = if(offset < 0, -offset, offset) % 60
+check =
+  zone_hours: zone_hours <= 23
+  zone_minutes: zone_minutes <= 59
+
+# time: hh:mm[:ss[.f]], the seconds below 60, its offset when written.
+[schemas.paso_time]
+read =
+  {:time}{:paso_offset}
+  {:time}
+
+# date_time: a date, T and a time, its seconds 60 at a leap second: 23:59:60 UTC on a month's
+# last day, which an offset places.
+[schemas.paso_date_time]
+read =
+  {:paso_date}T{:clock}{:paso_offset}
+  {:paso_date}T{:clock}
+let =
+  utc_minute = hour * 60 + minute - offset
+check =
+  second: second < 60 or (utc_minute = 1439 and day = month_days) or (utc_minute = -1 and day = 1)
+
+# currency: an ISO 4217 code that has minor units.
+[schemas.paso_currency]
+read = {:currency}
+let =
+  units = iso4217[currency]
+check = currency: units >= 0
+
+# currency_amount: a number without a sign or a leading zero, exactly its currency's minor units
+# as fraction digits, a space and the currency.
+[schemas.paso_currency_amount]
+read = {number:*.0-} {:paso_currency}
+check = number: scale(number) = units

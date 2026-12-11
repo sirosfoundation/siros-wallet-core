@@ -2,7 +2,10 @@
 //! (nym_auth catalogue, `pseudonym`: "Verifier identity" and "Configurations").
 
 use sha2::{Digest, Sha256};
-use siros_oid4vp::{ClientId, ClientIdPrefix, SemanticIdError, SemanticIdentifier};
+use siros_openid4vp::ids::ClientId;
+use siros_openid4vp::json::{Node, Object};
+
+use crate::semantic::{SemanticIdError, SemanticIdentifier};
 
 use crate::catalogue::Config;
 
@@ -24,8 +27,9 @@ pub enum VerifierIdRule {
     ClientIdPrefix,
     /// The form is `x509_san_dns` and the registration certificate names an intermediary.
     Intermediary,
-    /// The request carries a registration certificate, which no intake authenticates: the
-    /// semantic identifier and the intermediary it names come from no authenticated source.
+    /// The request carries a registration certificate, and the trust decision states no verdict
+    /// on it ([`REGISTRATION_CERT`]), or a verdict that is no object. The semantic identifier
+    /// and the intermediary it names then come from no authenticated source.
     RegistrationCertificate,
 }
 
@@ -51,6 +55,81 @@ pub enum Intermediary {
     Named,
 }
 
+/// The member of the trust decision's facts that states the access certificate's semantics
+/// identifier (ETSI TS 119 475, Clause 5.1.3), a string. Inside [`REGISTRATION_CERT`], the
+/// member states the end Relying Party's identifier from the registration certificate.
+pub const SEMANTICS_IDENTIFIER: &str = "semantics_identifier";
+
+/// The member of the trust decision's facts that holds the trust service's verdict on the
+/// registration certificate it validated (design doc, reading 22), an object. The verdict holds
+/// [`SEMANTICS_IDENTIFIER`] and, when the certificate names one, [`INTERMEDIARY`].
+pub const REGISTRATION_CERT: &str = "registration_cert";
+
+/// The member of the [`REGISTRATION_CERT`] verdict that names the intermediary the
+/// registration certificate names. Any value is a named intermediary.
+pub const INTERMEDIARY: &str = "intermediary";
+
+/// What the trust decision's facts state for the `verifier_id` rules (nym_auth catalogue,
+/// "Verifier identity").
+#[derive(Debug, Clone, Copy)]
+pub struct Stated<'f> {
+    facts: Option<&'f Object<'static>>,
+    verdict: Option<&'f Object<'static>>,
+}
+
+impl<'f> Stated<'f> {
+    /// The statements of `facts` for a request that carries a registration certificate in
+    /// `verifier_info` when `carried`.
+    ///
+    /// # Errors
+    ///
+    /// [`VerifierIdRule::RegistrationCertificate`]: the request carries a registration
+    /// certificate and `facts` hold no [`REGISTRATION_CERT`] verdict, or the verdict is no
+    /// object. OpenID4VP 1.0, Section 5.1 lets the wallet use `verifier_info` only after it
+    /// validates the signature and the binding, which the trust service does.
+    pub fn of(facts: Option<&'f Object<'static>>, carried: bool) -> Result<Self, VerifierIdRule> {
+        let verdict = match facts.and_then(|facts| facts.get(REGISTRATION_CERT)) {
+            Some(Node::Object(verdict)) => Some(verdict),
+            Some(_) => return Err(VerifierIdRule::RegistrationCertificate),
+            None if carried => return Err(VerifierIdRule::RegistrationCertificate),
+            None => None,
+        };
+        Ok(Self { facts, verdict })
+    }
+
+    /// Whether the verdict names an intermediary. Without a verdict there is no registration
+    /// certificate, so none.
+    #[must_use]
+    pub fn intermediary(&self) -> Intermediary {
+        match self.verdict.and_then(|verdict| verdict.get(INTERMEDIARY)) {
+            Some(_) => Intermediary::Named,
+            None => Intermediary::Absent,
+        }
+    }
+
+    /// The end Relying Party's semantics identifier: the verdict's when there is a verdict,
+    /// else the access certificate's (nym_auth catalogue, "Verifier identity").
+    ///
+    /// # Errors
+    ///
+    /// [`VerifierIdRule::SemanticIdMissing`] when that source states no string, and
+    /// [`VerifierIdRule::SemanticId`] for a text that is no semantics identifier.
+    pub fn semantic_identifier(&self) -> Result<SemanticIdentifier, VerifierIdRule> {
+        let source = match self.verdict {
+            Some(verdict) => Some(verdict),
+            None => self.facts,
+        };
+        let text = source
+            .and_then(|source| source.get(SEMANTICS_IDENTIFIER))
+            .and_then(Node::as_str)
+            .ok_or(VerifierIdRule::SemanticIdMissing)?;
+        SemanticIdentifier::parse_stated(text).map_err(VerifierIdRule::SemanticId)
+    }
+}
+
+/// The Client Identifier Prefix of `x509_san_dns` (OpenID4VP 1.0, Section 5.9.3).
+pub(crate) const X509_SAN_DNS: &str = "x509_san_dns";
+
 impl VerifierId {
     /// The `semantic` form: `"semantic_id:"` and the end Relying Party's semantics identifier,
     /// from the registration certificate when present, else from the access certificate.
@@ -66,10 +145,10 @@ impl VerifierId {
     /// [`VerifierIdRule::Intermediary`] when the registration certificate names an
     /// intermediary.
     pub fn x509_san_dns(
-        client_id: &ClientId,
+        client_id: &ClientId<'_>,
         intermediary: Intermediary,
     ) -> Result<Self, VerifierIdRule> {
-        if client_id.prefix() != ClientIdPrefix::X509SanDns {
+        if client_id.prefixed().map(|(prefix, _)| prefix) != Some(X509_SAN_DNS) {
             return Err(VerifierIdRule::ClientIdPrefix);
         }
         if intermediary == Intermediary::Named {
@@ -185,6 +264,70 @@ pub fn pseudonym_sha256(
     hash.update(prover_input.0);
     hash.update(verifier_input.0);
     PseudonymValue(hash.finalize().into())
+}
+
+/// H of the `aes-128` PRF: `SHA-256(DST ‖ prover_input ‖ verifier_input)` with
+/// `DST = "nym_auth/v1/aes-128/" ‖ <config>` for `ver` 1 (nym_auth 0.7, "PRF `aes-128`"). Both
+/// sides compute it; it is a public value of the statement.
+#[must_use]
+pub fn aes_block(
+    config: &Config,
+    prover_input: &ProverInput,
+    verifier_input: &VerifierInput,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"nym_auth/v1/aes-128/");
+    hash.update(config.as_str().as_bytes());
+    hash.update(prover_input.0);
+    hash.update(verifier_input.0);
+    hash.finalize().into()
+}
+
+/// `pseudonym = AES-128-Enc(seed, H[0..16]) ‖ AES-128-Enc(seed, H[16..32])`, the `aes-128` PRF
+/// of `ver` 1 with H from [`aes_block`] (nym_auth 0.7, "PRF `aes-128`").
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn pseudonym_aes128(seed: &[u8; 16], block: &[u8; 32]) -> PseudonymValue {
+    let [first, second] = halves(block);
+    let mut value = [0; 32];
+    for (to, from) in value
+        .iter_mut()
+        .zip(aes128(seed, &first).iter().chain(&aes128(seed, &second)))
+    {
+        *to = *from;
+    }
+    PseudonymValue(value)
+}
+
+/// The two 16-byte halves of 32 bytes.
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn halves(bytes: &[u8; 32]) -> [[u8; 16]; 2] {
+    let mut halves = [[0; 16]; 2];
+    for (to, from) in halves.iter_mut().flatten().zip(bytes) {
+        *to = *from;
+    }
+    halves
+}
+
+/// `AES-128-Enc(key, block)`: the block cipher of FIPS 197 on one block, without a mode.
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn aes128(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    let mut out = aes::Block::from(*block);
+    aes::Aes128::new(key.into()).encrypt_block(&mut out);
+    out.into()
+}
+
+/// `AES-128-Dec(key, block)`: the inverse of [`aes128`].
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn aes128_decrypt(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+    use aes::cipher::{BlockDecrypt, KeyInit};
+    let mut out = aes::Block::from(*block);
+    aes::Aes128::new(key.into()).decrypt_block(&mut out);
+    out.into()
 }
 
 /// SHA-256.

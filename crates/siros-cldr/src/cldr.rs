@@ -65,6 +65,20 @@ pub(crate) enum CldrError {
         /// The value, as written.
         value: String,
     },
+    /// A format's selector takes a value the tool defines no pattern for.
+    #[error("the tool defines no pattern for the selector value {value}")]
+    #[explain(id = "value")]
+    Value {
+        /// The value.
+        value: String,
+    },
+    /// siros-syntax's ISO schemas, which list ISO 4217's codes, do not load.
+    #[error("siros-syntax's ISO schemas do not load: {cause}")]
+    #[explain(id = "iso")]
+    Iso {
+        /// The schema engine's error, as written.
+        cause: String,
+    },
 }
 
 /// One file, read.
@@ -127,11 +141,12 @@ impl File {
 }
 
 /// The packages the tool reads.
-const PACKAGES: [&str; 4] = [
+const PACKAGES: [&str; 5] = [
     "cldr-core",
     "cldr-numbers-full",
     "cldr-dates-full",
     "cldr-misc-full",
+    "cldr-units-full",
 ];
 
 /// A CLDR JSON directory and the language read from it.

@@ -26,12 +26,14 @@
 //! original expiry, and the wallet may retry the same notification
 //! until the TTL.
 //!
-//! The context is bound to the session that ran the issuance: a
-//! notification flow in another session cannot claim it (the Go
-//! principal binding; a flow without a session — the wasm dispatcher,
-//! where the wallet is the engine's only principal — binds
-//! trivially). A superseding registration for the same flow id owns
-//! it: a put-back (`restore`) never revives a superseded context.
+//! The context is bound to the session that ran the issuance: the store
+//! keys it by that session and the issuance flow id, since wmp-core §6.2
+//! scopes a flow id to its session. A notification flow in another
+//! session cannot claim it (the Go principal binding; a flow without a
+//! session — the wasm dispatcher, where the wallet is the engine's only
+//! principal — binds trivially). A superseding registration for the same
+//! session and flow id owns it: a put-back (`restore`) never revives a
+//! superseded context.
 //!
 //! The events the engine forwards (OpenID4x 3.4.1): `credential_accepted`
 //! and `credential_failure`. `credential_deleted` is deliberately not
@@ -43,7 +45,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::runtime::{FlowContext, FlowHandler};
+use crate::runtime::{FlowContext, FlowHandler, FlowKey};
 
 use super::credential::CredentialResponse;
 use super::dpop;
@@ -215,7 +217,7 @@ impl NotificationContext {
 // ─── The store ───────────────────────────────────────────────────────────
 
 /// The in-process registry of [`NotificationContext`]s, keyed by the
-/// issuance flow id (the Go `notificationContextStore`): ephemeral,
+/// issuance's session and flow id (the Go `notificationContextStore`): ephemeral,
 /// TTL-bounded, never persisted. One instance spans the engine's
 /// sessions (the contexts bind their own), supplied by the adapter on
 /// [`Ports`](crate::Ports).
@@ -226,10 +228,10 @@ pub struct NotificationContexts {
 }
 
 struct Inner {
-    contexts: FxHashMap<String, NotificationContext>,
-    /// The newest registration per flow id (seq + time), so an unspend
-    /// never revives a superseded context.
-    latest: FxHashMap<String, (u64, i64)>,
+    contexts: FxHashMap<FlowKey, NotificationContext>,
+    /// The newest registration per session and flow id (seq + time), so
+    /// an unspend never revives a superseded context.
+    latest: FxHashMap<FlowKey, (u64, i64)>,
     seq: u64,
 }
 
@@ -247,12 +249,14 @@ impl Default for NotificationContexts {
 }
 
 impl NotificationContexts {
-    /// Registers a context for the issuance flow, with the TTL from
-    /// `now_unix`. An empty flow id or endpoint registers nothing.
+    /// Registers a context for the issuance flow of the context's
+    /// session, with the TTL from `now_unix`. An empty flow id or endpoint
+    /// registers nothing.
     pub fn put(&self, flow_id: &str, context: NotificationContext, now_unix: i64) {
         if flow_id.is_empty() || context.endpoint.is_empty() {
             return;
         }
+        let key = FlowKey::new(&context.session_id, flow_id);
         let mut inner = self.inner.lock();
         inner.prune(now_unix);
         inner.seq += 1;
@@ -260,10 +264,8 @@ impl NotificationContexts {
         context.expires_at_unix = now_unix + CONTEXT_TTL_SECS;
         context.seq = inner.seq;
         context.notified.clear();
-        inner
-            .latest
-            .insert(flow_id.to_owned(), (context.seq, now_unix));
-        inner.contexts.insert(flow_id.to_owned(), context);
+        inner.latest.insert(key.clone(), (context.seq, now_unix));
+        inner.contexts.insert(key, context);
     }
 
     /// Claims the context of the issuance flow for `notification_id`,
@@ -284,9 +286,10 @@ impl NotificationContexts {
         notification_id: &str,
         now_unix: i64,
     ) -> Option<NotificationContext> {
+        let key = FlowKey::new(session_id, flow_id);
         let mut inner = self.inner.lock();
-        let context = inner.contexts.get_mut(flow_id)?;
-        if now_unix > context.expires_at_unix || context.session_id != session_id {
+        let context = inner.contexts.get_mut(&key)?;
+        if now_unix > context.expires_at_unix {
             return None;
         }
         if notification_id.is_empty() || notification_id.chars().count() > MAX_ID_LEN {
@@ -301,7 +304,7 @@ impl NotificationContexts {
         match &context.notification_id {
             Some(known) if known == notification_id => {
                 // Its one known id is used: the context is gone.
-                let used = inner.contexts.remove(flow_id)?;
+                let used = inner.contexts.remove(&key)?;
                 Some(used)
             }
             Some(_) => None,
@@ -337,42 +340,43 @@ impl NotificationContexts {
         if flow_id.is_empty() {
             return;
         }
+        let key = FlowKey::new(&context.session_id, flow_id);
         let mut inner = self.inner.lock();
         if now_unix > context.expires_at_unix {
             return;
         }
-        // Superseded by a newer registration, which owns the flow id
-        // now.
+        // Superseded by a newer registration, which owns the session's
+        // flow id now.
         if inner
             .latest
-            .get(flow_id)
+            .get(&key)
             .is_none_or(|(seq, _)| *seq != context.seq)
         {
             return;
         }
         if context.notification_id.is_some() {
-            if !inner.contexts.contains_key(flow_id) {
+            inner.contexts.entry(key).or_insert_with(|| {
                 let mut back = context.clone();
                 back.notified.clear();
-                inner.contexts.insert(flow_id.to_owned(), back);
-            }
+                back
+            });
             return;
         }
-        if let Some(live) = inner.contexts.get_mut(flow_id) {
+        if let Some(live) = inner.contexts.get_mut(&key) {
             if live.seq == context.seq {
                 live.notified.remove(notification_id);
             }
         }
     }
 
-    /// The notification endpoint of the issuance flow's live context —
-    /// what the issuance completion tells the wallet to record (the Go
-    /// `wmpEndpointFor`), or empty when there is none.
-    pub fn endpoint_for(&self, flow_id: &str, now_unix: i64) -> String {
+    /// The notification endpoint of the live context of the session's
+    /// issuance flow — what the issuance completion tells the wallet to
+    /// record (the Go `wmpEndpointFor`), or empty when there is none.
+    pub fn endpoint_for(&self, session_id: &str, flow_id: &str, now_unix: i64) -> String {
         let inner = self.inner.lock();
         inner
             .contexts
-            .get(flow_id)
+            .get(&FlowKey::new(session_id, flow_id))
             .filter(|context| now_unix <= context.expires_at_unix)
             .map(|context| context.endpoint.clone())
             .unwrap_or_default()

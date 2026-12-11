@@ -7,21 +7,40 @@
 //! trust through the `Pdp` bridge, and the completion read from the
 //! notification channel the transport polls.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_adapter_sdk::engine::{create_engine, EngineConfig, WmpEngine};
 use engine_adapter_sdk::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, CredentialSelectionParams,
     CredentialSelectionResult, EntitlementDecision, EntitlementRequest, EvaluationRequest,
-    EvaluationResponse, Host, HttpClient, MatchParams, MatchResult, Pdp, ResolveRequest,
-    ResolveResponse, SdkError, SignParams, SignResult, SigningKeyParams, SigningKeyResult,
-    VpParams, VpResult,
+    EvaluationResponse, Host, HttpClient, IssuanceHost, MatchParams, MatchResult, Pdp,
+    ResolveRequest, ResolveResponse, SdkError, SignParams, SignResult, SigningKeyParams,
+    SigningKeyResult, VpParams, VpResult,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// The issuer's one credential configuration.
+const DEGREE: &str = r#"{"format": "dc+sd-jwt", "vct": "https://vc.example/degree"}"#;
 
 // ─── The scripted callbacks (what a Kotlin/Swift app implements) ─────────
 
-/// The app's HTTP: the issuer's four endpoints.
+/// The app's HTTP: the issuer's four endpoints, its configuration `configuration`, and the
+/// Credential Requests it received.
 struct ScriptedHttp {
     served: Mutex<Vec<String>>,
+    configuration: &'static str,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl ScriptedHttp {
+    /// The issuer of [`DEGREE`].
+    fn degree() -> Self {
+        Self {
+            served: Mutex::new(Vec::new()),
+            configuration: DEGREE,
+            requests: Arc::default(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -31,17 +50,20 @@ impl HttpClient for ScriptedHttp {
         request: engine_adapter_sdk::HttpRequest,
     ) -> Result<engine_adapter_sdk::HttpResponse, SdkError> {
         self.served.lock().expect("lock").push(request.url.clone());
+        let metadata;
         let body = match request.url.as_str() {
             "https://issuer.example/.well-known/openid-credential-issuer" => {
-                r#"{
+                metadata = format!(
+                    r#"{{
                 "credential_issuer": "https://issuer.example",
                 "credential_endpoint": "https://issuer.example/credential",
                 "notification_endpoint": "https://issuer.example/notification",
                 "authorization_servers": ["https://as.example"],
-                "credential_configurations_supported": {
-                    "UniversityDegree": {"format": "dc+sd-jwt", "vct": "https://vc.example/degree"}
-                }
-            }"#
+                "credential_configurations_supported": {{"UniversityDegree": {}}}
+            }}"#,
+                    self.configuration
+                );
+                metadata.as_str()
             }
             "https://as.example/.well-known/oauth-authorization-server" => {
                 r#"{
@@ -56,6 +78,10 @@ impl HttpClient for ScriptedHttp {
             }"#
             }
             "https://issuer.example/credential" => {
+                self.requests
+                    .lock()
+                    .expect("lock")
+                    .push(request.body.clone());
                 r#"{
                 "credential": "credential-jwt-1",
                 "notification_id": "nid-1"
@@ -68,13 +94,26 @@ impl HttpClient for ScriptedHttp {
         Ok(engine_adapter_sdk::HttpResponse {
             status: 200,
             body: body.as_bytes().to_vec(),
+            headers: Vec::new(),
         })
     }
 }
 
-/// The app's wallet: every ask answered as the fixture flow needs.
+/// The app's wallet: every ask answered as the fixture flow needs. The signing-key ask answers
+/// `key`.
 struct ScriptedHost {
     progress: Mutex<Vec<(String, String)>>,
+    key: Result<SigningKeyResult, SdkError>,
+}
+
+impl ScriptedHost {
+    /// The app that refuses the signing-key ask with `SdkException.Cannot`.
+    fn new() -> Self {
+        Self {
+            progress: Mutex::new(Vec::new()),
+            key: Err(SdkError::Cannot("no named key".to_owned())),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -124,7 +163,7 @@ impl Host for ScriptedHost {
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, SdkError> {
-        Err(SdkError::Cannot("no named key".to_owned()))
+        self.key.clone()
     }
 
     async fn request_attestation(
@@ -205,21 +244,58 @@ fn request(
 
 /// The full loop: the session, the issuance flow, the asks through the
 /// bridges, the completion through the notification channel — the
-/// local engine serving a wallet the way the SDKs drive it.
+/// local engine serving a wallet the way the SDKs drive it. Each row's app
+/// offers no signing key, as `main`'s SDK contract lets it, and the proof
+/// names no key:
+/// - `main`'s fixture throws `SdkException.Cannot`;
+/// - the released Kotlin SDK 0.31.0 and Swift SDK 0.23.0 answer an empty `jwk`.
 #[test]
 fn the_in_process_engine_serves_an_issuance_flow() {
-    let http = ScriptedHttp {
-        served: Mutex::new(Vec::new()),
-    };
-    let host = ScriptedHost {
-        progress: Mutex::new(Vec::new()),
-    };
+    let rows = [
+        (
+            "SdkException.Cannot",
+            Err(SdkError::Cannot("no named key".to_owned())),
+        ),
+        (
+            "the released SDKs' empty jwk",
+            Ok(SigningKeyResult { jwk: String::new() }),
+        ),
+    ];
+    for (row, key) in rows {
+        let requests = issue(ScriptedHost {
+            key,
+            ..ScriptedHost::new()
+        });
+        let requests = requests.lock().expect("lock");
+        let [body] = requests.as_slice() else {
+            panic!("{row}: one Credential Request, got {}", requests.len())
+        };
+        let body: serde_json::Value = serde_json::from_slice(body).expect("JSON");
+        let proof = body["proofs"]["jwt"][0].as_str().expect("a jwt key proof");
+        let header = proof.split('.').next().expect("a JWS header");
+        let header: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("base64url"))
+                .expect("JSON");
+        assert!(
+            header.get("kid").is_none() && header.get("jwk").is_none_or(serde_json::Value::is_null),
+            "{row}: the proof names no key: {header}"
+        );
+    }
+}
+
+/// The issuance of the scripted issuer's one configuration to `host`'s app: the Credential
+/// Requests the issuer received.
+fn issue(host: ScriptedHost) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let http = ScriptedHttp::degree();
+    let requests = Arc::clone(&http.requests);
     let engine = create_engine(
         EngineConfig::default(),
         Box::new(http),
         Box::new(host),
         Some(Box::new(TrustingPdp)),
-    );
+        None,
+    )
+    .expect("the engine");
 
     // The session: the app offers the capabilities the engine's
     // families gate on.
@@ -297,23 +373,173 @@ fn the_in_process_engine_serves_an_issuance_flow() {
         completion["notification_endpoint"],
         "https://issuer.example/notification"
     );
+    requests
+}
+
+/// Catches an app's internal failure that the SDK reads as a refusal of the signing-key ask. The
+/// refusal would send the proof without a key, and the failure must end the flow instead.
+#[test]
+fn an_internal_failure_of_the_signing_key_ask_fails_the_issuance() {
+    let requests: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(ScriptedHttp {
+            requests: Arc::clone(&requests),
+            ..ScriptedHttp::degree()
+        }),
+        Box::new(ScriptedHost {
+            key: Err(SdkError::Internal),
+            ..ScriptedHost::new()
+        }),
+        Some(Box::new(TrustingPdp)),
+        None,
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id");
+    let message = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "2",
+        "method": "wmp.flow.start",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session_id },
+            "flow_id": "flow-key-failure",
+            "flow_type": "oid4vci",
+            "params": {
+                "credential_issuer": "https://issuer.example",
+                "credential_configuration_ids": ["UniversityDegree"],
+                "grants": {
+                    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                        "pre-authorized_code": "code-1"
+                    }
+                },
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "client-1"
+            },
+        },
+    });
+    let answer = engine
+        .send(serde_json::to_vec(&message).expect("serializes"))
+        .expect("the engine answers")
+        .expect("a request answers a reply");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).expect("JSON-RPC");
+    let reason = answer["error"]["data"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        answer["error"]["code"] == -31006 && reason.contains("signing key"),
+        "the signing-key ask ends the flow: {answer}"
+    );
+    assert!(
+        requests.lock().expect("lock").is_empty(),
+        "no Credential Request leaves"
+    );
+}
+
+/// A PDP that trusts with a context that is no JSON.
+struct MalformedContextPdp;
+
+#[async_trait::async_trait]
+impl Pdp for MalformedContextPdp {
+    async fn evaluate(&self, _request: EvaluationRequest) -> Result<EvaluationResponse, SdkError> {
+        Ok(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: Some("{\"verifier_ids\": [".to_owned()),
+        })
+    }
+
+    async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, SdkError> {
+        Err(SdkError::Cannot("no DID resolution".to_owned()))
+    }
+
+    async fn evaluate_entitlement(
+        &self,
+        _request: EntitlementRequest,
+    ) -> Result<EntitlementDecision, SdkError> {
+        Err(SdkError::Cannot("no entitlement evaluation".to_owned()))
+    }
 }
 
 /// An engine without a PDP fails closed: the flow refuses at the trust
 /// step, exactly as the server does — the in-process engine is not a
-/// permissive mode.
+/// permissive mode. A PDP whose answer's context is no JSON fails the
+/// evaluation the same way: its `verifier_ids` would otherwise read as
+/// absent.
 #[test]
 fn an_engine_without_a_pdp_fails_closed() {
+    let pdps: [(&str, Option<Box<dyn Pdp>>); 2] = [
+        ("no PDP", None),
+        (
+            "a context that is no JSON",
+            Some(Box::new(MalformedContextPdp)),
+        ),
+    ];
+    for (name, pdp) in pdps {
+        refuses_at_the_trust_step(name, pdp);
+    }
+}
+
+/// An app's record whose JSON member does not parse fails its conversion to the engine's record,
+/// where `main`'s `From` read the member as `null` or as absent.
+#[test]
+fn an_apps_record_whose_json_member_does_not_parse_does_not_convert() {
+    const UNPARSED: &str = "{\"kty\": ";
+    let configuration = engine_adapter_sdk::AvailableCredential {
+        id: "Pid".to_owned(),
+        display: Some(UNPARSED.to_owned()),
+        format: "dc+sd-jwt".to_owned(),
+        vct: String::new(),
+    };
+    let failures = [
+        engine_ports::SigningKeyResult::try_from(engine_adapter_sdk::SigningKeyResult {
+            jwk: UNPARSED.to_owned(),
+        })
+        .err(),
+        engine_ports::AvailableCredential::try_from(configuration.clone()).err(),
+        engine_ports::CredentialSelectionParams::try_from(
+            engine_adapter_sdk::CredentialSelectionParams {
+                flow_id: "flow-1".to_owned(),
+                available: vec![configuration],
+            },
+        )
+        .err(),
+        engine_ports::EvaluationResponse::try_from(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: Some(UNPARSED.to_owned()),
+        })
+        .err(),
+    ];
+    for (row, failure) in failures.iter().enumerate() {
+        assert!(
+            failure.as_ref().is_some_and(serde_json::Error::is_eof),
+            "row {row}: {failure:?}"
+        );
+    }
+}
+
+/// The issuance on an engine over `pdp` refuses at the trust step.
+fn refuses_at_the_trust_step(name: &str, pdp: Option<Box<dyn Pdp>>) {
     let engine = create_engine(
         EngineConfig::default(),
-        Box::new(ScriptedHttp {
-            served: Mutex::new(Vec::new()),
-        }),
-        Box::new(ScriptedHost {
-            progress: Mutex::new(Vec::new()),
-        }),
+        Box::new(ScriptedHttp::degree()),
+        Box::new(ScriptedHost::new()),
+        pdp,
         None,
-    );
+    )
+    .expect("the engine");
     let created = request(
         &engine,
         "1",
@@ -356,9 +582,202 @@ fn an_engine_without_a_pdp_fails_closed() {
         .expect("the engine answers")
         .expect("a request answers a reply");
     let answer: serde_json::Value = serde_json::from_slice(&answer).expect("JSON-RPC");
-    let error = answer.get("error").expect("the flow refuses");
+    let error = answer
+        .get("error")
+        .unwrap_or_else(|| panic!("{name}: the flow refuses, got {answer}"));
     assert_eq!(
         error["code"], -31006,
-        "the trust step fails closed: {error}"
+        "{name}: the trust step fails closed: {error}"
     );
+}
+
+/// The Go engine refuses an unknown `presentation.dcql_consent_check` at startup. A misspelt mode
+/// fails the construction, so no engine runs a check its app did not name.
+#[test]
+fn a_misspelt_consent_check_fails_the_construction() {
+    let engine = create_engine(
+        EngineConfig {
+            consent_check: "enforced".to_owned(),
+            ..EngineConfig::default()
+        },
+        Box::new(ScriptedHttp::degree()),
+        Box::new(ScriptedHost::new()),
+        None,
+        None,
+    );
+    assert!(
+        matches!(&engine, Err(SdkError::Cannot(reason)) if reason.contains("enforced")),
+        "{:?}",
+        engine.err()
+    );
+}
+
+/// The app's issuance host: the `psc` it derived, 32 bytes.
+struct Commitments;
+
+/// The `psc` [`Commitments`] answers.
+const PSC: [u8; 32] = [0x5c; 32];
+
+#[async_trait::async_trait]
+impl IssuanceHost for Commitments {
+    async fn request_key_attestation(&self, _params: String) -> Result<String, SdkError> {
+        Err(SdkError::Cannot("no WSCD".to_owned()))
+    }
+
+    async fn request_holder_commitment(&self, params: String) -> Result<String, SdkError> {
+        let ask: serde_json::Value = serde_json::from_str(&params).expect("the ask is JSON");
+        assert_eq!(ask["holder_commitments"], serde_json::json!(["psc"]));
+        Ok(serde_json::json!({ "psc": URL_SAFE_NO_PAD.encode(PSC) }).to_string())
+    }
+
+    async fn request_auxiliary_data(&self, _params: String) -> Result<String, SdkError> {
+        Err(SdkError::Cannot("no auxiliary data".to_owned()))
+    }
+}
+
+/// Catches an issuance ask that never reaches the app's `IssuanceHost`: a configuration that
+/// advertises `org.siros.holder_commitments` with `psc` (privatedata-spec 5A) sends the app's
+/// commitment as the `jwt` key proof's `org.siros.psc` claim.
+#[test]
+fn the_issuance_host_answers_the_holder_commitment() {
+    let requests: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let http = ScriptedHttp {
+        served: Mutex::new(Vec::new()),
+        configuration: r#"{"format": "dc+sd-jwt", "vct": "https://vc.example/degree",
+            "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256"]}},
+            "credential_metadata": {"org.siros.holder_commitments": {"commitments": ["psc"]}}}"#,
+        requests: Arc::clone(&requests),
+    };
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(http),
+        Box::new(ScriptedHost::new()),
+        Some(Box::new(TrustingPdp)),
+        Some(Box::new(Commitments)),
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id");
+    request(
+        &engine,
+        "2",
+        "wmp.flow.start",
+        serde_json::json!({
+            "wmp": { "version": "0.1", "session_id": session_id },
+            "flow_id": "flow-psc",
+            "flow_type": "oid4vci",
+            "params": {
+                "credential_issuer": "https://issuer.example",
+                "credential_configuration_ids": ["UniversityDegree"],
+                "grants": {
+                    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                        "pre-authorized_code": "code-1"
+                    }
+                },
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "client-1"
+            },
+        }),
+    );
+    let requests = requests.lock().expect("lock");
+    let [body] = requests.as_slice() else {
+        panic!("one Credential Request, got {}", requests.len())
+    };
+    let body: serde_json::Value = serde_json::from_slice(body).expect("JSON");
+    let proof = body["proofs"]["jwt"][0]
+        .as_str()
+        .or_else(|| body["proof"]["jwt"].as_str())
+        .expect("a jwt key proof");
+    let payload = proof.split('.').nth(1).expect("a JWS payload");
+    let payload: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("base64url")).expect("JSON");
+    assert_eq!(
+        payload["org.siros.psc"],
+        serde_json::json!(URL_SAFE_NO_PAD.encode(PSC)),
+        "{payload}"
+    );
+}
+
+// ─── The session gate of a flow start ────────────────────────────────────
+
+/// An engine over the scripted issuer, and a session of it that lives `ttl` seconds.
+fn session_for(ttl: u64) -> (Arc<WmpEngine>, String) {
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(ScriptedHttp::degree()),
+        Box::new(ScriptedHost::new()),
+        Some(Box::new(TrustingPdp)),
+        None,
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+            "ttl": ttl,
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned();
+    (engine, session_id)
+}
+
+/// The JSON-RPC error of a `wmp.flow.start` that names `session`.
+fn refused_start(engine: &WmpEngine, session: &str) -> serde_json::Value {
+    let message = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "2",
+        "method": "wmp.flow.start",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session },
+            "flow_id": "flow-gate-1",
+            "flow_type": "oid4vci",
+            "params": {},
+        },
+    });
+    let answer = engine
+        .send(serde_json::to_vec(&message).expect("the message serializes"))
+        .expect("the engine answers")
+        .expect("a request answers a reply");
+    let answer: serde_json::Value =
+        serde_json::from_slice(&answer).expect("the answer is JSON-RPC");
+    answer["error"].clone()
+}
+
+/// Catches an in-process start that skips the peer's session gate (wmp-core's
+/// `Peer::dispatch_flow_start`; core §10.3, #48). A start that names a session the engine lacks
+/// answers `-31000`, the answer each SDK's session recovery keys on.
+#[test]
+fn a_start_that_names_a_missing_session_answers_31000() {
+    let (engine, _) = session_for(3600);
+    let error = refused_start(&engine, "no-such-session");
+    assert_eq!(error["code"], -31000, "{error}");
+}
+
+/// Catches an in-process start that runs on an expired session (core §10.3, #48): it answers
+/// `-31001`. The session's one second passes on the device's clock, so the test waits two.
+#[test]
+#[ignore = "waits two seconds for a one-second session to expire"]
+fn a_start_on_an_expired_session_answers_31001() {
+    let (engine, session) = session_for(1);
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    let error = refused_start(&engine, &session);
+    assert_eq!(error["code"], -31001, "{error}");
 }

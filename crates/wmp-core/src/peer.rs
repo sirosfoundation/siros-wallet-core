@@ -68,6 +68,17 @@ struct SessionIdentity {
     sender: String,
 }
 
+/// What [`Peer::reserve_flow_start`] decided for a `wmp.flow.start`.
+#[derive(Debug)]
+pub enum FlowStartReservation {
+    /// The start's `flow_id` is reserved for it. Run the start, then end the
+    /// reservation with [`Peer::finish_flow_start`].
+    Reserved,
+    /// The same start was already accepted, and its flow is live. Answer the
+    /// start with this acknowledgement, and run nothing.
+    Duplicate(serde_json::Value),
+}
+
 /// One side of a WMP connection. Handles incoming messages by dispatching to
 /// a [`Handler`] and the registered profiles, and sends outgoing messages.
 ///
@@ -902,12 +913,7 @@ impl Peer {
             }
             METHOD_SESSION_CLOSE => {
                 let ps: SessionCloseParams = params_of!(SessionCloseParams);
-                self.run_session_close_hooks(ctx, &ps);
-                self.handler.session_close(ctx, &ps);
-                self.forget_version(&ps.wmp.session_id);
-                // The session's flow ids are gone with it (core 6.1: an
-                // id is scoped to its session).
-                self.registry.forget_flows(&ps.wmp.session_id);
+                self.close_session(ctx, &ps);
                 Ok(None)
             }
             METHOD_SESSION_AUTHENTICATE => {
@@ -1237,42 +1243,119 @@ impl Peer {
 
     // --- Flow dispatch ---
 
-    /// Routes a `wmp.flow.start` to the profile that owns its flow type, or
-    /// to the handler.
-    fn dispatch_flow_start(&self, ctx: &RequestContext, ps: &FlowStartParams) -> DispatchResult {
+    /// Reserves the `flow_id` of a `wmp.flow.start` in the start's session
+    /// (wmp-core §6.2). The peer's own dispatch reserves each start this
+    /// way before a profile or the handler runs it. An adapter that runs a
+    /// start outside this dispatch calls `reserve_flow_start` before the
+    /// start. A start reserved here ends with [`Peer::finish_flow_start`].
+    ///
+    /// The session is the request's resolved session, else the one the
+    /// start names, else the peer's own.
+    ///
+    /// # Errors
+    ///
+    /// - `-31006` with `data` `{"reason": "flow_id_in_use", "retryable":
+    ///   false}` when the session already used the `flow_id`, live or
+    ///   ended. A `flow_id` held by another running start, or by another
+    ///   session's route, answers the same.
+    /// - `-32603` when the registry's lock is poisoned.
+    pub fn reserve_flow_start(
+        &self,
+        ctx: &RequestContext,
+        ps: &FlowStartParams,
+    ) -> Result<FlowStartReservation, HandlerError> {
+        let session = self.flow_session(ctx, &ps.wmp.session_id);
+        self.reserve_start(ps, &session, start_identity(ps))
+    }
+
+    /// [`Peer::reserve_flow_start`] for the start with the identity
+    /// `start_id`, in `session`.
+    fn reserve_start(
+        &self,
+        ps: &FlowStartParams,
+        session: &str,
+        start_id: [u8; 32],
+    ) -> Result<FlowStartReservation, HandlerError> {
         // A flow_id that is routed (a claim for a sub-flow of this peer, or
         // a flow still running) or being started is not available to the
         // remote peer's start. Reserving it before the handler runs keeps a
         // claim made meanwhile from being overwritten.
-        let session = self.flow_session(ctx, &ps.wmp.session_id);
-        let start_id = start_identity(ps);
-        match self.registry.begin_start(&ps.flow_id, &session, start_id) {
+        match self.registry.begin_start(&ps.flow_id, session, start_id)? {
             StartOutcome::Refused => {
                 // The flow_id was already used in the session, live or
                 // ended (wmp-core 6.1, spec #83): the existing flow is
                 // untouched.
-                return Err(RpcError::new(
-                    ERR_FLOW_ERROR,
-                    Some(serde_json::json!({
-                        "reason": "flow_id_in_use",
-                        "retryable": false,
-                    })),
-                )
-                .into());
+                Err(RpcError::flow_id_in_use().into())
             }
             StartOutcome::Duplicate => {
                 // The same start again (a re-issue after a resume): the flow
                 // exists, and a second worker is not launched.
-                return Ok(Some(serde_json::json!({
+                Ok(FlowStartReservation::Duplicate(serde_json::json!({
                     "wmp": {
-                        "version": self.version_for(&session),
+                        "version": self.version_for(session),
                         "session_id": session,
                     },
                     "flow_id": ps.flow_id,
                     "flow_type": ps.flow_type,
-                })));
+                })))
             }
-            StartOutcome::Reserved => {}
+            StartOutcome::Reserved => Ok(FlowStartReservation::Reserved),
+        }
+    }
+
+    /// Reserves `flow_id` in `session_id` for a flow that moves into that
+    /// session. The moved flow then holds the id there, as a started flow
+    /// does (wmp-core §6.2). The rule of [`Peer::reserve_flow_start`]
+    /// applies. A reservation made here ends with
+    /// [`Peer::finish_flow_start`].
+    ///
+    /// `Ok(false)` when the session already used the `flow_id`, live or
+    /// ended. A `flow_id` held by another running start, or by another
+    /// session's route, answers the same.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the registry's lock is poisoned.
+    pub fn reserve_flow_move(&self, session_id: &str, flow_id: &str) -> Result<bool, HandlerError> {
+        self.registry.begin_move(flow_id, session_id)
+    }
+
+    /// Ends a reservation of [`Peer::reserve_flow_start`] or
+    /// [`Peer::reserve_flow_move`], once its start or its move has returned.
+    ///
+    /// - A reservation whose flow now exists under the id (`created`) keeps
+    ///   the `flow_id` in the session for good. The messages held for the
+    ///   flow meanwhile apply now, in arrival order.
+    /// - A reservation without such a flow returns its `flow_id` to the
+    ///   session, and the held messages are dropped. A retry with the same
+    ///   `flow_id` then runs.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the registry's lock is poisoned, or when no start of
+    /// `flow_id` is reserved.
+    pub fn finish_flow_start(&self, flow_id: &str, created: bool) -> Result<(), HandlerError> {
+        if !created {
+            return self.registry.discard_start(flow_id);
+        }
+        loop {
+            let (ops, done) = self.registry.take_deferred(flow_id)?;
+            if done {
+                return Ok(());
+            }
+            for op in ops {
+                op();
+            }
+        }
+    }
+
+    /// Routes a `wmp.flow.start` to the profile that owns its flow type, or
+    /// to the handler.
+    fn dispatch_flow_start(&self, ctx: &RequestContext, ps: &FlowStartParams) -> DispatchResult {
+        let session = self.flow_session(ctx, &ps.wmp.session_id);
+        let start_id = start_identity(ps);
+        if let FlowStartReservation::Duplicate(ack) = self.reserve_start(ps, &session, start_id)? {
+            return Ok(Some(ack));
         }
         let handler = match self.registry.lookup_flow_handler(&ps.flow_type) {
             Some(handler) => handler,
@@ -1282,15 +1365,15 @@ impl Peer {
                         // Nobody here implements this flow type: that is an
                         // unsupported capability (core §10.3), not an
                         // unknown method.
-                        self.registry.discard_start(&ps.flow_id);
+                        self.finish_flow_start(&ps.flow_id, false)?;
                         Err(new_unsupported_error(&ps.flow_type, None).into())
                     }
                     Ok(result) => {
-                        self.finish_start(&ps.flow_id, true);
+                        self.finish_flow_start(&ps.flow_id, true)?;
                         Ok(Some(serde_json::to_value(result).map_err(internal)?))
                     }
                     Err(err) => {
-                        self.finish_start(&ps.flow_id, false);
+                        self.finish_flow_start(&ps.flow_id, false)?;
                         Err(err)
                     }
                 };
@@ -1326,7 +1409,7 @@ impl Peer {
                     // gate keeps the pre-check behaviour.
                     if let Some(clock) = &self.clock {
                         if session.is_expired(clock()) {
-                            self.registry.discard_start(&ps.flow_id);
+                            self.finish_flow_start(&ps.flow_id, false)?;
                             return Err(HandlerError::Rpc(RpcError::new(
                                 ERR_SESSION_EXPIRED,
                                 Some(serde_json::json!({
@@ -1339,7 +1422,7 @@ impl Peer {
                     if !session.has_capability(&need) {
                         // A live session that did not negotiate the capability:
                         // the genuine refusal.
-                        self.registry.discard_start(&ps.flow_id);
+                        self.finish_flow_start(&ps.flow_id, false)?;
                         return Err(new_unsupported_error(
                             &ps.flow_type,
                             Some(serde_json::json!({ "capability": need })),
@@ -1351,7 +1434,7 @@ impl Peer {
                     // The session the start named is gone from the store:
                     // the session's own semantics, so the client's
                     // self-heal can trigger.
-                    self.registry.discard_start(&ps.flow_id);
+                    self.finish_flow_start(&ps.flow_id, false)?;
                     return Err(HandlerError::Rpc(RpcError::new(
                         ERR_SESSION_NOT_FOUND,
                         Some(serde_json::json!({
@@ -1363,7 +1446,7 @@ impl Peer {
                 None => {
                     // No session named (the peer's own start): the
                     // fail-closed refusal, unchanged.
-                    self.registry.discard_start(&ps.flow_id);
+                    self.finish_flow_start(&ps.flow_id, false)?;
                     return Err(new_unsupported_error(
                         &ps.flow_type,
                         Some(serde_json::json!({ "capability": need })),
@@ -1380,6 +1463,7 @@ impl Peer {
             self.registry
                 .route(&ps.flow_id, &session, handler.clone(), start_id)
         else {
+            self.finish_flow_start(&ps.flow_id, false)?;
             return Err(HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)));
         };
         // The route handle the profile's start receives: the generation and
@@ -1403,7 +1487,7 @@ impl Peer {
         };
         match handler.start_flow(&route_ctx, ps) {
             Ok(result) => {
-                self.finish_start(&ps.flow_id, true);
+                self.finish_flow_start(&ps.flow_id, true)?;
                 Ok(Some(serde_json::to_value(result).map_err(internal)?))
             }
             Err(err) => {
@@ -1411,27 +1495,8 @@ impl Peer {
                 // to replace (an ordinary handler's earlier flow) is routed
                 // again.
                 self.registry.abandon_route(&ps.flow_id, gen, replaced);
-                self.registry.discard_start(&ps.flow_id);
+                self.finish_flow_start(&ps.flow_id, false)?;
                 Err(err)
-            }
-        }
-    }
-
-    /// Ends the reservation of a start whose handler has returned. A start
-    /// that succeeded applies what was held for it, in order, before
-    /// anything newer is dispatched; one that failed drops it.
-    fn finish_start(&self, flow_id: &str, succeeded: bool) {
-        if !succeeded {
-            self.registry.discard_start(flow_id);
-            return;
-        }
-        loop {
-            let (ops, done) = self.registry.take_deferred(flow_id);
-            if done {
-                return;
-            }
-            for op in ops {
-                op();
             }
         }
     }
@@ -1584,17 +1649,41 @@ impl Peer {
         }
     }
 
-    /// The session-close hooks, run on the session the request names.
-    fn run_session_close_hooks(&self, ctx: &RequestContext, ps: &SessionCloseParams) {
+    /// Closes the session the request names through the handler. The close
+    /// is a notification (core §4.3), so its one success report is the
+    /// session gone from the store. The handler refuses a close by a
+    /// principal that does not own the session (wmp-core §8.7.1), and a
+    /// refused close leaves the session's state alone:
+    ///
+    /// - the session-close hooks run only after a close that removed the
+    ///   session, on the session as the store held it before the close;
+    /// - the session's flow ids go once the store holds no such session
+    ///   (core 6.1: an id is scoped to its session).
+    ///
+    /// A store failure runs no hooks and the record stays: the close is
+    /// answered by the store's own state, which the next read reports. A
+    /// peer without a store holds no session record, so its close forgets
+    /// the flow ids alone.
+    ///
+    /// The peer's own dispatch closes each session this way. An adapter
+    /// that runs a close without this dispatch calls it.
+    pub fn close_session(&self, ctx: &RequestContext, ps: &SessionCloseParams) {
+        let id = &ps.wmp.session_id;
         let Some(store) = self.store() else {
+            self.handler.session_close(ctx, ps);
+            self.forget_version(id);
+            self.registry.forget_flows(id);
             return;
         };
-        // A store failure runs no hooks and the record stays: the close is
-        // answered by the store's own state, which the next read reports.
-        let Ok(Some(session)) = store.get(&ps.wmp.session_id) else {
-            return;
-        };
-        self.registry.run_session_close_hooks(ctx, &session, ps);
+        let closing = store.get(id);
+        self.handler.session_close(ctx, ps);
+        self.forget_version(id);
+        if let Ok(None) = store.get(id) {
+            if let Ok(Some(session)) = closing {
+                self.registry.run_session_close_hooks(ctx, &session, ps);
+            }
+            self.registry.forget_flows(id);
+        }
     }
 
     /// Resolves a WMP identifier to an endpoint using the registered

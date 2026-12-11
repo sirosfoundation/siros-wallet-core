@@ -14,9 +14,10 @@ mod support;
 
 use ciborium::value::Value as Ciborium;
 use serde_json::{json, Value};
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::date::DateTime;
+use siros_openid4vp::cbor::Value as Cbor;
 use siros_trust::Certificate;
+use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::prover::ProofFailure;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verify::{verify, Rejection, Tolerance, VerifyInput};
@@ -37,9 +38,11 @@ fn two_option_query() -> Value {
 /// The presentation of `query` by the default credential of `ds`, with `system`, in the session
 /// of [`NONCE`].
 fn present_with(system: NymAuthSystem, query: &Value, ds: &Issuer) -> ZkpPresentation {
-    let request = verified_request(query, NONCE);
+    let request = signed_request(query, NONCE);
     let data = issue(ds, &Spec::default());
-    let prepared = prepared(system, query, &data, &SEED, &request).unwrap();
+    let prepared = request
+        .authenticated(|request| prepared(system, query, &data, &SEED, request))
+        .unwrap();
     present(
         &prepared,
         Spec::default().device,
@@ -130,11 +133,11 @@ fn honest_path_per_system() {
     let query = two_option_query();
     let ds = Issuer::root(0x11, "Test Document Signer");
     let trust_anchors = vec![Certificate::parse(&ds.der).unwrap()];
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let presented = present_with(system, &query, &ds);
         assert_eq!(presented.req_set, Some(ReqSetIndex::new(0)));
         assert_eq!(presented.system_id, system.id());
-        let bytes = presented.encode();
+        let bytes = presented.encode().unwrap();
         let nym = assert_draft_shape(&bytes, system, &ds.der);
         assert_eq!(nym, expected_pseudonym(&SEED, CLIENT_ID));
         let verified = verify_with(&query, NONCE, &bytes, &trust_anchors).unwrap();
@@ -148,7 +151,7 @@ fn honest_path_per_system() {
 fn edited(bytes: &[u8], edit: impl FnOnce(&mut ZkpPresentation)) -> Vec<u8> {
     let mut p = ZkpPresentation::decode(bytes).unwrap();
     edit(&mut p);
-    p.encode()
+    p.encode().unwrap()
 }
 
 /// The `proof` with `proof_time` one second later: still within the tolerance.
@@ -156,10 +159,10 @@ fn later_proof_time(p: &mut ZkpPresentation) {
     let mut envelope = ProofEnvelope::decode(&p.proof).unwrap();
     for (name, value) in &mut envelope.inputs {
         if name == "proof_time" {
-            *value = Cbor::Tag(0, Box::new(Cbor::text("2026-10-09T12:00:01Z")));
+            *value = Cbor::Tag(0, Box::new(Cbor::Text("2026-10-09T12:00:01Z".into())));
         }
     }
-    p.proof = envelope.encode();
+    p.proof = envelope.encode().unwrap();
 }
 
 fn flipped_pseudonym(p: &mut ZkpPresentation) {
@@ -174,12 +177,121 @@ fn flipped_pseudonym(p: &mut ZkpPresentation) {
 /// each refused by the proof check, after every earlier check passed: the Verifier built its
 /// statement from the changed value.
 #[test]
+fn a_federation_verifiers_transcript_binds_the_key_its_trust_decision_states() {
+    use std::borrow::Cow;
+
+    use siros_federation::OpenidFederation;
+    use siros_openid4vp::authenticate::{OriginPolicy, TrustConfig};
+    use siros_openid4vp::effects::{Decision, Evaluation, Verdict};
+    use siros_openid4vp::envelope::Envelope;
+    use siros_openid4vp::host::Seconds;
+    use siros_openid4vp::jose::Skew;
+    use siros_openid4vp::json::{Node, Object};
+    use siros_openid4vp::plugins::Registry;
+    use siros_openid4vp::uri::{Fetch, FetchAnswer};
+    use siros_testkit::jose::{compact_jws, key_jwk, P256Scalar};
+    use siros_testkit::render::Language;
+    use siros_testkit::{TestFormat, TestHost, TestTrust};
+    use siros_zkp_catalogues::request::NymAuthRequest;
+    use siros_zkp_catalogues::request_object::{check_request, jwk_thumbprint, Channel, Signing};
+    use siros_zkp_catalogues::verifier_id::VerifierIdForm;
+
+    // OpenID4VP 1.0 §5.9.3: under openid_federation the request's client_metadata "MUST be
+    // ignored". The request carries none. The trust decision states the Verifier's metadata,
+    // its signing key and the encryption key the core routes to.
+    let client_id = "openid_federation:https://verifier.example";
+    let signer = P256Scalar::new([5; 32]).unwrap();
+    let mut signing =
+        serde_json::from_str::<Value>(&key_jwk(&signer).unwrap().json_compact().to_string())
+            .unwrap();
+    signing["kid"] = json!("sig-1");
+    signing["use"] = json!("sig");
+    let mut object = request_object(&query(None, false), NONCE);
+    object.as_object_mut().unwrap().remove("client_metadata");
+    object["client_id"] = json!(client_id);
+    object["jti"] = json!("request-1");
+    object["exp"] = json!(1_785_003_600);
+    let jws = compact_jws(
+        &signer,
+        r#"{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"sig-1"}"#,
+        &object.to_string(),
+    )
+    .unwrap();
+    let trust_metadata = json!({"metadata": {"openid_credential_verifier": {
+        "jwks": {"keys": [signing, encryption_jwk()]}
+    }}});
+    let stated = Node::parse(&trust_metadata.to_string())
+        .map(Node::into_owned)
+        .unwrap();
+    let decide = |evaluation: &Evaluation| match evaluation {
+        Evaluation::Resolve { .. } => Decision {
+            verdict: Verdict::Permit,
+            context: None,
+        },
+        Evaluation::Decide { .. } => {
+            let mut decision = TestTrust {
+                facts: Some(Object::single(
+                    Cow::Borrowed("semantics_identifier"),
+                    Node::String(Cow::Borrowed("VATBE-0876866142")),
+                )),
+                ..TestTrust::default()
+            }
+            .decide(evaluation);
+            decision
+                .context
+                .get_or_insert_default()
+                .set(Cow::Borrowed("trust_metadata"), stated.clone());
+            decision
+        }
+    };
+    let mut builder = Registry::<TestHost>::builder();
+    siros_testkit::fixtures::openid4vp(&mut builder);
+    builder.format(TestFormat::new().unwrap());
+    builder.client_prefix(OpenidFederation);
+    let registry = builder.build().unwrap();
+    let host = TestHost::default();
+    let config = TrustConfig {
+        skew: Skew::new(Seconds(60)).unwrap(),
+        origins: OriginPolicy::Accept,
+    };
+    let uri = format!(
+        "openid4vp://?client_id={}&request_uri=https%3A%2F%2Fverifier.example%2Frequest",
+        client_id.replace(':', "%3A").replace('/', "%2F")
+    );
+    let received = Fetch::of(&uri, &registry, &host)
+        .unwrap()
+        .resume(FetchAnswer::Body(&jws), &registry, &host)
+        .unwrap();
+    let envelope = Envelope::parse(&received, &registry).unwrap();
+    let context: &siros_i18n::Context<'_> = Language::English.shared().unwrap();
+    let authenticated = envelope
+        .questions(&registry, &config, &host)
+        .unwrap()
+        .authenticate(decide, &config, context, &host)
+        .unwrap();
+    let request = NymAuthRequest::new(&authenticated, VerifierIdForm::Semantic, &registry).unwrap();
+    // The expected transcript binds the stated key's RFC 7638 thumbprint, and check_request
+    // takes the same key from the host.
+    let expected = check_request(
+        &object,
+        Signing::Signed,
+        Channel::Redirect,
+        &[encryption_jwk()],
+        &registry,
+    )
+    .unwrap()
+    .transcript(jwk_thumbprint(&encryption_jwk()).unwrap())
+    .unwrap();
+    assert_eq!(request.session().transcript, expected);
+}
+
+#[test]
 fn tampering_is_refused_by_the_proof() {
     let query = two_option_query();
     let ds = Issuer::root(0x11, "Test Document Signer");
     let trust_anchors = vec![Certificate::parse(&ds.der).unwrap()];
-    for system in NymAuthSystem::ALL {
-        let honest = present_with(system, &query, &ds).encode();
+    for &system in Layout::V1Items.systems() {
+        let honest = present_with(system, &query, &ds).encode().unwrap();
         let cases = [
             ("proof_time", edited(&honest, later_proof_time), NONCE),
             ("result", edited(&honest, flipped_pseudonym), NONCE),

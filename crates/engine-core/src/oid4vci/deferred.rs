@@ -26,6 +26,23 @@ pub enum DeferredError {
     /// The response is not a credential response.
     #[error("oid4vci: deferred response is not JSON")]
     NotJson,
+    /// The request body could not be built: it must be encrypted to the issuer's key, and cannot
+    /// be (OpenID4VCI 1.0 §11.3).
+    #[error("{0}")]
+    RequestBody(String),
+    /// The response carries a secret in plain, or lacks a `to_wallet` entry it lists.
+    #[error("{0}")]
+    Refused(String),
+    /// The Deferred Credential Response carries the legacy `org.siros.secret_seed`, which no
+    /// deferred response may deliver (privatedata-spec 2.5, §5A.2).
+    #[error(
+        "oid4vci: a deferred response carries org.siros.secret_seed, which it may not deliver"
+    )]
+    LegacySeed,
+    /// The request offered a response key and the issuer answered plain (OpenID4VCI 1.0 §9.2:
+    /// the issuer MUST encrypt the Deferred Credential Response when the request offers a key).
+    #[error("oid4vci: plain deferred response after the encryption key was offered")]
+    PlainAfterKeyOffered,
     /// The polling timed out (the credential never arrived).
     #[error("oid4vci: deferred credential timed out after {0} attempts")]
     Timeout(usize),
@@ -68,6 +85,12 @@ pub async fn poll_deferred_credential(
     // The configuration the deferred credential is for (the decrypt
     // ask's pairing member, #558's shape).
     configuration_id: &str,
+    // What the request needs of its body's encryption (OpenID4VCI 1.0 §9.1: the Deferred
+    // Credential Request is encrypted as the Credential Request is).
+    request_encryption: super::encryption::RequestEncryptionNeed,
+    // The `to_wallet` commitment entries each credential comes with (Credential Auxiliary
+    // Data §7: the Deferred Credential Response's objects carry them too).
+    expected: &[serde_json::Value],
 ) -> Result<CredentialResponse, DeferredError> {
     // The deferred credential endpoint: the metadata's
     // `deferred_credential_endpoint` (OID4VCI 1.0 §9), else the
@@ -95,27 +118,14 @@ pub async fn poll_deferred_credential(
     // (`application/jwt` for the JWE); the `encryption_required` flag
     // fails an unsatisfiable demand, a not-required unbuildable config
     // softens to the plain body.
-    let mut content_type = "application/json".to_owned();
-    let deferred_request_bytes: Vec<u8> = match metadata
-        .credential_request_encryption
-        .as_ref()
-        .and_then(|raw| {
-            serde_json::from_value::<super::encryption::RequestEncryptionConfig>(raw.clone()).ok()
-        })
-        .filter(|config| !config.jwks.is_null() && !config.enc_values.is_empty())
-    {
-        Some(config) => match super::encryption::encrypt_request_body(&config, &request_body) {
-            Ok(jwe) => {
-                content_type = "application/jwt".to_owned();
-                jwe.into_bytes()
-            }
-            Err(_unbuildable) if config.required => {
-                return Err(DeferredError::NotJson);
-            }
-            Err(_unbuildable) => serde_json::to_vec(&request_body).unwrap_or_default(),
-        },
-        None => serde_json::to_vec(&request_body).unwrap_or_default(),
-    };
+    // §9.1: the Deferred Credential Request offers the response key again. The issuer encrypts
+    // to the key this request names, and to none without it.
+    let request =
+        super::encryption::request_body(metadata, &request_body, request_encryption, encryption)
+            .map_err(|err| DeferredError::RequestBody(err.to_string()))?;
+    // The response key the sent body offers: a request that cannot be encrypted drops an optional
+    // one (§9.1), and its response then arrives plain.
+    let offered = encryption.filter(|_| request.offers_response_key);
     // The sender-constrained binding (RFC 9449 §4.3): a DPoP-bound
     // token authorizes with the DPoP scheme and a fresh `ath`-bound
     // proof per poll, the resource nonce threading along.
@@ -138,7 +148,7 @@ pub async fn poll_deferred_credential(
                 format!("Bearer {}", token.access_token)
             };
             let mut headers = vec![
-                ("content-type".to_owned(), content_type.clone()),
+                ("content-type".to_owned(), request.content_type.to_owned()),
                 ("authorization".to_owned(), authorization),
             ];
             if dpop_bound {
@@ -168,7 +178,7 @@ pub async fn poll_deferred_credential(
                     method: "POST".to_owned(),
                     url: deferred_endpoint.clone(),
                     headers,
-                    body: deferred_request_bytes.clone(),
+                    body: request.bytes.clone(),
                     purpose: FetchPurpose::Deferred,
                     max_response_bytes: MAX_DEFERRED_BYTES,
                     redirects: RedirectPolicy::None,
@@ -207,7 +217,7 @@ pub async fn poll_deferred_credential(
                     // (the `decrypt_credential_response` ask, `deferred:
                     // true`, #558's shape) or the engine (the legacy
                     // pair). No key offered: a JWE nothing can open.
-                    let Some(encryption) = encryption else {
+                    let Some(encryption) = offered else {
                         return Err(DeferredError::NotJson);
                     };
                     let jwe = String::from_utf8_lossy(&response.body).into_owned();
@@ -237,6 +247,10 @@ pub async fn poll_deferred_credential(
                             .map_err(|_| DeferredError::NotJson)?
                     }
                 } else {
+                    // §9.2: a request that offered a key gets an encrypted response.
+                    if offered.is_some() {
+                        return Err(DeferredError::PlainAfterKeyOffered);
+                    }
                     let value: serde_json::Value = serde_json::from_slice(&response.body)
                         .map_err(|_| DeferredError::NotJson)?;
                     serde_json::from_value(value).map_err(|_| DeferredError::NotJson)?
@@ -244,7 +258,18 @@ pub async fn poll_deferred_credential(
                 // The encrypted-arrival flag (issue #59): the completion's
                 // per-result `credential_response_encrypted` reads it.
                 credential.encrypted = was_encrypted;
-                return Ok(credential);
+                // privatedata-spec 2.5, §5A.2, which defines the legacy member: "A Deferred
+                // Credential Response that carries `org.siros.secret_seed`, whether plain or
+                // encrypted, MUST be refused by the wallet or its OpenID4VCI client".
+                if credential
+                    .credential_metadata
+                    .as_ref()
+                    .is_some_and(super::privatedata::delivers_secret_seed)
+                {
+                    return Err(DeferredError::LegacySeed);
+                }
+                return super::credential::settled(credential, was_encrypted, expected)
+                    .map_err(|err| DeferredError::Refused(err.to_string()));
             }
             202 => {
                 // Not yet: keep polling.

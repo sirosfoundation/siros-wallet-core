@@ -20,8 +20,8 @@ use engine_ports::EntitlementDecision;
 
 use crate::runtime::FlowContext;
 
-use super::trust;
-use super::types::IssuerMetadata;
+use super::issuer_keys::IssuerKeys;
+use super::types::{IssuerMetadata, OfferedConfigurations};
 
 /// Runs the entitlement check for a flow: builds the request from the
 /// resolved metadata and the offer, calls the PDP, and shapes the
@@ -41,13 +41,14 @@ pub async fn check_entitlement(
     ctx: &FlowContext,
     issuer: &str,
     metadata: &IssuerMetadata,
-    configuration_ids: &[String],
+    keys: &IssuerKeys,
+    offered: &OfferedConfigurations<'_>,
 ) -> EntitlementDecision {
     // The offers: the configurations the flow is about to request, in
     // the evaluator's terms (the format identifier and the type). What
-    // can be selected is what is checked — the ids the selection
-    // accepts, not a second reading of the raw document.
-    let offers = offers_of(metadata, configuration_ids);
+    // can be selected is what is checked — the configurations the
+    // selection accepts, not a second reading of the raw document.
+    let offers = offers_of(offered);
 
     let request = engine_ports::EntitlementRequest {
         issuer: issuer.to_owned(),
@@ -55,9 +56,9 @@ pub async fn check_entitlement(
         // does not model (the `issuer_info` registration certificate)
         // from it, as the Go evaluator does.
         metadata: metadata.raw.clone(),
-        // The signing chain, as the trust decision received it: the
+        // The key material, as the trust decision received it: the
         // WRPAC the check reads is the chain that signed the document.
-        key_material: trust::extract_key_material(metadata),
+        key_material: keys.key_material(),
         offers,
     };
 
@@ -131,7 +132,7 @@ pub fn not_entitled_data(
     )
 }
 
-/// The evaluator's offers from the selected configurations: the format
+/// The evaluator's offers from the offered configurations: the format
 /// identifier and the type each declares.
 ///
 /// The type discriminator is chosen by the format, as the credential
@@ -139,24 +140,13 @@ pub fn not_entitled_data(
 /// reading "whichever field is set" would let a configuration carry a
 /// registered value in the field its format ignores and an unregistered
 /// one in the field that counts (the Go evaluator's `OfferFor`, which
-/// `provider_is_entitled` is expressed in). An id that is not in the
-/// metadata cannot be selected, so it is skipped.
-fn offers_of(
-    metadata: &IssuerMetadata,
-    configuration_ids: &[String],
-) -> Vec<engine_ports::EntitlementOffer> {
-    configuration_ids
+/// `provider_is_entitled` is expressed in).
+fn offers_of(offered: &OfferedConfigurations<'_>) -> Vec<engine_ports::EntitlementOffer> {
+    offered
         .iter()
-        .filter_map(|id| {
-            let config = metadata
-                .credential_configurations
-                .as_object()?
-                .get(id.as_str())?;
-            let format = config
-                .get("format")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+        .map(|offered| {
+            let config = offered.configuration();
+            let format = offered.format().to_owned();
             let vct = config
                 .get("vct")
                 .and_then(serde_json::Value::as_str)
@@ -175,10 +165,10 @@ fn offers_of(
                 _ => doctype,
             }
             .to_owned();
-            Some(engine_ports::EntitlementOffer {
+            engine_ports::EntitlementOffer {
                 format,
                 credential_type,
-            })
+            }
         })
         .collect()
 }

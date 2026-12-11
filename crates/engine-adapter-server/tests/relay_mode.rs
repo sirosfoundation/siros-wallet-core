@@ -15,6 +15,7 @@ use wmp_core::session::MemorySessionStore;
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
 
 use engine_adapter_server::config::Config;
+use engine_adapter_server::EngineServer;
 
 /// The relay-mode engine shape: the same handler build, relay_mode on.
 fn relay_peer() -> Arc<Peer> {
@@ -123,4 +124,59 @@ fn the_relay_mode_config_reads_the_env() {
     // ENGINE_MCP_TOOLS - reading it directly.
     let config = engine_adapter_server::config::Config::default();
     assert!(!config.relay_mode);
+}
+
+/// The engine itself in relay mode: a session creates, and a `wmp.flow.start` of an issuance
+/// family answers `-31005`, because relay mode registers no family.
+fn send(server: &EngineServer, message: &Value) -> Value {
+    let ctx = RequestContext {
+        principal: Some(Principal::new("relay-test", "")),
+        ..RequestContext::default()
+    };
+    let response = server
+        .peer
+        .handle_request_sync(&ctx, &serde_json::to_vec(message).expect("serializes"))
+        .expect("the request answers a response")
+        .expect("the request answers a payload");
+    serde_json::from_slice(&response).expect("a JSON response")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_mode_engine_starts_no_issuance_flow() {
+    let server = Arc::new(EngineServer::new(Config {
+        relay_mode: true,
+        ..Config::default()
+    }));
+    let created = send(
+        &server,
+        &json!({
+            "jsonrpc": "2.0", "id": "c1", "method": "wmp.session.create",
+            "params": {
+                "wmp": { "version": "0.1" },
+                "capabilities_offered": { "flows": {} },
+                "security": { "mode": "tls" },
+            }
+        }),
+    );
+    let session = created
+        .pointer("/result/wmp/session_id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the relay answers the session create: {created}"));
+    let refused = send(
+        &server,
+        &json!({
+            "jsonrpc": "2.0", "id": "r1", "method": "wmp.flow.start",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": session },
+                "flow_id": "flow-relay",
+                "flow_type": "oid4vci",
+                "params": {},
+            }
+        }),
+    );
+    assert_eq!(
+        refused.pointer("/error/code").and_then(Value::as_i64),
+        Some(-31005),
+        "the relay registered no oid4vci family: {refused}"
+    );
 }

@@ -31,6 +31,16 @@
 
 use serde::{Deserialize, Serialize};
 
+mod presentation;
+
+pub use presentation::{
+    Act, ActParams, ActResult, AttackDetectionReport, AuthenticationFactor, AuthenticationParams,
+    AuthenticationResult, AuthenticationStrength, CoreConsentParams, CoreConsentResult,
+    HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder, KnowledgeMethod, PasoState,
+    ProofParams, ProofResult, Recipient, RegisteredCredential, RegisteredDocument, SeedParams,
+    SeedResult, SignalMeasurement, SignalReading, WalletParams, WalletResult, Wording,
+};
+
 // ─── HttpRequest / HttpResponse ──────────────────────────────────────────
 
 /// What an HTTP request is for. The engine core declares the purpose, and
@@ -189,8 +199,12 @@ pub trait Rng: Send + Sync {
 pub struct SignParams {
     /// The flow the sign request belongs to.
     pub flow_id: String,
-    /// The to-be-signed input (the JWT header + payload, the VP token, the
-    /// DPoP proof — the raw bytes the host signs).
+    /// What `to_sign` is. The engine names one purpose per kind of signed artifact. A key store
+    /// signs only the purposes it expects, and checks that `to_sign` has the purpose's
+    /// structure. A host may ignore the member.
+    pub purpose: SignPurpose,
+    /// The bytes the host signs, as `purpose` defines them. The engine builds them, and the host
+    /// signs them unchanged.
     pub to_sign: Vec<u8>,
     /// The credential configuration this ask belongs to (the OID4VCI
     /// proof's go-wallet-backend#558 twin): the client pairs each ask —
@@ -204,6 +218,44 @@ pub struct SignParams {
     pub key_id: Option<String>,
     /// The signing algorithm the engine expects.
     pub algorithm: String,
+}
+
+/// What a sign ask's `to_sign` is: one variant per kind of artifact the engine asks the host to
+/// sign. Each variant names its byte structure and the specification that defines it.
+///
+/// A JWS variant's bytes are a JWS Signing Input (RFC 7515 §5.1):
+/// `BASE64URL(UTF8(header)) || '.' || BASE64URL(payload)`. Its header's `alg` is the ask's
+/// `algorithm`. A COSE variant's bytes are a `Sig_structure` (RFC 9052 §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignPurpose {
+    /// The OpenID4VCI key proof of the `jwt` proof type (OpenID4VCI 1.0 Appendix F.1): a JWS
+    /// Signing Input whose header's `typ` is `openid4vci-proof+jwt`. The engine asks it for each
+    /// credential of an issuance, under the key the credential binds to.
+    KeyProof,
+    /// The client assertion of RFC 7523 §2.2: a JWS Signing Input whose header's `typ` is `JWT`.
+    /// The engine asks it for each token request to an authorization server that names
+    /// `private_key_jwt`, under the wallet's client key.
+    ClientAssertion,
+    /// The DPoP proof of RFC 9449 §4.2: a JWS Signing Input whose header's `typ` is `dpop+jwt`.
+    /// Its header's `jwk` is the public key that signs.
+    DpopProof,
+    /// The Key Binding JWT of an SD-JWT presentation (RFC 9901 §4.3): a JWS Signing Input whose
+    /// header's `typ` is `kb+jwt`. The engine asks it for each SD-JWT VC it presents, under the
+    /// key of the credential's `cnf.jwk`.
+    SdJwtKeyBinding,
+    /// The mdoc device signature of ISO/IEC 18013-5 §9.1.3.6: the `Sig_structure`
+    /// `["Signature1", protected, h'', DeviceAuthenticationBytes]`. `protected` holds the
+    /// algorithm's COSE identifier under label 1. `DeviceAuthenticationBytes` is
+    /// `#6.24(bstr .cbor ["DeviceAuthentication", SessionTranscript, DocType,
+    /// DeviceNameSpacesBytes])` (§9.1.3.4). The engine asks it for each mdoc it presents, under
+    /// the mdoc's `deviceKey`.
+    MdocDeviceAuthentication,
+    /// The `zkp_req` statement that a zero-knowledge proof binds (nym_auth rulebook, "Binding"):
+    /// the `Sig_structure` of [`SignPurpose::MdocDeviceAuthentication`] under ES256, with the
+    /// query's doctype and an empty `DeviceNameSpaces`. The signature stays a witness of the
+    /// proof. The engine asks it for each `zkp_req` presentation, under the mdoc's `deviceKey`.
+    ZkpStatement,
 }
 
 /// The signature the host returned.
@@ -256,6 +308,109 @@ pub struct SigningKeyResult {
     /// The public JWK, public members only, as the app holds it.
     #[serde(default)]
     pub jwk: serde_json::Value,
+}
+
+/// The key-attestation ask: the Key Attestation an `attestation` key proof is (OpenID4VCI 1.0
+/// Appendix F.3, Appendix D.1). The host draws `count` fresh keys in its WSCD and obtains their
+/// attestation from its wallet provider. The engine sends the attestation as the proof, and
+/// checks it first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyAttestationParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The credential configuration whose credentials bind to the attested keys.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer the attestation goes to.
+    pub credential_issuer: String,
+    /// The issuer's `c_nonce`: the attestation carries it as its `nonce` (Appendix F.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    /// How many keys the attestation attests: one credential binds to each (the batch size,
+    /// Appendix E.1).
+    pub count: usize,
+    /// The JWS algorithm of the attested keys.
+    pub algorithm: String,
+    /// The issuer's `key_attestations_required` for the `attestation` proof type, verbatim:
+    /// the `key_storage` and `user_authentication` levels it accepts (Appendix D.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_attestations_required: Option<serde_json::Value>,
+    /// The `to_issuer` Credential Auxiliary Data entries the attestation carries as its
+    /// `auxiliary_data` claim (Credential Auxiliary Data §6.3). Empty when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auxiliary_data: Vec<serde_json::Value>,
+}
+
+/// The key-attestation answer: the Key Attestation, a compact JWT of type
+/// `key-attestation+jwt` (OpenID4VCI 1.0 Appendix D.1).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyAttestationResult {
+    /// The Key Attestation.
+    pub key_attestation: String,
+}
+
+/// The holder-commitment ask of the SIROS `org.siros.holder_commitments` extension: the
+/// configuration advertises the `psc` commitment, and every `jwt` key proof carries it as the
+/// `org.siros.psc` claim (go-wallet-backend `oid4vci.go:3732-3866`). The host derives the
+/// commitment for the credential type and the issuer from its per-issuer secret, which never
+/// leaves it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose proofs carry the commitment.
+    pub credential_configuration_id: String,
+    /// The commitments asked: `psc`.
+    pub holder_commitments: Vec<String>,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+}
+
+/// The holder commitment: `psc`, base64url without padding of 32 bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentResult {
+    /// The `psc` commitment.
+    pub psc: String,
+}
+
+/// The auxiliary-data ask: the values of the `to_issuer` Credential Auxiliary Data entries the
+/// wallet sends (Credential Auxiliary Data §6): a `commitment` entry's commitment, a
+/// `claim_value` entry's value, or another type's members. The host computes each from what it
+/// holds; a secret behind a commitment never leaves it. The engine creates no value, and sends
+/// the issuer only the entries the host answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose request carries the entries.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// Every advertised `to_issuer` entry, verbatim, whatever its type. The host answers those it
+    /// recognises (Credential Auxiliary Data §3).
+    pub entries: Vec<serde_json::Value>,
+}
+
+/// The values the host gives, each for one asked entry. An optional entry the host leaves out
+/// is not sent; a `required` one must have its value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataResult {
+    /// The values.
+    pub values: Vec<AuxiliaryDataValue>,
+}
+
+/// One entry's value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataValue {
+    /// The asked entry, verbatim.
+    pub entry: serde_json::Value,
+    /// Its value: a `commitment` entry's base64url commitment, or a `claim_value` entry's
+    /// value. For an entry of another type, an object of the members its type defines for the
+    /// Wallet's entry: the engine adds them to the entry, which must lack each of them.
+    pub value: serde_json::Value,
 }
 
 /// The response-encryption key ask (issue #59): the host generates a
@@ -328,12 +483,33 @@ pub struct DecryptCredentialResponseParams {
 
 /// The decrypt answer: the plaintext credential response, as JSON —
 /// the host parsed nothing, it decrypted and returned the bytes as
-/// JSON (the engine parses the response shape itself).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// JSON (the engine parses the response shape itself). Its `Debug`
+/// writes [`Redacted`] for the response, which may deliver a seed
+/// (privatedata-spec 5A.2).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DecryptCredentialResponseResult {
     /// The decrypted credential response.
     #[serde(default)]
     pub response: serde_json::Value,
+}
+
+impl std::fmt::Debug for DecryptCredentialResponseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecryptCredentialResponseResult")
+            .field("response", &Redacted)
+            .finish()
+    }
+}
+
+/// What a `Debug` text writes in place of a secret: a seed, an opening, or a message that
+/// may carry one (privatedata-spec 5A.2: a Secret Value is never logged).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 /// The client_id scheme, inferred from the `client_id` prefix — a
@@ -790,6 +966,10 @@ pub enum HostError {
     /// The host cannot answer (no UI, no key, no credential).
     #[error("engine: host cannot answer: {0}")]
     Cannot(String),
+    /// The host implements no answer to this ask: the default of each ask the presentation core
+    /// adds, which keeps the flow on `main`'s engine path.
+    #[error("engine: the host does not answer this ask")]
+    Unsupported,
 }
 
 /// The sub-flow requests the engine makes of the wallet's host.
@@ -802,15 +982,15 @@ pub trait Host: Send + Sync {
     /// the engine can identify the key in the proof headers it builds
     /// (the OID4VCI JWT proof's `jwk` and its RFC 7638 thumbprint
     /// `kid`). Keys always live in the app; the engine only ever sees
-    /// the public JWK. The default refusal keeps older hosts working —
-    /// those flows send the proof header without key identification.
+    /// the public JWK. [`HostError::Unsupported`], the default, says the
+    /// host exposes no signing key. [`HostError::Declined`] says the holder
+    /// offers none. Either way the proof header carries no key
+    /// identification. Every other error fails the issuance.
     async fn request_signing_key(
         &self,
         _params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
-        Err(HostError::Cannot(
-            "the host does not expose its signing keys".to_owned(),
-        ))
+        Err(HostError::Unsupported)
     }
 
     /// Asks the host to match the wallet's credentials against the
@@ -830,8 +1010,10 @@ pub trait Host: Send + Sync {
     /// Asks the host's user for the transaction code.
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError>;
 
-    /// Opens the authorization URL in the host's browser (the authorization
-    /// code flow's user agent step).
+    /// Opens `url` in the host's browser. For an issuance flow, `url` is the
+    /// authorization-code grant's authorization URL (the grant's user agent
+    /// step). For a presentation flow, it is the `redirect_uri` that the
+    /// Verifier answered (OpenID4VP 1.0 §8.2). `flow_id` names the flow.
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError>;
 
     /// Asks the host to construct and sign the VP token for the
@@ -892,6 +1074,37 @@ pub trait Host: Send + Sync {
         Err(HostError::Cannot(
             "client attestation not supported by this host".to_owned(),
         ))
+    }
+
+    /// Asks the host for a Key Attestation of fresh keys, for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): the WSCD draws the keys, and the wallet provider attests
+    /// them. The default answers [`HostError::Unsupported`]: a flow whose `proof_types` names
+    /// `attestation` then fails on such a host.
+    async fn request_key_attestation(
+        &self,
+        _params: KeyAttestationParams,
+    ) -> Result<KeyAttestationResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the holder commitment its `jwt` key proofs carry, when the
+    /// configuration advertises `org.siros.holder_commitments` with `psc`. The default answers
+    /// [`HostError::Unsupported`], and such a configuration fails on that host.
+    async fn request_holder_commitment(
+        &self,
+        _params: HolderCommitmentParams,
+    ) -> Result<HolderCommitmentResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the values of the `to_issuer` auxiliary-data entries the wallet sends
+    /// (Credential Auxiliary Data §6). The default answers [`HostError::Unsupported`]: the wallet
+    /// then sends no optional entry, and a configuration with a `required` one fails.
+    async fn request_auxiliary_data(
+        &self,
+        _params: AuxiliaryDataParams,
+    ) -> Result<AuxiliaryDataResult, HostError> {
+        Err(HostError::Unsupported)
     }
 
     /// Asks the host's user to pick the SUBSET of the offered credential
@@ -955,8 +1168,75 @@ pub trait Host: Send + Sync {
         ))
     }
 
-    /// Reports progress on a flow (a notification, not a request).
+    /// Asks the host for the wallet the presentation core reads: the credentials as the
+    /// wallet registered them, its wording, and what its profiles read (design §10.4). The
+    /// default answers [`HostError::Unsupported`], and the flow runs `main`'s engine path.
+    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to consent to the core's entries: the host shows the screens and
+    /// answers the chosen record ids, or [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_core_consent(
+        &self,
+        _params: CoreConsentParams,
+    ) -> Result<CoreConsentResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to authenticate at least as strongly as the response needs; a failed
+    /// or cancelled authentication is [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_authentication(
+        &self,
+        _params: AuthenticationParams,
+    ) -> Result<AuthenticationResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to act on a reply the engine holds: return to the Verifier, or
+    /// dismiss (OpenID4VP 1.0 §15.4.1, §15.9.2). The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Whether the host answers [`Host::request_seed`] and [`Host::request_proof`]: it proves
+    /// the presentations of the `zkp_req` format on the presentation core's path (design §10.4).
+    /// The default answers `false`. The core path then registers no `zkp_req` format, and a
+    /// request that holds a `zkp_req` query runs `main`'s path, whose `request_vp` the host
+    /// answers.
+    fn proves(&self) -> bool {
+        false
+    }
+
+    /// Asks the host for the `secret_seed` of a credential it holds under the `zkp_req`
+    /// format. A cancelled keystore prompt is [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_seed(&self, _params: SeedParams) -> Result<SeedResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host's prover for a `zkp_req` proof of the job on the wire. The host answers
+    /// at once or later. The default answers [`HostError::Unsupported`].
+    async fn request_proof(&self, _params: ProofParams) -> Result<ProofResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Reports progress on a flow (a notification, not a request). The engine's flows call it on
+    /// no flow: `FlowContext::progress` sends each step as a `wmp.flow.progress` notification
+    /// through the peer.
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>);
+
+    /// The host that asks the client of the named session, whose empty
+    /// name names no session. wmp-core §6.2 scopes a flow id to its
+    /// session, so a flow's asks reach the client of the flow's session.
+    /// A host that reaches one client answers `None`, and the flows ask
+    /// it directly.
+    fn for_session(&self, _session: &str) -> Option<std::sync::Arc<dyn Host>> {
+        None
+    }
 }
 
 // ─── Pdp ────────────────────────────────────────────────────────────────
@@ -970,8 +1250,18 @@ pub struct EvaluationRequest {
     /// The subject whose trust is being evaluated (the issuer or verifier's
     /// identifier).
     pub subject: String,
-    /// The key material from the signed metadata (x5c or jwk).
+    /// The subject's key, as JSON: an `x5c` chain as an array of its entries, a JWK or a JWK
+    /// Set as an object, a `kid` as a string. Empty when the engine holds no key of the subject.
     pub key_material: Vec<u8>,
+    /// The second key-material slot: the IACA certificates an mdoc issuer publishes at its
+    /// `mdoc_iacas_uri`. Each entry is the standard base64 of one DER X.509 certificate, the form
+    /// of an `x5c` entry (RFC 7515 §4.1.6). The IACAs are the trust anchors of the issuer's
+    /// Document Signer certificates (ISO/IEC 18013-5).
+    /// - The issuance judges each key set for what it vouches for, one evaluation per set. Its
+    ///   evaluation of the IACAs fills this slot and leaves `key_material` empty.
+    /// - Every other evaluation leaves it empty.
+    #[serde(default)]
+    pub mdoc_iacas: Vec<String>,
     /// The subject's role for the evaluator: `credential-issuer` on
     /// the issuance side (the subject is the credential's issuer),
     /// `credential-verifier` on the presentation side (the subject is
@@ -1086,9 +1376,7 @@ pub trait Pdp: Send + Sync {
 /// compares nothing.
 ///
 /// The default is warn — a consent check that cannot run must never
-/// read as "checked and fine", and an unrecognised configured value
-/// becomes warn, never off, so a typo cannot silently disable the
-/// check (the Go `DCQLConsentCheckMode.Effective()`).
+/// read as "checked and fine" (the Go `DCQLConsentCheckMode.Effective()`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConsentCheckMode {
     /// Records the violation (telemetry) and proceeds.
@@ -1102,16 +1390,26 @@ pub enum ConsentCheckMode {
 }
 
 impl ConsentCheckMode {
-    /// Parses a configured mode name, defaulting to warn — an empty or
-    /// unrecognised value is warn, never off, so a typo cannot
-    /// silently disable the check.
+    /// Each mode with its configured name: the Go engine's `presentation.dcql_consent_check`
+    /// values.
+    pub const NAMES: [(&'static str, Self); 3] = [
+        ("off", Self::Off),
+        ("warn", Self::Warn),
+        ("enforce", Self::Enforce),
+    ];
+
+    /// The mode a configured name names in [`Self::NAMES`]. The empty value, the Go config's
+    /// unset `presentation.dcql_consent_check`, is warn (`Effective()`). `None` for any other
+    /// name, which the Go engine refuses at startup.
     #[must_use]
-    pub fn parse(configured: &str) -> Self {
-        match configured {
-            "off" => Self::Off,
-            "enforce" => Self::Enforce,
-            _ => Self::Warn,
+    pub fn parse(configured: &str) -> Option<Self> {
+        if configured.is_empty() {
+            return Some(Self::Warn);
         }
+        Self::NAMES
+            .iter()
+            .find(|(name, _)| *name == configured)
+            .map(|(_, mode)| *mode)
     }
 
     /// The mode's configured name.
@@ -1159,16 +1457,22 @@ pub enum RegistrationPolicyMode {
 }
 
 impl RegistrationPolicyMode {
-    /// Parses a configured mode name, defaulting to notify — an empty
-    /// or unrecognised value is notify, never off, so a typo cannot
-    /// silently disable the policy.
+    /// Each mode with its configured name: the backend proxy's registration policy values.
+    pub const NAMES: [(&'static str, Self); 3] = [
+        ("off", Self::Off),
+        ("notify", Self::Notify),
+        ("enforce", Self::Enforce),
+    ];
+
+    /// Parses a backend-supplied tenant mode name in [`Self::NAMES`], defaulting to notify — an
+    /// empty or unrecognised value is notify, never off, so a typo cannot silently disable the
+    /// policy. The stricter of the deployment's mode and this one wins.
     #[must_use]
     pub fn parse(configured: &str) -> Self {
-        match configured {
-            "off" => Self::Off,
-            "enforce" => Self::Enforce,
-            _ => Self::Notify,
-        }
+        Self::NAMES
+            .iter()
+            .find(|(name, _)| *name == configured)
+            .map_or(Self::Notify, |(_, mode)| *mode)
     }
 
     /// The mode's configured name.
@@ -1607,17 +1911,35 @@ pub struct KeyValueEntry {
     pub ttl_secs: Option<u64>,
 }
 
-/// The optional persistence port.
+/// Why the persistence port failed: the store's reason. It names no entry's value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the key-value store failed: {0}")]
+pub struct KeyValueError(pub String);
+
+/// The optional persistence port. A store that fails answers [`KeyValueError`], which the caller
+/// raises; a read that finds nothing answers `Ok(None)`.
 #[async_trait::async_trait]
 pub trait KeyValue: Send + Sync {
-    /// Reads the entry with the given key.
-    async fn get(&self, key: &str) -> Option<KeyValueEntry>;
+    /// Reads the entry with the given key: `None` when the store holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to answer.
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError>;
 
     /// Writes the entry with the given key.
-    async fn put(&self, key: &str, entry: KeyValueEntry);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to write it.
+    async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError>;
 
     /// Removes the entry with the given key.
-    async fn delete(&self, key: &str);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to remove it.
+    async fn delete(&self, key: &str) -> Result<(), KeyValueError>;
 }
 
 // ─── Telemetry ──────────────────────────────────────────────────────────

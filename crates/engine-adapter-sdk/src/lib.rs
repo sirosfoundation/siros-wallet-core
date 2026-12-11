@@ -33,6 +33,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod circuits;
 pub mod client;
 pub mod engine;
 // The MLS crypto surface (the wmp-mls spec): the wallet's in-process
@@ -40,6 +41,8 @@ pub mod engine;
 #[cfg(feature = "mls")]
 pub mod mls;
 pub mod ports;
+pub mod proving;
+pub mod registration;
 
 // ─── UniFFI-compatible types (mirror the engine-ports types) ─────────────
 
@@ -171,6 +174,11 @@ pub struct HttpResponse {
     pub status: u16,
     /// The response's body.
     pub body: Vec<u8>,
+    /// The response's header fields, in the order received, each name as the server sent it.
+    /// The engine reads `Content-Type` of a Request Object (RFC 9101 §5.2.3) and of each
+    /// resource. Its absence fails a request by reference.
+    #[uniffi(default = [])]
+    pub headers: Vec<HeaderPair>,
 }
 
 impl From<engine_ports::HttpResponse> for HttpResponse {
@@ -178,16 +186,60 @@ impl From<engine_ports::HttpResponse> for HttpResponse {
         Self {
             status: r.status,
             body: r.body,
+            headers: r
+                .headers
+                .into_iter()
+                .map(|(name, value)| HeaderPair { name, value })
+                .collect(),
         }
     }
 }
 
-/// The sign request. Mirrors `engine_ports::SignParams`.
+/// What a sign ask's `to_sign` is. Mirrors `engine_ports::SignPurpose`, which gives each
+/// variant's byte structure and its source.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignPurpose {
+    /// The OpenID4VCI key proof (OpenID4VCI 1.0 Appendix F.1): a JWS Signing Input whose `typ`
+    /// is `openid4vci-proof+jwt`, under the key the credential binds to.
+    KeyProof,
+    /// The RFC 7523 client assertion: a JWS Signing Input whose `typ` is `JWT`, under the
+    /// wallet's client key.
+    ClientAssertion,
+    /// The RFC 9449 DPoP proof: a JWS Signing Input whose `typ` is `dpop+jwt`.
+    DpopProof,
+    /// The SD-JWT Key Binding JWT (RFC 9901 §4.3): a JWS Signing Input whose `typ` is `kb+jwt`,
+    /// under the credential's `cnf.jwk`.
+    SdJwtKeyBinding,
+    /// The mdoc device signature (ISO/IEC 18013-5 §9.1.3.6): the COSE `Sig_structure` over
+    /// DeviceAuthenticationBytes, under the mdoc's `deviceKey`.
+    MdocDeviceAuthentication,
+    /// The `zkp_req` statement (nym_auth rulebook, "Binding"): the `MdocDeviceAuthentication`
+    /// structure under ES256 with an empty `DeviceNameSpaces`, under the mdoc's `deviceKey`.
+    ZkpStatement,
+}
+
+impl From<SignPurpose> for engine_ports::SignPurpose {
+    fn from(p: SignPurpose) -> Self {
+        match p {
+            SignPurpose::KeyProof => Self::KeyProof,
+            SignPurpose::ClientAssertion => Self::ClientAssertion,
+            SignPurpose::DpopProof => Self::DpopProof,
+            SignPurpose::SdJwtKeyBinding => Self::SdJwtKeyBinding,
+            SignPurpose::MdocDeviceAuthentication => Self::MdocDeviceAuthentication,
+            SignPurpose::ZkpStatement => Self::ZkpStatement,
+        }
+    }
+}
+
+/// The sign request. Mirrors `engine_ports::SignParams`. A key store signs only the purposes it
+/// expects, and checks that `to_sign` has the purpose's structure. A host may ignore `purpose`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SignParams {
     /// The flow the request belongs to.
     pub flow_id: String,
-    /// The to-be-signed input.
+    /// What `to_sign` is.
+    pub purpose: SignPurpose,
+    /// The bytes to sign, as `purpose` defines them.
     pub to_sign: Vec<u8>,
     /// The key the host signs with.
     pub key_id: Option<String>,
@@ -202,6 +254,7 @@ impl From<SignParams> for engine_ports::SignParams {
     fn from(p: SignParams) -> Self {
         Self {
             flow_id: p.flow_id,
+            purpose: p.purpose.into(),
             to_sign: p.to_sign,
             key_id: p.key_id,
             algorithm: p.algorithm,
@@ -286,6 +339,63 @@ pub struct VerifierInfo {
     /// a nym_auth pseudonym) and the registry's `display_name` ride it
     /// verbatim. Absent when the PDP answered with no context.
     pub trust_context: Option<String>,
+    /// What the engine decided about the Verifier's registration certificate (issue #194).
+    /// Absent when the request stays within its registration, or when the policy is off.
+    #[uniffi(default = None)]
+    pub registration: Option<RegistrationFinding>,
+}
+
+/// The engine's finding on a Verifier's registration certificate. Mirrors
+/// `engine_ports::RegistrationFinding`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct RegistrationFinding {
+    /// The finding's code.
+    pub code: RegistrationFindingCode,
+    /// The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+    /// go-trust's `reason.over_request_warnings`.
+    pub over_request: Option<String>,
+    /// The PDP's intended-use report as JSON text, for
+    /// [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+    /// `reason.intended_use_warnings`.
+    pub intended_use: Option<String>,
+}
+
+/// Why the engine recorded a registration finding. Mirrors
+/// `engine_ports::RegistrationFindingCode`.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationFindingCode {
+    /// The request carried no registration certificate (ETSI TS 119 472-2 RO-13).
+    Unregistered,
+    /// The request goes beyond the registration: the PDP reported over-requested claims.
+    OverRequest,
+    /// The request carried a registration certificate that nobody evaluated.
+    NotEvaluated,
+    /// The intended use the request names is not the one its registration certificate
+    /// describes (ETSI TS 119 475 Table 9 `intended_use_id`).
+    IntendedUseMismatch,
+}
+
+impl From<engine_ports::RegistrationFinding> for RegistrationFinding {
+    fn from(f: engine_ports::RegistrationFinding) -> Self {
+        Self {
+            code: match f.code {
+                engine_ports::RegistrationFindingCode::Unregistered => {
+                    RegistrationFindingCode::Unregistered
+                }
+                engine_ports::RegistrationFindingCode::OverRequest => {
+                    RegistrationFindingCode::OverRequest
+                }
+                engine_ports::RegistrationFindingCode::NotEvaluated => {
+                    RegistrationFindingCode::NotEvaluated
+                }
+                engine_ports::RegistrationFindingCode::IntendedUseMismatch => {
+                    RegistrationFindingCode::IntendedUseMismatch
+                }
+            },
+            over_request: f.over_request.map(|report| report.to_string()),
+            intended_use: f.intended_use.map(|report| report.to_string()),
+        }
+    }
 }
 
 impl From<engine_ports::VerifierInfo> for VerifierInfo {
@@ -299,7 +409,8 @@ impl From<engine_ports::VerifierInfo> for VerifierInfo {
             trusted: v.trusted,
             framework: v.framework,
             reason: v.reason,
-            trust_context: v.trust_context.and_then(|c| serde_json::to_string(&c).ok()),
+            trust_context: v.trust_context.map(|context| context.to_string()),
+            registration: v.registration.map(Into::into),
         }
     }
 }
@@ -360,13 +471,11 @@ impl From<engine_ports::MatchParams> for MatchParams {
     fn from(m: engine_ports::MatchParams) -> Self {
         Self {
             flow_id: m.flow_id,
-            dcql_query: m.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: m.dcql_query.map(|query| query.to_string()),
             scope: m.scope,
             verifier: m.verifier.into(),
             transaction_data: m.transaction_data,
-            client_metadata: m
-                .client_metadata
-                .and_then(|c| serde_json::to_string(&c).ok()),
+            client_metadata: m.client_metadata.map(|metadata| metadata.to_string()),
         }
     }
 }
@@ -420,6 +529,11 @@ pub struct VpParams {
     /// direct_post.jwt's JARM). Absent for a plain response mode.
     /// Mirrors `engine_ports::VpResponseEncryption`.
     pub response_encryption: Option<VpResponseEncryption>,
+    /// The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+    /// and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+    /// modes.
+    #[uniffi(default = "")]
+    pub origin: String,
 }
 
 /// The request as the engine VERIFIED it — the embedded mirror of
@@ -469,9 +583,10 @@ impl From<engine_ports::VpParams> for VpParams {
             verifier_jwk_thumbprint: p.verifier_jwk_thumbprint,
             verifier_session_id: p.verifier_session_id,
             transaction_data: p.transaction_data,
-            dcql_query: p.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: p.dcql_query.map(|query| query.to_string()),
             verified_request: p.verified_request.map(Into::into),
             response_encryption: p.response_encryption.map(Into::into),
+            origin: p.origin,
         }
     }
 }
@@ -493,7 +608,7 @@ impl From<engine_ports::VpVerifiedRequest> for VpVerifiedRequest {
 impl From<engine_ports::VpResponseEncryption> for VpResponseEncryption {
     fn from(e: engine_ports::VpResponseEncryption) -> Self {
         Self {
-            jwk: serde_json::to_string(&e.jwk).unwrap_or_default(),
+            jwk: e.jwk.to_string(),
             alg: e.alg,
             enc: e.enc,
         }
@@ -656,6 +771,16 @@ impl std::fmt::Display for SdkError {
     }
 }
 
+/// An exception an app's callback raised outside `SdkException` is the app's internal failure.
+/// The signing-key ask reads `SdkException.Cannot` as a refusal, so this conversion answers
+/// `Internal`. UniFFI's callback trampoline hands every other exception to this conversion;
+/// without it the engine panics.
+impl From<uniffi::UnexpectedUniFFICallbackError> for SdkError {
+    fn from(_unexpected: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Internal
+    }
+}
+
 impl From<engine_ports::HttpError> for SdkError {
     fn from(err: engine_ports::HttpError) -> Self {
         match err {
@@ -670,6 +795,9 @@ impl From<engine_ports::HostError> for SdkError {
         match err {
             engine_ports::HostError::Declined => Self::Declined,
             engine_ports::HostError::Cannot(detail) => Self::Cannot(detail),
+            unsupported @ engine_ports::HostError::Unsupported => {
+                Self::Cannot(unsupported.to_string())
+            }
         }
     }
 }
@@ -718,13 +846,19 @@ pub trait Host: Send + Sync {
     /// Asks the host's user for the transaction code.
     async fn request_tx_code(&self, flow_id: String) -> Result<String, SdkError>;
 
-    /// Opens the authorization URL in the host's browser.
+    /// Opens `url` in the host's browser. For an issuance flow, `url` is the
+    /// authorization-code grant's authorization URL. For a presentation flow,
+    /// it is the `redirect_uri` that the Verifier answered. `flow_id` names the
+    /// flow.
     async fn open_authorization(&self, flow_id: String, url: String) -> Result<(), SdkError>;
 
     /// Asks the host for the public JWK of a named signing key, so the
     /// engine can identify the key in the proof headers it builds. Keys
     /// always live in the app; the engine only ever sees the public
-    /// JWK. A refusal keeps the flows working without key identification.
+    /// JWK. An app that throws `SdkException.Cannot` or `SdkException.Declined`,
+    /// or answers an empty `jwk`, offers no key, and the proofs carry no key
+    /// identification. Any other exception or a `jwk` that is no JSON fails the
+    /// issuance.
     async fn request_signing_key(
         &self,
         params: SigningKeyParams,
@@ -776,8 +910,77 @@ pub trait Host: Send + Sync {
         ))
     }
 
-    /// Reports progress on a flow.
+    /// Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+    /// the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+    /// `WmpEngine::read_notification` answer.
     fn progress(&self, flow_id: String, step: String, detail: Option<String>);
+}
+
+/// The presentation core's asks: an optional second host, given to
+/// [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
+/// Each ask and each answer is JSON text in engine-ports' serde shape.
+/// A host that gives this interface answers all four asks.
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait PresentationHost: Send + Sync {
+    /// The held credentials, their wording and the PaSO state:
+    /// `WalletParams` in, `WalletResult` out.
+    async fn request_wallet(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's consent on siros-consent-ui's screens:
+    /// `CoreConsentParams` in, `CoreConsentResult` out.
+    async fn request_core_consent(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's authentication at the strength the presentation
+    /// needs: `AuthenticationParams` in, `AuthenticationResult` out.
+    async fn request_authentication(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's act on a held error: `ActParams` in, `ActResult`
+    /// out.
+    async fn request_act(&self, params: String) -> Result<String, SdkError>;
+}
+
+/// The `zkp_req` format's asks: an optional third host, given to
+/// [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
+/// beside the [`PresentationHost`]. Each ask and each answer is JSON text
+/// in engine-ports' serde shape. An engine with it registers the `zkp_req`
+/// format on the presentation core's path; an engine without it runs a
+/// request with a `zkp_req` query on `main`'s path, through
+/// [`Host::request_vp`].
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait ProofHost: Send + Sync {
+    /// The `secret_seed` of a credential the wallet holds under the
+    /// `zkp_req` format: `SeedParams` in, `SeedResult` out. A cancelled
+    /// keystore prompt is [`SdkError::Declined`].
+    async fn request_seed(&self, params: String) -> Result<String, SdkError>;
+
+    /// The app's prover's answer to a job on siros-zkp-catalogues' wire:
+    /// `ProofParams` in, `ProofResult` out. The app proves on its own
+    /// worker and answers when the proof is made.
+    async fn request_proof(&self, params: String) -> Result<String, SdkError>;
+}
+
+/// The issuance asks a page answers through its optional callbacks `keyAttestation`,
+/// `holderCommitment` and `auxiliaryData`: an optional host, given to a constructor's `issuance`
+/// argument. Each ask and each answer is JSON text in engine-ports' serde shape. An engine
+/// without it answers each ask `Unsupported`, and the issuance proceeds as the engine-ports
+/// defaults state.
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait IssuanceHost: Send + Sync {
+    /// The Key Attestation of `count` fresh WSCD keys for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): `KeyAttestationParams` in, `KeyAttestationResult` out.
+    async fn request_key_attestation(&self, params: String) -> Result<String, SdkError>;
+
+    /// The `psc` commitment of the SIROS `org.siros.holder_commitments` extension:
+    /// `HolderCommitmentParams` in, `HolderCommitmentResult` out.
+    async fn request_holder_commitment(&self, params: String) -> Result<String, SdkError>;
+
+    /// The values of the `to_issuer` Credential Auxiliary Data entries (Credential Auxiliary Data
+    /// §6), such as nym_auth's `psc` commitment: `AuxiliaryDataParams` in, `AuxiliaryDataResult`
+    /// out.
+    async fn request_auxiliary_data(&self, params: String) -> Result<String, SdkError>;
 }
 
 // ─── The smoke test target ───────────────────────────────────────────────
@@ -882,15 +1085,23 @@ impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
 /// The public JWK answer. Mirrors `engine_ports::SigningKeyResult`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SigningKeyResult {
-    /// The public JWK as JSON text, public members only.
+    /// The public JWK as JSON text, public members only. The empty string is no key.
     pub jwk: String,
 }
 
-impl From<SigningKeyResult> for engine_ports::SigningKeyResult {
-    fn from(r: SigningKeyResult) -> Self {
-        Self {
-            jwk: serde_json::from_str(&r.jwk).unwrap_or_default(),
+/// The answer as the engine reads it. An empty `jwk` is no key, as on `main`: the released Kotlin
+/// and Swift SDKs answer it when the wallet holds no key. It reads as `null`, engine-ports' absent
+/// `jwk`. Any other `jwk` that is no JSON fails the conversion.
+impl TryFrom<SigningKeyResult> for engine_ports::SigningKeyResult {
+    type Error = serde_json::Error;
+
+    fn try_from(r: SigningKeyResult) -> Result<Self, Self::Error> {
+        if r.jwk.is_empty() {
+            return Ok(Self::default());
         }
+        Ok(Self {
+            jwk: serde_json::from_str(&r.jwk)?,
+        })
     }
 }
 
@@ -948,10 +1159,20 @@ pub struct DecryptCredentialResponseParams {
 
 /// The decrypt answer: the plaintext credential response, as JSON
 /// text.
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone)]
 pub struct DecryptCredentialResponseResult {
     /// The decrypted credential response as JSON text.
     pub response: String,
+}
+
+/// Writes [`engine_ports::Redacted`] for the response, which may deliver a seed
+/// (privatedata-spec 5A.2).
+impl std::fmt::Debug for DecryptCredentialResponseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecryptCredentialResponseResult")
+            .field("response", &engine_ports::Redacted)
+            .finish()
+    }
 }
 
 /// The client-attestation request. Mirrors
@@ -1016,21 +1237,27 @@ impl From<engine_ports::AvailableCredential> for AvailableCredential {
     fn from(a: engine_ports::AvailableCredential) -> Self {
         Self {
             id: a.id,
-            display: a.display.and_then(|d| serde_json::to_string(&d).ok()),
+            display: a.display.map(|display| display.to_string()),
             format: a.format,
             vct: a.vct,
         }
     }
 }
 
-impl From<AvailableCredential> for engine_ports::AvailableCredential {
-    fn from(a: AvailableCredential) -> Self {
-        Self {
+/// The configuration as the engine reads it: a `display` that is no JSON fails the conversion.
+impl TryFrom<AvailableCredential> for engine_ports::AvailableCredential {
+    type Error = serde_json::Error;
+
+    fn try_from(a: AvailableCredential) -> Result<Self, Self::Error> {
+        Ok(Self {
             id: a.id,
-            display: a.display.and_then(|text| serde_json::from_str(&text).ok()),
+            display: a
+                .display
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?,
             format: a.format,
             vct: a.vct,
-        }
+        })
     }
 }
 
@@ -1044,12 +1271,20 @@ pub struct CredentialSelectionParams {
     pub available: Vec<AvailableCredential>,
 }
 
-impl From<CredentialSelectionParams> for engine_ports::CredentialSelectionParams {
-    fn from(p: CredentialSelectionParams) -> Self {
-        Self {
+/// The ask as the engine reads it: a configuration whose `display` is no JSON fails the
+/// conversion.
+impl TryFrom<CredentialSelectionParams> for engine_ports::CredentialSelectionParams {
+    type Error = serde_json::Error;
+
+    fn try_from(p: CredentialSelectionParams) -> Result<Self, Self::Error> {
+        Ok(Self {
             flow_id: p.flow_id,
-            available: p.available.into_iter().map(Into::into).collect(),
-        }
+            available: p
+                .available
+                .into_iter()
+                .map(engine_ports::AvailableCredential::try_from)
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 
@@ -1089,6 +1324,11 @@ pub struct EvaluationRequest {
     /// The evaluation's context, as JSON text (the client_id scheme,
     /// the response/redirect URIs, the trust chain, the attestation).
     pub context: String,
+    /// The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+    /// certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+    /// empty; every other evaluation leaves them empty.
+    #[uniffi(default = [])]
+    pub mdoc_iacas: Vec<String>,
 }
 
 impl From<engine_ports::EvaluationRequest> for EvaluationRequest {
@@ -1098,6 +1338,7 @@ impl From<engine_ports::EvaluationRequest> for EvaluationRequest {
             key_material: r.key_material,
             resource_type: r.resource_type,
             context: r.context.to_string(),
+            mdoc_iacas: r.mdoc_iacas,
         }
     }
 }
@@ -1118,13 +1359,19 @@ pub struct EvaluationResponse {
     pub context: Option<String>,
 }
 
-impl From<EvaluationResponse> for engine_ports::EvaluationResponse {
-    fn from(r: EvaluationResponse) -> Self {
-        Self {
+/// The verdict as the engine reads it: a `context` that is no JSON fails the conversion.
+impl TryFrom<EvaluationResponse> for engine_ports::EvaluationResponse {
+    type Error = serde_json::Error;
+
+    fn try_from(r: EvaluationResponse) -> Result<Self, Self::Error> {
+        Ok(Self {
             trusted: r.trusted,
             decision: r.decision,
-            context: r.context.and_then(|text| serde_json::from_str(&text).ok()),
-        }
+            context: r
+                .context
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?,
+        })
     }
 }
 

@@ -7,25 +7,31 @@ repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The flow runtime and the OpenID4 flow family on top of it — the engine's brain. Depends only on the port traits and wmp-core; never on a socket, a clock, or a database."
+description = "The flow runtime and the OpenID4VCI flow family on top of it — the engine's brain. Depends only on the port traits and wmp-core; never on a socket, a clock, or a database."
 
 [dependencies]
 engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
-# The one RFC 7638 JWK thumbprint helper of the key module (#351): the
-# proof-header `kid` (oid4vci) and the verifier's response-encryption key's
-# thumbprint (oid4vp).
-siros-codec = { workspace = true }
 jose-rs = { version = "0.13.1", default-features = false }
 # jose-rs's crypto backend, pinned the same way jose-rs pins it
 # (rustcrypto only, no pkcs11) — the SHA-256 for the PKCE S256 challenge.
 kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
-# The x509 SAN binding (issue #129): parsing the leaf certificate's
-# SubjectAltName entries for the x509_san_dns / x509_san_uri scheme
-# verification (OpenID4VP 1.0 §5, §5.1).
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The Key Attestation's segments (RFC 7515 §2's base64url), and an IACA certificate's base64.
+base64 = { workspace = true }
+# An IACA certificate parses as DER X.509 (RFC 5280 §4.1) before it reaches the PDP.
+x509-cert = { workspace = true }
+# A signed metadata's `kid` and `trust_chain`: siros-federation's readers of the trust decision,
+# over the core's JSON and its public-JWK rule.
+siros-federation = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+# The RFC 7638 JWK thumbprint of the proof header's `kid` (#350, #351): siros-mdoc's `Thumbprint`,
+# the one implementation the wallet core and its engines call.
+siros-mdoc = { workspace = true }
+# nym_auth's seed locations, whose `aes-128` commitments the wallet recognises (Credential
+# Auxiliary Data §4.1.2): siros-zkp-catalogues' `SeedLocation`.
+siros-zkp-catalogues = { workspace = true, features = ["credential"] }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 async-trait = "0.1"
@@ -33,9 +39,6 @@ parking_lot = "0.12"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
-# The SAN binding tests (#129): generating self-signed certificates
-# with SubjectAltName DNS / URI entries for the x509 scheme arms.
-rcgen = "0.14"
 # The x5c header entries: standard-alphabet base64 (RFC 7515 §4.1.6),
 # unlike the JOSE segments' base64url.
 base64 = "0.23"
@@ -44,6 +47,9 @@ base64 = "0.23"
 # cross-check computes the verifier's expected digests by the verifier's
 # own implementation, not the wallet's kryptering path.
 sha2 = "0.11"
+# The signed metadata's issuer: test certificates and ES256 signatures by
+# p256, independent of the jose-rs path that verifies them.
+siros-testkit = { workspace = true }
 
 [lints]
 workspace = true

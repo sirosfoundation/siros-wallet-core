@@ -11,6 +11,7 @@ use engine_ports::{
 };
 
 use crate::config::Config;
+use crate::host_bridge::HostBridgeError;
 
 // ─── HttpClient: the server's HTTP client ─────────────────────────────────
 
@@ -239,6 +240,33 @@ impl RemoteHost {
     }
 }
 
+/// The `params` of the `sign` child flow that `RemoteHost` starts: `main`'s members, in `main`'s
+/// order and form. WMP Core §6.4 defines the `sign` flow's params as `action`, `nonce`,
+/// `audience` and `payload`. No WMP document defines these members. The ask's `purpose` stays
+/// off the wire: a new member of a WMP message is the WMP owner's decision.
+#[derive(serde::Serialize)]
+struct WmpSignAsk<'a> {
+    flow_id: &'a str,
+    to_sign: &'a [u8],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_configuration_id: Option<&'a str>,
+    key_id: Option<&'a str>,
+    algorithm: &'a str,
+}
+
+impl<'a> WmpSignAsk<'a> {
+    /// The wire form of `params`.
+    fn of(params: &'a SignParams) -> Self {
+        Self {
+            flow_id: &params.flow_id,
+            to_sign: &params.to_sign,
+            credential_configuration_id: params.credential_configuration_id.as_deref(),
+            key_id: params.key_id.as_deref(),
+            algorithm: &params.algorithm,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Host for RemoteHost {
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
@@ -251,7 +279,7 @@ impl Host for RemoteHost {
                 &params.flow_id,
                 &session,
                 "sign",
-                &params,
+                &WmpSignAsk::of(&params),
                 crate::host_bridge::ask::SIGN,
             )
             .await
@@ -267,6 +295,8 @@ impl Host for RemoteHost {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
         let session = self.session(&params.flow_id)?;
+        // Every error the client answers offers no key, as on `main`. A transport failure is no
+        // answer and fails the ask.
         let answer = bridge
             .request(
                 &ctx,
@@ -277,7 +307,15 @@ impl Host for RemoteHost {
                 crate::host_bridge::ask::MATCH,
             )
             .await
-            .map_err(|err| err.into_host_error())?;
+            .map_err(|err| match err {
+                HostBridgeError::Rejected
+                | HostBridgeError::Failed { .. }
+                | HostBridgeError::Cancelled => HostError::Declined,
+                HostBridgeError::Invalid(_)
+                | HostBridgeError::Send
+                | HostBridgeError::Timeout
+                | HostBridgeError::Unreadable => err.into_host_error(),
+            })?;
         serde_json::from_str(answer.get())
             .map_err(|_| HostError::Cannot("the signing-key answer does not parse".to_owned()))
     }
@@ -603,39 +641,32 @@ impl BackendProxyPdp {
     }
 }
 
-#[async_trait::async_trait]
-impl Pdp for BackendProxyPdp {
-    async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        // The AuthZEN Trust Registry Profile's request shape (what the
-        // backend's proxy route binds and forwards to the PDP): the
-        // subject as {type,id}, the resource as {type,id,key} (the
-        // key material the engine extracted), the action as {name}
-        // (credential-issuer / credential-verifier — one of the
-        // proxy's default SPOCP rules' allowed set). The evaluation's
-        // context rides as the optional top-level member the profile
-        // leaves to the deployment.
-        //
-        // The subject type mirrors the SDK's own evaluation
-        // (siros-sdk-kotlin's evaluateTrust: subject {type "key", id
-        // subjectId}): the trust decision is about the KEY HOLDER the
-        // subject names, so the routed policy (go-wallet-backend's
-        // DefaultWalletRules Rule 1: subject type must be "key")
-        // matches whatever scheme the id carries — url or did: — under
-        // the one type the rule allows.
+impl BackendProxyPdp {
+    /// One AuthZEN evaluation of `request`'s subject over `resource`, through the proxy's
+    /// `/v1/evaluate`.
+    ///
+    /// The AuthZEN Trust Registry Profile's request shape (what the backend's proxy route binds
+    /// and forwards to the PDP): the subject as {type,id}, the resource as {type,id,key}, the
+    /// action as {name} (credential-issuer / credential-verifier — one of the proxy's default
+    /// SPOCP rules' allowed set). The evaluation's context rides as the optional top-level member
+    /// the profile leaves to the deployment.
+    ///
+    /// The subject type mirrors the SDK's own evaluation (siros-sdk-kotlin's evaluateTrust:
+    /// subject {type "key", id subjectId}): the trust decision is about the KEY HOLDER the
+    /// subject names, so the routed policy (go-wallet-backend's DefaultWalletRules Rule 1:
+    /// subject type must be "key") matches whatever scheme the id carries — url or did: — under
+    /// the one type the rule allows.
+    async fn evaluate_resource(
+        &self,
+        request: &EvaluationRequest,
+        resource: serde_json::Value,
+    ) -> Result<EvaluationResponse, PdpError> {
         let body = serde_json::json!({
             "subject": {
                 "type": "key",
                 "id": request.subject,
             },
-            "resource": {
-                // The key material's form: the JWK the DID resolution
-                // matched or the metadata's inline jwks, the x5c chain
-                // the JAR header carried, the x509_san_dns client_id's
-                // own chain — the proxy's allowed resource types.
-                "type": key_material_type(&request.key_material),
-                "id": request.subject,
-                "key": key_material_value(&request.key_material),
-            },
+            "resource": resource,
             "action": {
                 "name": request.resource_type.as_deref().unwrap_or("credential-issuer"),
             },
@@ -660,17 +691,19 @@ impl Pdp for BackendProxyPdp {
                 response.status()
             )));
         }
-        // The AuthZEN response: {decision, context} — the engine's
-        // EvaluationResponse {trusted, decision, context}.
+        // The AuthZEN response (Authorization API 1.0 §6.2): {decision,
+        // context} — the engine's EvaluationResponse {trusted, decision,
+        // context}.
         let answer: serde_json::Value = response
             .json()
             .await
             .map_err(|err| PdpError::Error(err.to_string()))?;
+        // §5.5: a REQUIRED boolean `decision`. An answer without one is a
+        // PDP failure, never a denial or a permit.
+        let verdict = wmp_core::authzen::Decision::parse(&answer)
+            .map_err(|err| PdpError::Error(err.to_string()))?;
         Ok(EvaluationResponse {
-            trusted: answer
-                .get("decision")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or_default(),
+            trusted: verdict.allowed,
             decision: answer
                 .pointer("/context/reason/0/message")
                 .or_else(|| answer.pointer("/context/reason/message"))
@@ -680,6 +713,44 @@ impl Pdp for BackendProxyPdp {
             // name for the subject) rides it to the verifier info.
             context: answer.get("context").cloned(),
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl Pdp for BackendProxyPdp {
+    /// One AuthZEN evaluation of the request's one key set: the profile's resource holds one key
+    /// of one type.
+    /// - `key_material` is a resource whose type its form gives: the JWK the DID resolution
+    ///   matched or the metadata's JWK Set, the `x5c` chain the JAR header carried, the
+    ///   x509_san_dns client_id's own chain — the proxy's allowed resource types. Without key
+    ///   material the key is `null`: go-trust's resolution-only question.
+    /// - `mdoc_iacas` is an `x5c` resource whose key is the IACA certificates. go-wallet-backend's
+    ///   engine sends them this way (`internal/engine/oid4vci.go:1941-1952`).
+    ///
+    /// A request that fills both slots names two key sets, which no resource holds, and is
+    /// refused.
+    async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        let resource = match (
+            request.key_material.is_empty(),
+            request.mdoc_iacas.is_empty(),
+        ) {
+            (_, true) => serde_json::json!({
+                "type": key_material_type(&request.key_material),
+                "id": request.subject,
+                "key": key_material_value(&request.key_material),
+            }),
+            (true, false) => serde_json::json!({
+                "type": "x5c",
+                "id": request.subject,
+                "key": request.mdoc_iacas,
+            }),
+            (false, false) => {
+                return Err(PdpError::Error(
+                    "the request holds key material and IACAs, two key sets".to_owned(),
+                ));
+            }
+        };
+        self.evaluate_resource(&request, resource).await
     }
 
     async fn resolve(&self, request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
@@ -757,38 +828,39 @@ impl Pdp for BackendProxyPdp {
 }
 
 /// The resource type the backend's proxy accepts for the key material:
-/// `jwk` for a JWK (the DID-resolved or metadata-inline key), `x5c` for a
-/// JWS/JWT's embedded chain, `kid` when the engine carried no material
-/// (the resolver's question, not an answer) — the proxy's allowed set.
+/// `jwk` for a JWK or a JWK Set (the DID-resolved or metadata-inline key),
+/// `x5c` for a JWS/JWT's embedded chain, `kid` for a key id the trust
+/// service resolves (a DID URL, or the `kid` a federation's metadata
+/// names) — the proxy's allowed set.
 fn key_material_type(key_material: &[u8]) -> &'static str {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(key_material) else {
-        return "x5c";
-    };
-    if value.is_object() {
+    match serde_json::from_slice::<serde_json::Value>(key_material) {
         // A JWK (the DID document's publicKeyJwk, the metadata's inline
         // key): the object itself.
-        return "jwk";
+        Ok(serde_json::Value::Object(_)) => "jwk",
+        // The engine writes a key id as a JSON string.
+        Ok(serde_json::Value::String(_)) => "kid",
+        _ => "x5c",
     }
-    if value.is_string() && value.as_str().unwrap_or_default().starts_with("did:") {
-        return "kid";
-    }
-    "x5c"
 }
 
 /// The resource key the proxy forwards — the AuthZEN Trust Registry Profile's
 /// shape: an ARRAY (go-trust's golden testdata: `key: [ {...the JWK...} ]`,
 /// `key: ["<x5c cert>", ...]`; the backend proxy binds `[]interface{}` and a
 /// bare object fails it with a 400, found driving a JWK-keyed issuer through
-/// the same route the app-side adapter hit on-device). Empty/unparseable
+/// the same route the app-side adapter hit on-device). A JWK Set gives its
+/// `keys`, each a JWK of the array, as go-wallet-backend's `NormalizeJWKS`
+/// flattens one (`pkg/trust/service.go:91-121`). Empty/unparseable
 /// material stays null — go-trust treats a null key as a resolution-only
 /// request (the registry question), which is the adapter's own answer for
 /// material it could not extract.
 fn key_material_value(key_material: &[u8]) -> serde_json::Value {
     match serde_json::from_slice::<serde_json::Value>(key_material) {
         Ok(serde_json::Value::Array(items)) => serde_json::Value::Array(items),
-        Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::String(_))) => {
-            serde_json::Value::Array(vec![value])
-        }
+        Ok(serde_json::Value::Object(set)) => match set.get("keys") {
+            Some(keys @ serde_json::Value::Array(_)) => keys.clone(),
+            _ => serde_json::Value::Array(vec![serde_json::Value::Object(set)]),
+        },
+        Ok(value @ serde_json::Value::String(_)) => serde_json::Value::Array(vec![value]),
         Ok(_) => serde_json::Value::Null,
         Err(_) => serde_json::Value::Null,
     }
@@ -807,28 +879,36 @@ pub struct InMemoryKv {
 
 #[async_trait::async_trait]
 impl KeyValue for InMemoryKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
         let entries = self.entries.read();
-        let (entry, expires) = entries.get(key)?;
+        let Some((entry, expires)) = entries.get(key) else {
+            return Ok(None);
+        };
         if let Some(expires) = expires {
             if std::time::Instant::now() > *expires {
-                return None;
+                return Ok(None);
             }
         }
-        Some(entry.clone())
+        Ok(Some(entry.clone()))
     }
 
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         let expires = entry
             .ttl_secs
             .map(|ttl| std::time::Instant::now() + std::time::Duration::from_secs(ttl));
         self.entries
             .write()
             .insert(key.to_owned(), (entry, expires));
+        Ok(())
     }
 
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         self.entries.write().remove(key);
+        Ok(())
     }
 }
 

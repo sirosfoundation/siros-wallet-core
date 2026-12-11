@@ -10,60 +10,43 @@ rust-version.workspace = true
 publish = false
 
 [features]
-default = ["number", "currency", "date", "derive"]
-# `:number` and `:integer`.
-number = []
-# `:currency`. icu_properties gives the letters that decide a currency symbol's spacing.
-currency = ["dep:siros-syntax", "dep:icu_properties"]
-# `:siros:date`, `:siros:time` and `:siros:datetime`.
-date = ["dep:siros-syntax"]
+default = ["derive"]
 # `#[derive(Message)]`.
 derive = ["dep:siros-i18n-derive"]
-# Test builds only: `Context::check` and every derived statement's row.
-check = ["siros-explain/check", "dep:inventory"]
+# MessageFormat 2 sources: `Context::module`, its resource reader, the MF2 parser and the
+# compiler. A matcher opens catalogs alone and leaves it out.
+load = []
+# The wallet's side: `Builder::formatter` and the `Load` half of a formatter, the sections that
+# configure a context (tables, schemas, formats, formatter settings), and `Context::compile`.
+write = ["load", "schemas"]
+# Schemas in memory: `Schemas::from` a `siros_syntax::Schemas` its sources loaded. A matcher leaves
+# it out.
+schemas = ["siros-syntax/write"]
+# Styled text: `Style`, `Styles`, `Span` and `Text::spans`, markup styling the spans. Without it a
+# text is its characters, and markup styles nothing. A matcher leaves it out.
+styled = []
+# Test builds only: `Context::check`, every derived statement's row, and the NFC rule over the
+# wordings.
+check = ["load", "siros-explain/check", "dep:inventory", "dep:icu_normalizer"]
 
 [dependencies]
 siros-explain = { workspace = true }
-siros-syntax = { workspace = true, optional = true }
 siros-i18n-derive = { workspace = true, optional = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
-icu_properties = { workspace = true, optional = true }
+# A context clones its formatters as trait objects.
+dyn-clone = { workspace = true }
+siros-syntax = { workspace = true }
 inventory = { workspace = true, optional = true }
+icu_normalizer = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests derive statements and check wordings whatever the build's features: cargo turns a
 # package's dev-dependency features on in its own test builds alone.
-siros-i18n = { path = ".", features = ["derive", "check"] }
-siros-syntax = { workspace = true }
+siros-i18n = { path = ".", features = ["derive", "check", "write", "styled"] }
 thiserror = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
-# The differential tests' oracle: ICU4X 2.4 over its compiled CLDR 49.0.0 data.
-icu_plurals = { workspace = true }
-icu_decimal = { workspace = true }
-icu_datetime = { workspace = true }
-icu_calendar = { workspace = true }
-icu_time = { workspace = true }
-icu_locale_core = { workspace = true }
-icu_experimental = { workspace = true }
-fixed_decimal = { workspace = true }
-writeable = { workspace = true }
-
-# The ICU4X differential calls `:number`, `:currency` and the date functions.
-[[test]]
-name = "differential"
-required-features = ["number", "currency", "date"]
-
-# The refusal fixtures call `:number` and `:currency`; the formatter fixtures `:siros:date`.
-[[test]]
-name = "engine"
-required-features = ["number", "currency", "date"]
-
-# siros-syntax, whose rows the gate counts, links under `date`.
-[[test]]
-name = "check"
-required-features = ["date"]
 
 [lints]
 workspace = true

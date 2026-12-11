@@ -29,11 +29,10 @@ use wmp_core::version::Version;
 
 /// Where the vectors live: the override, else the sibling checkout.
 fn vectors_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("WMP_VECTORS_DIR") {
-        return PathBuf::from(dir);
+    match std::env::var_os("WMP_VECTORS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../wmp/vectors"),
     }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("../../../wmp/vectors")
 }
 
 /// One vector of the spec's `vector-schema.json`.
@@ -78,10 +77,63 @@ struct PeerOptions {
 }
 
 fn load_vectors(file: &str) -> Vec<TestVector> {
+    serde_json::from_str(&read_vector_file(file))
+        .unwrap_or_else(|err| panic!("parse {file}: {err}"))
+}
+
+/// The text of the vector file `file`. A missing file fails the run.
+fn read_vector_file(file: &str) -> String {
     let path = vectors_dir().join(file);
-    let data = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| panic!("vectors not available at {}: checkout the wmp repository as a sibling, or set WMP_VECTORS_DIR", path.display()));
-    serde_json::from_str(&data).unwrap_or_else(|err| panic!("parse {file}: {err}"))
+    std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "{}: {err}: checkout the wmp repository as a sibling, or set WMP_VECTORS_DIR",
+            path.display()
+        )
+    })
+}
+
+/// One file of the vectors' `manifest.json`, and how a harness runs it.
+#[derive(Debug, Deserialize)]
+struct ManifestEntry {
+    file: String,
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Manifest {
+    files: Vec<ManifestEntry>,
+}
+
+/// The files that `manifest.json` lists. Each `.json` file of the
+/// directory other than the manifest and the schema must be listed: the
+/// vectors' README requires a harness to fail on a file that the
+/// manifest does not list.
+fn manifest() -> Vec<ManifestEntry> {
+    let manifest: Manifest = serde_json::from_str(&read_vector_file("manifest.json"))
+        .unwrap_or_else(|err| panic!("parse manifest.json: {err}"));
+    let dir = vectors_dir();
+    let entries = std::fs::read_dir(&dir).unwrap_or_else(|err| panic!("{}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
+            .path();
+        if path.extension() != Some(std::ffi::OsStr::new("json")) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_else(|| panic!("{}: the file name is no UTF-8", path.display()));
+        if name == "manifest.json" || name == "vector-schema.json" {
+            continue;
+        }
+        assert!(
+            manifest.files.iter().any(|listed| listed.file == name),
+            "{}: manifest.json does not list it, so no harness runs it",
+            path.display()
+        );
+    }
+    manifest.files
 }
 
 const KNOWN_METHODS: &[&str] = &[
@@ -184,72 +236,101 @@ fn assert_valid_error(vector: &TestVector, raw: &Value) {
     );
 }
 
+/// Each file of the manifest by its kind. `rpc` and `interop` files get
+/// the structural checks of each message. The `transport-http` vectors
+/// replay against an HTTPS/SSE server (WMP Transport §4). This
+/// repository has none, so a line on stderr names them as not run.
 #[test]
 fn conformance_structural_validity() {
-    for file in [
-        "interop.json",
-        "message-deliver.json",
-        "resolve.json",
-        "session-create.json",
-        "session-lifecycle.json",
-    ] {
-        for vector in load_vectors(file) {
-            if vector.input.is_object() {
-                assert_valid_request(&vector);
+    use std::io::Write;
+    for entry in manifest() {
+        match entry.kind.as_str() {
+            "rpc" | "interop" => structurally_valid(&entry.file),
+            "transport-http" => {
+                serde_json::from_str::<Value>(&read_vector_file(&entry.file))
+                    .unwrap_or_else(|err| panic!("parse {}: {err}", entry.file));
+                writeln!(
+                    std::io::stderr(),
+                    "wmp vectors: {} not run: this repository has no WMP HTTP/SSE transport server",
+                    entry.file
+                )
+                .unwrap_or_else(|err| panic!("write to stderr: {err}"));
             }
-            if let Some(response) = &vector.expected_response {
-                if !response.is_null() {
-                    assert_valid_response(&vector, response);
-                }
-            }
-            if let Some(error) = &vector.expected_error {
-                assert_valid_error(&vector, error);
-            }
+            other => panic!(
+                "{}: no harness here runs the manifest kind {other:?}",
+                entry.file
+            ),
         }
     }
-    // errors.json: the inputs use deliberately invalid methods, but they are
-    // still JSON-RPC 2.0 messages.
-    for vector in load_vectors("errors.json") {
-        let jsonrpc = vector.input.get("jsonrpc").and_then(Value::as_str);
-        assert_eq!(jsonrpc, Some("2.0"), "{}: jsonrpc must be 2.0", vector.id);
-        if let Some(error) = &vector.expected_error {
-            assert_valid_error(&vector, error);
-        }
-    }
-    // flow-lifecycle.json: a vector is a multi-step sequence (an array of
-    // {step, message}) or a single message; every message is a valid
-    // request. go-wmp also checks DCQL query-id consistency here — that
-    // check returns with the openid4x profile, out of this crate's scope.
-    for vector in load_vectors("flow-lifecycle.json") {
-        match &vector.input {
-            Value::Array(steps) => {
-                for step in steps {
-                    let message = step
-                        .get("message")
-                        .unwrap_or_else(|| panic!("{}: step without message", vector.id));
-                    let step_vector = TestVector {
-                        id: format!(
-                            "{}/{}",
-                            vector.id,
-                            step.get("step").and_then(Value::as_str).unwrap_or("?")
-                        ),
-                        input: message.clone(),
-                        ..vector.clone()
-                    };
-                    assert_valid_request(&step_vector);
+}
+
+/// The structural checks of each message of the file `file`.
+fn structurally_valid(file: &str) {
+    match file {
+        // errors.json: the inputs use deliberately invalid methods, but
+        // they are still JSON-RPC 2.0 messages.
+        "errors.json" => {
+            for vector in load_vectors(file) {
+                let jsonrpc = vector.input.get("jsonrpc").and_then(Value::as_str);
+                assert_eq!(jsonrpc, Some("2.0"), "{}: jsonrpc must be 2.0", vector.id);
+                if let Some(error) = &vector.expected_error {
+                    assert_valid_error(&vector, error);
                 }
             }
-            single => {
-                let single_vector = TestVector {
-                    input: single.clone(),
-                    ..vector.clone()
-                };
-                assert_valid_request(&single_vector);
+        }
+        // flow-lifecycle.json: a vector is a multi-step sequence (an array
+        // of {step, message}) or a single message; every message is a
+        // valid request. go-wmp also checks DCQL query-id consistency
+        // here — that check returns with the openid4x profile, out of
+        // this crate's scope.
+        "flow-lifecycle.json" => {
+            for vector in load_vectors(file) {
+                match &vector.input {
+                    Value::Array(steps) => {
+                        for step in steps {
+                            let message = step
+                                .get("message")
+                                .unwrap_or_else(|| panic!("{}: step without message", vector.id));
+                            let step_vector = TestVector {
+                                id: format!(
+                                    "{}/{}",
+                                    vector.id,
+                                    step.get("step").and_then(Value::as_str).unwrap_or("?")
+                                ),
+                                input: message.clone(),
+                                ..vector.clone()
+                            };
+                            assert_valid_request(&step_vector);
+                        }
+                    }
+                    single => {
+                        let single_vector = TestVector {
+                            input: single.clone(),
+                            ..vector.clone()
+                        };
+                        assert_valid_request(&single_vector);
+                    }
+                }
+                if let Some(response) = &vector.expected_response {
+                    if !response.is_null() {
+                        assert_valid_response(&vector, response);
+                    }
+                }
             }
         }
-        if let Some(response) = &vector.expected_response {
-            if !response.is_null() {
-                assert_valid_response(&vector, response);
+        _ => {
+            for vector in load_vectors(file) {
+                if vector.input.is_object() {
+                    assert_valid_request(&vector);
+                }
+                if let Some(response) = &vector.expected_response {
+                    if !response.is_null() {
+                        assert_valid_response(&vector, response);
+                    }
+                }
+                if let Some(error) = &vector.expected_error {
+                    assert_valid_error(&vector, error);
+                }
             }
         }
     }
@@ -259,6 +340,10 @@ fn conformance_structural_validity() {
 /// (`TestConformanceMethodCoverage`).
 #[test]
 fn conformance_method_coverage() {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the coverage failure lists the methods in order"
+    )]
     let mut vector_methods = std::collections::BTreeSet::new();
     for file in [
         "session-create.json",
@@ -926,7 +1011,7 @@ fn match_flow_results_are_the_closed_set() {
             Value::Array(steps) => steps.clone(),
             single => vec![single.clone()],
         };
-        let mut flows: std::collections::BTreeMap<String, Seen> = Default::default();
+        let mut flows: rustc_hash::FxHashMap<String, Seen> = Default::default();
         for step in &steps {
             // A step wraps its message; a single-message vector IS the
             // message (the harness's structural walk treats both).
@@ -1018,7 +1103,7 @@ fn check_match_result(result: &Value, query_ids: &[String]) -> Result<(), String
         let Some(ids) = ids.as_array() else {
             return Err("satisfiable_query_ids is not an array".to_owned());
         };
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         for id in ids {
             let Some(id) = id.as_str() else {
                 return Err("a satisfiable_query_ids element is not a string".to_owned());

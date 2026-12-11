@@ -20,7 +20,7 @@ The Verifier's `client_metadata.vp_formats_supported.zkp_req` holds `proof_backe
 
 ## The protocol's rules (`zkp_req`, Sections 1.1, 1.2, 2, 2.1)
 
-`siros-dcql` parses the Credential Query first and refuses what OpenID4VP 1.0, Section 6 forbids,
+The core's DCQL reader parses the Credential Query first and refuses what OpenID4VP 1.0, Section 6 forbids,
 with its own codes (`dcql_malformed`, `query_id_empty`, `claim_sets_without_claims`, …): a query
 that is no object, an `id` outside Section 6.1, an absent or non-object `meta`, a member of DCQL's
 of the wrong type. `ZkpReqQuery::parse` reads the `CredentialQuery` DCQL gives; `_req` and
@@ -38,9 +38,9 @@ of the wrong type. `ZkpReqQuery::parse` reads the `CredentialQuery` DCQL gives; 
 | `req_sets_invalid`, `option_invalid` | `_req_sets` is a non-empty array of non-empty arrays of `_req` indexes, each once |
 | `formats_missing`, `proof_backend_values_invalid`, `system_id_values_invalid` | the Verifier sends both lists |
 
-`trusted_authorities` follows OpenID4VP 1.0, Section 6.1.1: `siros-dcql` parses it with the
+`trusted_authorities` follows OpenID4VP 1.0, Section 6.1.1: the core's DCQL reader parses it with the
 query, and `siros-trust` resolves it against the credential's issuer chain and the trust store.
-An issuer it does not admit matches nothing; a malformed `aki` value makes the request invalid.
+An issuer it does not admit matches nothing; a malformed `aki` value equals no registered value.
 
 ## The nym_auth catalogue's rules
 
@@ -74,8 +74,16 @@ system: its `system_id` param is the system, its `system` the proof backend, and
 
 ## Non-disclosure
 
-`ssc`, `psc`, `secret_seed` and `birth_date` of a nym_auth attestation
-(`eu.europa.ec.eudi.nym_auth.1`, `eu.europa.ec.eudi.nym_auth.bbs.1`) are never disclosed. A request
-through any format other than `zkp_req` that names one of them, uses a wildcard path, or has no
-`claims` at all does not match that attestation. `birth_date` of any other credential is an
-ordinary claim.
+The nym_auth rulebook's "Non-disclosure" section holds these rules, and siros-mdoc, the
+`mso_mdoc` plug-in, applies them:
+- No presentation discloses `bsc` or `psc`, the data elements of `eu.nym_auth.v1`. An `mso_mdoc`
+  query that asks for either is invalid, and siros-mdoc refuses it with `invalid_request`
+  (`Undisclosable`).
+- No `mso_mdoc` query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`, with or
+  without `claims`. In the decoy-digest layout its MSO's digests are `bsc` and `psc`.
+- An item-layout credential of another `docType`, such as a PID, may present its other data
+  elements in `mso_mdoc`. siros-mdoc presents them. engine-host-match registers every nym_auth
+  attestation under `zkp_req` alone.
+
+The `bbs_cd` form signs `secret_seed` and `birth_date` as hidden attributes. `birth_date` of any
+other credential is an ordinary claim.

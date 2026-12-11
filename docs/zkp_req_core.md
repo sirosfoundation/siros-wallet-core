@@ -4,27 +4,44 @@
 layer and of the nym_auth function catalogue, for the matcher, the wallet hosts and the verifier.
 They implement the draft of the nym_auth rulebook repository at commit `e65861c`:
 `zkp_req.md` (0.1), `nym_auth_rulebook.md` (0.5), `systems/longfellow-nym_auth-v1.md` and
-`systems/vega-nym_auth-v1.md`. The BBS-CD system is outside this version.
+`systems/vega-nym_auth-v1.md`. They also implement nym_auth 0.7 at commit `8fafd9c`:
+`nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md`, and the item layout's system at
+commit `f65ebd8`: `systems/longfellow-nym_auth-0.7-item.md`. The BBS-CD system is outside this
+version.
+
+The attestation's layout selects the system (nym_auth 0.7, "Systems"):
+
+| Layout | Attestation | Systems |
+| :-- | :-- | :-- |
+| v1 items | `birth_date`, `ssc` and `psc` under the nym_auth `docType`'s namespace | `urn:circuits:longfellow:nym_auth:v1`, `urn:circuits:vega:nym_auth:v1` |
+| decoy-digest | `bsc` and `psc` as the MSO's digests under `eu.nym_auth.v1`, in the compact profile | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` |
+| item | `bsc` and `psc` items of `eu.nym_auth.v1`, in a credential of any `docType` | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` |
+
+A `zkp_req` query for `mso_mdoc` is a nym_auth query for any `doctype_value`: the nym_auth
+`docType`, or the `docType` of a credential in the item layout (nym_auth 0.7, "Credential
+Query"). The device signature binds the query's `doctype_value`, and only the item system proves
+over a `docType` other than nym_auth's.
 
 `siros-zkp-req` holds no prover. The zk-cred repositories hold the provers and the witness
 builders; `proving/siros-zkp-backend-longfellow` and `proving/siros-zkp-backend-vega` put them
-behind the nym_auth prover interface and the rulebooks' artifact pins.
+behind the nym_auth prover interface and the rulebooks' artifact pins. The 0.7 systems run on
+google/longfellow-zk's runtime with the backend's own witness programs.
 
 ## Crates
 
 | Crate | Holds | Rust |
 | :-- | :-- | :-- |
-| `siros-zkp-req` | The protocol: the Credential Query with `_req` and `_req_sets`, `vp_formats_supported.zkp_req`, the usable pair of Section 1.3, `ZkpPresentation`, the backends' `Proof`, the `vp_token`, the Verifier's steps 1 to 5 of Section 4.1. Depends on `serde_json`, `siros-codec` and `siros-dcql`, which parses the Credential Query: `ZkpReqQuery::parse` reads the `CredentialQuery` it gives. | 1.89 |
-| `siros-zkp-catalogues` | The catalogue (`pseudonym`, `age_check` with E and C), `verifier_id`, the Longfellow and Vega systems, the session binding, the request policy. With the default feature `credential`: the nym_auth form of an mdoc, the Wallet's credential tests, the prover interface and the verifier (`siros-mdoc` with `crypto`, `siros-trust` with `chain`, `zeroize`). With `request`: the nym_auth request of `siros-oid4vp`'s verified request, the answer of an option and its presentation. With `test-fixtures`: a test issuer, signed requests and a test host. | 1.89 |
-| `siros-dc-matcher-core` | The matcher. It plans `zkp_req` with the two crates above, without `credential`. | 1.89 |
-| `siros-dc-matcher-ffi` | Module `zkp_req`: the session, the `vp_token` and the verifier for Kotlin and Swift (UniFFI), around a host's proof verifier. | 1.89 |
-| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. | 1.95 |
+| `siros-zkp-req` | The protocol: the Credential Query with `_req` and `_req_sets`, `vp_formats_supported.zkp_req`, the usable pair of Section 1.3, `ZkpPresentation`, the backends' `Proof`, the `vp_token`, the Verifier's steps 1 to 5 of Section 4.1. Depends on `serde_json`, `siros-mdoc` without features for its `DocType`, and `siros-openid4vp`, whose DCQL reader parses the Credential Query: `ZkpReqQuery::parse` reads the core's `Query` through the core's `Node`, which refuses a repeated member name. | 1.89 |
+| `siros-zkp-catalogues` | The catalogue (`pseudonym`, `age_check` with E and C), `verifier_id`, the Longfellow and Vega systems, the session binding, the request policy. With the default feature `credential`: the nym_auth form of an mdoc, the Wallet's credential tests, the prover interface and the verifier (`siros-mdoc`'s stored mdoc, `siros-trust`, `zeroize`). With `request`: the nym_auth request of the core's authenticated request, the answer of an option and its presentation. With `test-fixtures`: a test issuer, signed requests through the core and `siros-x509`, and a test host. | 1.89 |
+| `siros-dc-matcher-core` | The matcher. It plans `zkp_req` with the two crates above, without `credential`. | 1.82 |
+| `siros-dc-matcher-ffi` | Module `zkp_req`: the session, the `vp_token` and the verifier for Kotlin and Swift (UniFFI), around a host's proof verifier. | 1.88 |
+| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. nym_auth 0.7's decoy-digest system: `v07::V07Prover` and `v07::V07Verifier`; its item-layout system: `v07::V07ItemProver` and `v07::V07ItemVerifier`. Both run over google/longfellow-zk's runtime, with the crate's own witness programs, the module `witness`. | 1.95 |
 | `siros-zkp-backend-vega` | `urn:circuits:vega:nym_auth:v1` on `vega-v1`: `VegaNymAuth` over zk-cred-vega. | 1.95 |
 | `siros-zkp-req-wasm` | The browser's provers over both backends and the `vp_token` (`wasm-bindgen`). | 1.95 |
 
 The last three and the real-proof tests in `proving/e2e` form the `proving/` workspace.
-zk-cred-longfellow needs Rust 1.91 (`bigint_helper_methods`), above the root workspace's 1.89 floor;
-in the root workspace it would stop every build on that floor, the matcher's included. The matcher plans with the nym_auth catalogue and compiles no prover.
+Their dependencies need Rust 1.95, above the root workspace's floor. The matcher plans with the
+nym_auth catalogue and compiles no prover.
 
 The matcher decides which credentials can serve a query. Signing and proving follow the user's
 consent. Every `zkp_req` rule has one owner: the matcher, the wallet's plan, the FFI and the
@@ -32,8 +49,8 @@ browser module call the same functions.
 
 ## Flow
 
-The wallet's plan (`siros-presentation`) runs the Holder's side; `testing::prepared` runs it in
-the tests.
+`testing::prepared` runs the Holder's side in the tests. The wallet answers `zkp_req` queries
+once the zkp_req plan's format plug-in lands (`docs/wallet-core-design.md`, Appendix A).
 
 ```
 Wallet (the plan)                                   host                  prover (a backend)
@@ -41,7 +58,7 @@ Wallet (the plan)                                   host                  prover
 intake → VerifiedRequest → NymAuthRequest (N2)
 NymAuthQuery, ZkpFormats, NymAuthOption::pair
 TestedAttestation::of(mdoc, proof_time)          ←  wallet state, now
-AdmittedIssuer::resolve(trusted_authorities,     ←  trust store
+AdmittedIssuer::resolve(query,                   ←  trust store
                         issuer chain, store, now)
 UsableAttestation::new(tested, admitted, query)
 Answer::new(pair, usable, secret_seed)
@@ -124,15 +141,35 @@ credential lies outside the form of Section 2), `Cancelled`, `Unavailable`, `Fai
 
 Every other error is `ProverFailure::Failed` or `ProofFailure::Internal`.
 
-The host fetches the circuit artifact. Each backend checks it against the pin of its system
-rulebook's Section 8 (`NymAuthSystem::circuit_artifact`) before it decompresses it; zk-cred then
-checks the content against its own pin. `proving/scripts/fetch-artifacts.sh` downloads both
-artifacts from their reference copies.
+Each host obtains a system's circuit artifact through `CircuitSource`
+(`siros_zkp_catalogues::artifact`). `Sources` asks the host's store first, then each mirror in
+order. `Pinned::check` compares the size, then the SHA-256, with the pin of the system
+rulebook's Section 8 (`NymAuthSystem::circuit_artifact`). A stored copy that fails it is
+evicted, and a mirror's copy that passes is kept. Only a `Pinned` file reaches a backend, which
+checks the decompressed content against its own pin.
+
+| Host | Entry | Store | Mirrors |
+| :-- | :-- | :-- | :-- |
+| Browser | siros-zkp-req-wasm's `obtainProver` | a Cache Storage cache | the page's `fetch`: the v1 Longfellow file's URL, then base URLs |
+| Mobile | engine-adapter-sdk's `circuit_artifact` | the app's bundle or storage (`CircuitFiles`) | the app's `CircuitDownload` |
+| Server and headless | engine-adapter-server's `circuits::CircuitFiles` | a directory | none |
+
+No host in this repository proves natively. A native prover of the server or the headless
+holder obtains its file from `Sources` over `CircuitFiles`, and hands the `Pinned` file to its
+loader. `proving/scripts/fetch-artifacts.sh` downloads every artifact from its reference copy.
 
 | System | Artifact | Bytes | SHA-256 |
 | :-- | :-- | --: | :-- |
-| Longfellow | `circuits.zst` | 395,608 | `6c4b96ed…5c3b` |
-| Vega | `shapes.zst` | 361,395 | `b457ba53…b4df` |
+| Longfellow v1 | `circuits.zst` | 395,608 | `6c4b96ed…5c3b` |
+| Vega v1 | `shapes.zst` | 361,395 | `b457ba53…b4df` |
+| Longfellow 0.7, decoy-digest | `nym_auth_mdoc_v07.lfa2.zst` | 152,142 | `218a72de…34bd` |
+| Longfellow 0.7, item | `nym_auth_mdoc_v07_item.lfa2.zst` | 2,579,703 | `8f4da417…c173` |
+
+Each 0.7 artifact is one zstd frame of an LFA2 archive of two LFC2 circuits. siros-zkp-catalogues
+pins each archive's table (`system::V07_ARCHIVE`, `system::V07_ITEM_ARCHIVE`). The Longfellow
+backend reads the archive and checks each entry's offset, field, circuit id, size and SHA-256
+against the table. The circuit reader recomputes each id. The item artifact lies in the rulebook
+repository itself; `fetch-artifacts.sh` takes it at commit `f65ebd8`.
 
 ## API
 
@@ -149,25 +186,34 @@ artifacts from their reference copies.
   item. `Unusable` carries the Section 9 codes of the failed tests.
 * `attestation::UsableAttestation::new(tested, admitted, query)` takes the `AdmittedIssuer`
   (`siros-trust`) of the same Document Signer for the same query (N3), or gives `OtherIssuer`.
-* `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`;
-  `Answer::new` opens it again for each answer.
-* `request::NymAuthRequest::new(&VerifiedRequest, VerifierIdForm)` (feature `request`) gives the
-  `Session` of a verified request that is signed (`openid4vp-v1-signed` over the DC API),
-  trusted, asks for an encrypted response and carries no registration certificate, or the
-  `RequestRefusal`. Its `verifier_id` is the Client Identifier, or `semantic_id:` and the
-  access certificate's semantics identifier: under a WRPAC natural-person policy its
-  `serialNumber`, under a legal-person policy its `organizationIdentifier` (ETSI TS 119 475,
-  Clauses 5.1.3 and 5.1.5; TS 119 411-8).
+* `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`
+  for the v1 items. For nym_auth 0.7 the seed must open `bsc`, which gives the committed
+  `birth_date`. `Answer::new` opens it again for each answer.
+* `registry::select(mdoc, formats)` gives the first of the Verifier's systems that reads the
+  attestation's layout (`layout::Layout`).
+* `request::NymAuthRequest::new(&Authenticated, VerifierIdForm, &Registry)` (feature `request`)
+  gives the `Session` of a verified request, or the `RequestRefusal`. The request is signed
+  (`openid4vp-v1-signed` over the DC API), trusted, and answered in a Response Mode that
+  `policy::encrypted_mode` admits over the registry. A registration certificate in its
+  `verifier_info` needs the trust service's verdict in the decision's facts (design doc,
+  reading 22). Its `verifier_id` is one of two forms:
+  - the Client Identifier, refused when the verdict names an intermediary;
+  - `semantic_id:` and the end Relying Party's semantics identifier: the verdict's, else the
+    access certificate's. Under a WRPAC natural-person policy it is the `serialNumber`, under a
+    legal-person policy the `organizationIdentifier` (ETSI TS 119 475, Clauses 5.1.3 and 5.1.5;
+    TS 119 411-8).
 * `presenter::Answer::new(pair, attestation, secret_seed)` (feature `request`) holds when the
   attestation is usable for the pair's query, the seed opens `ssc` and the option's assertions
   hold, for an attestation tested at the pair's date; `Prepared::new(answer, &NymAuthRequest)`
   gives the `Prepared` of the answer in the request's session: `data_to_sign`, `statement`,
   `job(device_signature)`, `assemble(&ProofOutput)`, and `prove(device_signature, prover)` for a
   linked prover.
-* `request_object::check_request(request_object, signing, channel)` and
-  `CheckedRequest::handover(jwk_thumbprint)`, which panics on a thumbprint of no key in the
-  request, with `VerifierId::x509_san_dns(&ClientId, Intermediary)` or
-  `VerifierId::semantic(&SemanticIdentifier)`, give the Verifier's `Session`.
+* `request_object::check_request(request_object, signing, channel, encryption_keys, &Registry)`
+  takes the keys of the Verifier's metadata the host resolved, and its Response Mode meets
+  `policy::encrypted_mode` as the wallet's does. `CheckedRequest::transcript(jwk_thumbprint)`
+  refuses a thumbprint of none of those keys. With `VerifierId::x509_san_dns(&ClientId,
+  Intermediary)` or `VerifierId::semantic(&SemanticIdentifier)`, they give the Verifier's
+  `Session`.
 * `LongfellowProver::load(circuits_zst)`, `LongfellowVerifier::load(circuits_zst)` and
   `VegaNymAuth::load(shapes_zst)` are the backends.
 * `siros_zkp_req::vp_token_json` and `vp_token_cbor` build the `vp_token`.
@@ -187,17 +233,19 @@ artifacts from their reference copies.
 `zkp_req_vp_token_cbor`, and `zkp_req_verify` with a host-implemented `FfiProofVerifier` and the
 verifier's DER `trust_anchors`. `ZkpReqError` carries the request's `error_code`
 (`invalid_request`, `access_denied`) and a stable `code`. Indexes are `u64`. Proofs come from
-the wallet's plan (`siros-presentation`), which proves in-process through a
+the Holder's side (`presenter::Prepared`), which proves in-process through a
 `Prover<NymAuthRulebook>`.
 
 ### Browser
 
 `wasm-pack build proving/siros-zkp-req-wasm --target web`, for a desktop browser. JavaScript
 receives `ZkpProvers` (its constructor, `loadLongfellow(circuits_zst)`, `loadVega(shapes_zst)` and
-`systems()`) and `vpTokenJson`. Bytes are `Uint8Array`. A refusal throws `{error_code, kind,
-code}`. Rust code proves through `ZkpProvers` as a `Prover<NymAuthRulebook>`, on one thread, with no Web
-Worker pool and no cross-origin isolation. The wasm surface itself is unchanged by G4: the
-generic machinery sits beneath it, instantiated at the nym_auth rulebook.
+`systems()`) and `vpTokenJson`. `vpTokenJson` takes each presentation as `ZkpPresenter.assemble`
+writes it, in the shape of the nym_auth rulebook's PR #12 (decision O7). Bytes are `Uint8Array`. A
+refusal throws `{error_code, kind, code}`. Rust code proves through `ZkpProvers` as a
+`Prover<NymAuthRulebook>`, on one thread, with no Web Worker pool and no cross-origin isolation.
+The wasm surface itself is unchanged by G4: the generic machinery sits beneath it, instantiated at
+the nym_auth rulebook.
 
 Built with wasm-pack 0.15.0 and wasm-opt 116, the module is about 2.6 MB (0.68 MB with brotli at
 quality 11) and its JavaScript glue 23 KB (5 KB); the exact sizes vary with the source paths the
@@ -209,9 +257,10 @@ longfellow-zk under Apache-2.0; a page that serves it carries their notices.
 `@sirosfoundation/zkp-req` (wallet-frontend, `packages/zkp-req`) defines the wallet's side:
 `ZkpReq` runs `match`, the consent screen and `prove` across queries, and a host runs a
 `ZkpPresenter`. Its host contract hands the presenter DER anchors per query
-(`anchors(authorities)`). The core resolves `trusted_authorities` itself, against the trust
-store the host provisions
-([§4.18 of the architecture](wallet-core-architecture.md#418-trust)). The browser facade
+(`anchors(authorities)`). The core matches `trusted_authorities` against the facts siros-trust
+computes at registration from the trust store the host provisions
+([the design, section 10.3](wallet-core-design.md#103-the-superseded-presentation-crates)). The
+browser facade
 exports the provers and `vpTokenJson`.
 
 ## Acceptance gates

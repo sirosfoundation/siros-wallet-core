@@ -2,10 +2,17 @@
 
 use siros_trust::{CertificateError, ChainIndex, PathRefusal};
 use siros_zkp_catalogues::attestation::DocumentSignerError;
-use x509_cert::der::Decode;
 
 use super::Case;
 use crate::*;
+
+/// siros-trust's refusal of `bytes`, which are no DER certificate.
+fn der_refusal(bytes: &[u8]) -> CertificateError {
+    match Certificate::parse(bytes) {
+        Err(error @ CertificateError::Der(_)) => error,
+        other => panic!("{other:?} is no DER refusal"),
+    }
+}
 
 pub fn cases() -> Vec<Case> {
     let other_root = Issuer::root(0x22, "Another Root");
@@ -126,7 +133,7 @@ pub fn cases() -> Vec<Case> {
             "proof_encoding: proof",
             verify_edit(|p| p.proof = ProofContent::new(vec![0xff])),
             Got::Verify(Rejection::ProofEncoding(ProofEncodingFault::Envelope(
-                EncodingError::Cbor(CborError::Unsupported(CborUnsupported::IndefiniteLength)),
+                EncodingError::Cbor(CborFault::Unsupported(CborUnsupported::IndefiniteLength)),
             ))),
         ),
         (
@@ -140,7 +147,7 @@ pub fn cases() -> Vec<Case> {
             "proof_encoding: tdate",
             verify_edit(|p| {
                 edit_envelope(p, |e| {
-                    set_input(e, "proof_time", Cbor::text("2026-10-09T12:00:00Z"))
+                    set_input(e, "proof_time", Cbor::Text("2026-10-09T12:00:00Z".into()))
                 })
             }),
             Got::Verify(Rejection::ProofEncoding(ProofEncodingFault::ProofTime)),
@@ -182,9 +189,7 @@ pub fn cases() -> Vec<Case> {
                 })
             }),
             Got::Verify(Rejection::IssuerKeySet(IssuerKeySetError::Certificate(
-                DocumentSignerError::Certificate(CertificateError::Der(
-                    x509_cert::Certificate::from_der(&[0x30, 0x00]).unwrap_err(),
-                )),
+                DocumentSignerError::Certificate(der_refusal(&[0x30, 0x00])),
             ))),
         ),
         (
@@ -208,7 +213,7 @@ pub fn cases() -> Vec<Case> {
                     set_input(
                         e,
                         "proof_time",
-                        Cbor::Tag(0, Box::new(Cbor::text("2026-10-09T12:00:00.5Z"))),
+                        Cbor::Tag(0, Box::new(Cbor::Text("2026-10-09T12:00:00.5Z".into()))),
                     )
                 })
             }),

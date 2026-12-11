@@ -19,9 +19,8 @@
 
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use siros_codec::date::DateTime;
-use siros_codec::signature::Signature;
 use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
 use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
@@ -29,6 +28,7 @@ use siros_zkp_catalogues::pattern::systems::SystemSpec;
 use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use siros_zkp_catalogues::presenter::Unanswerable;
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
+use siros_zkp_catalogues::signature::Signature;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
     client_metadata, device_signature, expected_pseudonym, issue, query, session, Issuer, Spec,
@@ -50,8 +50,9 @@ fn config_prepared(
 ) -> ConfigPrepared<NymAuthRulebook> {
     // The pair: the request's client_metadata supplies the formats, the
     // rulebook's systems table the spec.
-    let credential_query = siros_dcql::CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query).unwrap() {
         siros_zkp_catalogues::pattern::grammar::Read::Query(query) => *query,
         _ => panic!("a nym_auth query"),
@@ -66,13 +67,9 @@ fn config_prepared(
 
     // The attestation: the fixture credential, the same admission the wasm
     // layer runs.
-    let mdoc = siros_mdoc::Mdoc::parse(data).unwrap();
+    let mdoc = siros_mdoc::stored::StoredMdoc::parse(data).unwrap();
     let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).unwrap();
-    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
-    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    let store = siros_trust::TrustStore::parse("[]").unwrap();
-    let issuer =
-        siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now).unwrap();
+    let issuer = admission(query, &mdoc, now);
     let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query).unwrap();
 
     // The answer and the prepared statement — the wasm surface's `prepare`.
@@ -198,8 +195,9 @@ pub fn the_stale_seed_refuses_the_answer_never_proves() {
     // `seed_mismatch` (the pseudonym's item), never a proof: whatever
     // the engine's record/seed state held, the proving path re-derives
     // the commitment relation itself.
-    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(&query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query).unwrap() {
         siros_zkp_catalogues::pattern::grammar::Read::Query(query) => *query,
         _ => panic!("the fixture query is a nym_auth query"),
@@ -211,13 +209,9 @@ pub fn the_stale_seed_refuses_the_answer_never_proves() {
         .map(|option| option.pair(&formats, spec, now.date()))
         .find_map(Result::ok)
         .unwrap();
-    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
+    let mdoc = siros_mdoc::stored::StoredMdoc::parse(&data).unwrap();
     let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).unwrap();
-    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
-    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    let store = siros_trust::TrustStore::parse("[]").unwrap();
-    let issuer =
-        siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now).unwrap();
+    let issuer = admission(&query, &mdoc, now);
     let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query).unwrap();
 
     let stale = [0x5a_u8; 16];
@@ -259,7 +253,7 @@ pub fn the_rulebook_member_selects_the_entry() {
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec::default(),
     );
-    let handover = session(&query, NONCE).handover.as_cbor().to_vec();
+    let handover = handover_of(&session(&query, NONCE));
     let input = |rulebook: Option<&str>, seed: [u8; 16]| {
         let mut input = json!({
             "system": NymAuthSystem::LongfellowV1.id().as_str(),
@@ -366,7 +360,7 @@ pub fn the_two_entries_are_the_one_config_composed_path() {
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec::default(),
     );
-    let handover = session(&query, NONCE).handover.as_cbor().to_vec();
+    let handover = handover_of(&session(&query, NONCE));
     let input = |seed: [u8; 16]| {
         json!({
             "system": NymAuthSystem::LongfellowV1.id().as_str(),
@@ -409,4 +403,112 @@ pub fn the_two_entries_are_the_one_config_composed_path() {
         code(siros_zkp_req_wasm::ZkpPresenter::prepare_composed(stale)),
         "the two entries refuse the stale seed identically"
     );
+}
+
+/// Catches a `vpTokenJson` that reads another shape than `assemble` writes: decision O7 puts the
+/// shape of the nym_auth rulebook's PR #12 on the wire. A real proof of the fixture runs through
+/// the wasm surface, and the `vp_token` carries `assemble`'s bytes unchanged, as the base64url of
+/// RFC 4648 §5 without padding (`zkp_req`, Section 6.1). Node's `Buffer` computes that apart.
+#[wasm_bindgen_test]
+#[ignore = "a real Longfellow proof: run with --release after proving/scripts/fetch-artifacts.sh"]
+pub fn assembles_answer_passes_through_vp_token_json_unchanged() {
+    use serde_json::json;
+    use wasm_bindgen::JsValue;
+
+    let query = query(Some("18+"), true);
+    let data = issue(
+        &Issuer::root(0x11, "Test Document Signer"),
+        &Spec::default(),
+    );
+    let input = json!({
+        "system": NymAuthSystem::LongfellowV1.id().as_str(),
+        "query": query.to_string(),
+        "clientMetadata": client_metadata().to_string(),
+        "credential": data,
+        "seed": SEED.to_vec(),
+        "handover": handover_of(&session(&query, NONCE)),
+        "verifierIdForm": "x509_san_dns",
+        "verifierId": CLIENT_ID,
+    });
+    let presenter = siros_zkp_req_wasm::ZkpPresenter::prepare(
+        js_sys::JSON::parse(&input.to_string()).expect("JSON"),
+    )
+    .expect("the presenter prepares the fixture");
+    let signature = device_signature(Spec::default().device, &presenter.data_to_sign());
+    let job = presenter
+        .job(signature.as_bytes().to_vec())
+        .expect("the job");
+
+    // The v1 circuits, embedded at compile time as the prover retry tests embed them.
+    let circuits = include_bytes!("../../artifacts/longfellow/circuits.zst");
+    let mut provers = siros_zkp_req_wasm::ZkpProvers::new();
+    provers.load_longfellow(circuits).expect("the prover loads");
+    let output = provers.prove_job(&job).expect("the proof");
+    let presentation = presenter.assemble(&output).expect("the presentation");
+
+    let entry = js_sys::Object::new();
+    js_sys::Reflect::set(&entry, &"query_id".into(), &"nym".into()).expect("set query_id");
+    js_sys::Reflect::set(
+        &entry,
+        &"presentations".into(),
+        &js_sys::Array::of1(&js_sys::Uint8Array::from(presentation.as_slice())),
+    )
+    .expect("set presentations");
+    let token = siros_zkp_req_wasm::vp_token_json(js_sys::Array::of1(&entry).into())
+        .expect("the vp_token takes assemble's answer");
+
+    let base64url = js_sys::Function::new_with_args(
+        "bytes",
+        "return Buffer.from(bytes).toString('base64url');",
+    );
+    let expected = base64url
+        .call1(
+            &JsValue::NULL,
+            &js_sys::Uint8Array::from(presentation.as_slice()),
+        )
+        .expect("Buffer encodes")
+        .as_string()
+        .expect("a string");
+    let token: serde_json::Value = serde_json::from_str(&token).expect("JSON");
+    assert_eq!(token, json!({ "nym": [expected] }));
+}
+
+/// The admission of the fixture credential's issuer chain by `query`'s `trusted_authorities`,
+/// against an empty trust store, at `now`: the admission the wasm layer runs.
+fn admission(
+    query: &serde_json::Value,
+    mdoc: &siros_mdoc::stored::StoredMdoc,
+    now: DateTime,
+) -> siros_trust::AdmittedIssuer {
+    let x5chain = mdoc.issuer_auth().x5chain();
+    let chain = siros_trust::IssuerChain::parse(
+        x5chain.first().as_bytes(),
+        x5chain
+            .certificates()
+            .skip(1)
+            .map(siros_openid4vp::wallet::DerCertificate::as_bytes),
+    )
+    .unwrap();
+    let store = siros_trust::TrustStore::parse("[]").unwrap();
+    siros_zkp_catalogues::testing::read_query(query, |query| {
+        siros_trust::AdmittedIssuer::resolve(
+            query,
+            Some(&chain),
+            &store,
+            siros_openid4vp::host::Timestamp(u64::try_from(now.unix()).unwrap()),
+        )
+    })
+    .unwrap()
+    .unwrap()
+}
+
+/// The Handover of `session`'s SessionTranscript `[null, null, Handover]` (OpenID4VP 1.0,
+/// B.2.6), as the host passes it to the presenter.
+fn handover_of(session: &siros_zkp_catalogues::presenter::Session) -> Vec<u8> {
+    match siros_openid4vp::cbor::decode(session.transcript.as_bytes()).unwrap() {
+        siros_openid4vp::cbor::Value::Array(items) => {
+            siros_openid4vp::cbor::encode_deterministic(&items[2]).unwrap()
+        }
+        other => panic!("a SessionTranscript is an array: {other:?}"),
+    }
 }

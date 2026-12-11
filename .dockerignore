@@ -1,6 +1,6 @@
 # The build context for the container images (Dockerfile.headless,
-# engine) needs the workspace source only: Cargo.toml, Cargo.lock and
-# crates/ — everything else here is local state the COPY never reads,
+# engine) needs the workspace source only: Cargo.toml, Cargo.lock,
+# crates/ and xtask/ — everything else here is local state the COPY never reads,
 # and without this file the context ships the multi-GB target/ dir and
 # the git history to the daemon on every build.
 target/

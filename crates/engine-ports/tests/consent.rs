@@ -15,20 +15,25 @@ use serde_json::json;
 /// The mode names, as the Go config parses them: `off`, `warn`,
 /// `enforce` — and the default: the empty configured value is warn
 /// (`Effective()`), so a deployment that configured nothing gets the
-/// check that records and proceeds, never the one that skips.
+/// check that records and proceeds, never the one that skips. Any other
+/// name is refused, as the Go engine refuses it at startup.
 #[test]
 fn the_mode_names_parse_with_warn_as_the_default() {
-    assert_eq!(ConsentCheckMode::parse("warn"), ConsentCheckMode::Warn);
+    assert_eq!(
+        ConsentCheckMode::parse("warn"),
+        Some(ConsentCheckMode::Warn)
+    );
     assert_eq!(
         ConsentCheckMode::parse("enforce"),
-        ConsentCheckMode::Enforce
+        Some(ConsentCheckMode::Enforce)
     );
-    assert_eq!(ConsentCheckMode::parse("off"), ConsentCheckMode::Off);
+    assert_eq!(ConsentCheckMode::parse("off"), Some(ConsentCheckMode::Off));
     assert_eq!(
         ConsentCheckMode::parse(""),
-        ConsentCheckMode::Warn,
+        Some(ConsentCheckMode::Warn),
         "the empty configured value is the default, warn"
     );
+    assert_eq!(ConsentCheckMode::parse("enforced"), None, "a misspelt mode");
 }
 
 /// The registration policy's mode names (issue #194): `off`, `notify`,
@@ -363,12 +368,13 @@ fn the_verified_request_carries_the_wallets_gate_members() {
     let verified = wire
         .get("verified_request")
         .expect("the verified request rides the ask");
-    let members: std::collections::BTreeSet<String> = verified
+    let mut members: Vec<String> = verified
         .as_object()
         .expect("an object")
         .keys()
         .cloned()
         .collect();
+    members.sort_unstable();
     assert_eq!(
         members,
         [
@@ -380,8 +386,7 @@ fn the_verified_request_carries_the_wallets_gate_members() {
             "signature_verification",
             "signed"
         ]
-        .map(str::to_owned)
-        .into(),
+        .map(str::to_owned),
         "the member set matches the wallet's VerifiedRequest readers"
     );
     assert_eq!(
@@ -398,15 +403,16 @@ fn the_verified_request_carries_the_wallets_gate_members() {
     let encryption = wire
         .get("response_encryption")
         .expect("the response encryption rides the ask");
-    let members: std::collections::BTreeSet<String> = encryption
+    let mut members: Vec<String> = encryption
         .as_object()
         .expect("an object")
         .keys()
         .cloned()
         .collect();
+    members.sort_unstable();
     assert_eq!(
         members,
-        ["alg", "enc", "jwk"].map(str::to_owned).into(),
+        ["alg", "enc", "jwk"].map(str::to_owned),
         "the member set matches the wallet's ResponseEncryptionRequest readers"
     );
 }

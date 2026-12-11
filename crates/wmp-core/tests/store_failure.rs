@@ -466,7 +466,7 @@ fn the_file_store_rotation_answers_the_contract_not_the_fallback_trigger() {
     std::fs::create_dir_all(&dir).expect("the temp dir");
     let path = dir.join("sessions.json");
     let path = path.to_str().expect("a UTF-8 path").to_owned();
-    let store = wmp_core::session::FileSessionStore::open(&path);
+    let store = wmp_core::session::FileSessionStore::open(&path).expect("the store opens");
 
     // A session that is not there: the session's own not-found.
     assert_eq!(

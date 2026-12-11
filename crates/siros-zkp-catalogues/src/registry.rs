@@ -8,7 +8,7 @@
 //! The three layers the architecture fixes, as this crate carries them:
 //!
 //! 1. **The primitives** — the raw tools: [`catalogue`](crate::catalogue)'s query rules,
-//!    [`mdoc`](crate::mdoc)'s form, [`attestation`](crate::attestation)'s witness types,
+//!    [`mdoc`](crate::mdoc)'s form, [`attestation`]'s witness types,
 //!    [`verifier_id`](crate::verifier_id)'s derivations, [`prover`](crate::prover)'s job.
 //!    Public, composable.
 //! 2. **The standard pattern** — [`pattern`](crate::pattern): the parameterized flow
@@ -19,15 +19,15 @@
 //!
 //! The registry is the fourth piece, the one the directive adds: the table that names both
 //! **shapes** a rulebook ships in and the dispatch that composes either. The hand-written
-//! modules — [`attestation`](crate::attestation) (the witness chain),
-//! [`presenter`](crate::presenter) (the answer, the statement, the job, the presentation)
+//! modules — [`attestation`] (the witness chain),
+//! [`presenter`] (the answer, the statement, the job, the presentation)
 //! and [`verify`](crate::verify) (the Verifier's checks) — are the **native plugin**: a
 //! rulebook implemented in Rust over the primitives, the escape-hatch form. They stay
 //! in-tree, load-bearing as the equivalence tests' oracle.
 //!
 //! | Entry | Shape | The 80/20 |
 //! | --- | --- | --- |
-//! | [`entry::CONFIG_NYM_AUTH`] (`config nym_auth`) | [`Shape::Config`] | The standard pattern over [`NymAuthRulebook`](crate::rulebook::NymAuthRulebook): the 80% form. **The default** ([`Shape::DEFAULT`]) — validated live as the default (v0.12.0, #198's cutover), and unchanged here. |
+//! | [`entry::CONFIG_NYM_AUTH`] (`config nym_auth`) | [`Shape::Config`] | The standard pattern over [`NymAuthRulebook`]: the 80% form. **The default** ([`Shape::DEFAULT`]) — validated live as the default (v0.12.0, #198's cutover), and unchanged here. |
 //! | [`entry::NATIVE_NYM_AUTH`] (`native nym_auth`) | [`Shape::Native`] | The hand-written chain: the 20% form (the escape hatch), selectable, never the default. |
 //!
 //! Both entries prove the *same* rulebook (nym_auth) over the *same* primitives;
@@ -37,24 +37,25 @@
 //! implementation over the pattern; a native entry is another chain over the primitives.
 //! The dispatch serves both identically.
 //!
-//! The composition points, where [`pattern`] hard-wired its driver and this module selects:
+//! The composition points, where [`pattern`](crate::pattern) hard-wired its driver and this module selects:
 //! the system lookup (`SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>` for the config
 //! shape, [`NymAuthSystem::from_id`] for the native), the query read
 //! ([`grammar::Query::read`](crate::pattern::grammar::Query::read) against
 //! [`NymAuthQuery::from_query`]), the pair ([`OptionView::pair`](crate::pattern::pair::OptionView::pair)
 //! against [`NymAuthOption::pair`](crate::pair::NymAuthOption::pair)), the witness
-//! ([`pattern::witness`] against [`attestation`]), the answer and the statement
-//! ([`pattern::answer`] and [`pattern::present`] against [`presenter`]). The verifier-side
-//! stays per shape ([`verify`](crate::verify) and [`pattern::verify`]): the hosts that
+//! ([`pattern::witness`](crate::pattern::witness) against [`attestation`]), the answer and the statement
+//! ([`pattern::answer`](crate::pattern::answer) and [`pattern::present`](crate::pattern::present) against [`presenter`]). The verifier-side
+//! stays per shape ([`verify`](crate::verify) and [`pattern::verify`](crate::pattern::verify)): the hosts that
 //! verify name their chain as they always did.
 
-use siros_codec::date::DateTime;
-use siros_mdoc::{Mdoc, SigStructure};
+use crate::date::DateTime;
+use siros_mdoc::stored::{SigStructure, StoredMdoc as Mdoc};
 use siros_trust::AdmittedIssuer;
 use siros_zkp_req::{PairRefusal, SystemId, ZkpFormats, ZkpReqQuery};
 
 use crate::attestation::{self, TestedAttestation, UsableAttestation};
 use crate::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
+use crate::layout::{Layout, Selection};
 use crate::outcome::CredentialCode;
 use crate::pair::NymAuthOption;
 use crate::pattern::answer::Answer as ConfigAnswer;
@@ -155,6 +156,9 @@ pub enum Refusal {
     Unanswerable(#[from] presenter::Unanswerable),
     /// The statement does not prepare in the session: the prove error's own code.
     Prove(#[from] ProveError),
+    /// No system reads the credential's layout for the Verifier: the selection's own code
+    /// (`system_not_listed`).
+    Selection(#[from] Selection),
 }
 
 impl Refusal {
@@ -174,6 +178,7 @@ impl Refusal {
             Self::Issuer(issuer) => issuer.code(),
             Self::Unanswerable(unanswerable) => unanswerable.code(),
             Self::Prove(prove) => prove.code(),
+            Self::Selection(selection) => selection.code(),
         }
     }
 }
@@ -293,7 +298,7 @@ impl Prepared {
     /// [`ProveError`]: the signature does not verify (`device_binding`).
     pub fn job(
         &self,
-        device_signature: &siros_codec::signature::Signature,
+        device_signature: &crate::signature::Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         match self {
             Self::Config(prepared) => prepared.job(device_signature),
@@ -324,7 +329,7 @@ impl Prepared {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &siros_codec::signature::Signature,
+        device_signature: &crate::signature::Signature,
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<siros_zkp_req::ZkpPresentation, ProveError> {
         match self {
@@ -360,7 +365,7 @@ pub fn present(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
+    match chain(shape, credential) {
         Shape::Config => {
             let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(system)
                 .ok_or(Refusal::UnknownSystem)?;
@@ -416,7 +421,7 @@ pub fn prepare(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
+    match chain(shape, credential) {
         Shape::Config => {
             let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id())
                 .ok_or(Refusal::UnknownSystem)?;
@@ -440,6 +445,28 @@ pub fn prepare(
             Ok(Prepared::Native(Box::new(prepared)))
         }
     }
+}
+
+/// The chain that composes `credential`: the selected shape for the v1 items, and the native
+/// chain for nym_auth 0.7's layouts, which only it reads.
+fn chain(selected: Shape, credential: &Mdoc) -> Shape {
+    match Layout::of(credential) {
+        Some(Layout::DecoyDigest | Layout::Item) => Shape::Native,
+        Some(Layout::V1Items) | None => selected,
+    }
+}
+
+/// The system that proves over `credential` for the Verifier of `formats`: the first listed
+/// system that reads the credential's layout (nym_auth 0.7, "Systems"). The v1 items select
+/// the v1 systems, the decoy-digest layout the 0.7 system.
+///
+/// # Errors
+///
+/// [`Refusal::Unusable`] with `other_doc_type` for an mdoc that holds no nym_auth attestation,
+/// and [`Refusal::Selection`] when no listed system reads its layout.
+pub fn select(credential: &Mdoc, formats: &ZkpFormats) -> Result<NymAuthSystem, Refusal> {
+    let layout = Layout::of(credential).ok_or(Refusal::Unusable(Unusable::OtherDocType))?;
+    Ok(layout.select(formats)?)
 }
 
 /// The query as the config-driven chain reads it.
