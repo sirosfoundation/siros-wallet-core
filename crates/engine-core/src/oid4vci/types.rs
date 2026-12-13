@@ -79,12 +79,10 @@ impl MetadataType {
     /// The `Accept` header for the first attempt.
     pub fn accept_header(&self) -> &str {
         match self {
-            Self::PreferSigned | Self::RequireSigned => {
-                "application/openid-credential-issuer+jwt, application/json"
-            }
-            Self::PreferUnsigned | Self::RequireUnsigned => {
-                "application/json, application/openid-credential-issuer+jwt"
-            }
+            Self::PreferSigned => "application/openid-credential-issuer+jwt, application/json",
+            Self::RequireSigned => "application/openid-credential-issuer+jwt",
+            Self::PreferUnsigned => "application/json, application/openid-credential-issuer+jwt",
+            Self::RequireUnsigned => "application/json",
             Self::Any => "application/json, application/openid-credential-issuer+jwt, */*",
         }
     }

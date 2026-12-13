@@ -74,49 +74,34 @@ fn captured_key_material(pdp: &CapturingPdp) -> EvaluationRequest {
 
 // ── The JWT fixture builder ──────────────────────────────────────────────────
 
-fn b64url(bytes: &[u8]) -> String {
-    b64url_nopad(bytes)
-}
+/// An `application/jwt` metadata document signed by the leaf key of its x5c
+/// chain (RFC 7515 §4.1.6). Returns the compact JWS and the leaf's base64 DER.
+fn jwt_metadata_document(payload_members: &str) -> (Vec<u8>, String) {
+    use base64::Engine as _;
 
-/// Minimal unpadded base64url (RFC 7515 §2).
-fn b64url_nopad(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[(n >> 6) as usize & 63] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[n as usize & 63] as char);
-        }
-    }
-    out
-}
-
-/// An `application/jwt` metadata document: header.payload.signature, the
-/// header carrying the signer's chain exactly as the #540 issuer serves it
-/// (two DER certificates, RFC 7515 §4.1.6).
-fn jwt_metadata_document(header_members: &str, payload_members: &str) -> Vec<u8> {
-    let header = format!("{{\"alg\":\"ES256\",{header_members}}}");
+    let params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("certificate params");
+    let key_pair = rcgen::KeyPair::generate().expect("P-256 key");
+    let cert = params
+        .self_signed(&key_pair)
+        .expect("self-signed certificate");
+    let leaf = base64::engine::general_purpose::STANDARD.encode(cert.der());
+    let mut private = jose_rs::jwk::pem::jwk_from_pem(&key_pair.serialize_pem())
+        .expect("certificate key imports as a JWK");
+    private.alg = Some("ES256".to_owned());
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.x5c = Some(vec![leaf.clone()]);
     let payload = format!("{{\"credential_issuer\":\"https://issuer.example\",{payload_members}}}");
-    format!(
-        "{}.{}.{}",
-        b64url(header.as_bytes()),
-        b64url(payload.as_bytes()),
-        b64url(b"sig")
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let jwt = jose_rs::jws::compact::sign_with_jwk_options(
+        &private,
+        payload.as_bytes(),
+        &header,
+        &options,
     )
-    .into_bytes()
+    .expect("metadata signs under the certificate key");
+    (jwt.into_bytes(), leaf)
 }
-
-const TWO_CERTS: &str = "\"x5c\":[\"MIIB1zCCAX2gAwIBAgI\",\"MIIB8DCCAX2gAwIBAgI\"]";
 
 // ── The guarantee: the envelope's chain reaches the PDP ─────────────────────
 
@@ -131,7 +116,7 @@ async fn a_jwt_served_document_sends_the_signer_chain_to_the_pdp() {
     // "Accept: application/json" on this issuer returns a body with no
     // signed_metadata, jwks, jwks_uri or mdoc_iacas_uri — the issue's
     // exact issuer. The JWT form carries everything the PDP needs.
-    let document = jwt_metadata_document(TWO_CERTS, "\"credential_endpoint\":\"/credential\"");
+    let (document, leaf) = jwt_metadata_document("\"credential_endpoint\":\"/credential\"");
     let http = FixedHttp {
         status: 200,
         content_type: "application/jwt",
@@ -161,7 +146,7 @@ async fn a_jwt_served_document_sends_the_signer_chain_to_the_pdp() {
     // resource.type=x5c, the form go-trust matches against trusted lists.
     assert_eq!(
         material,
-        serde_json::json!(["MIIB1zCCAX2gAwIBAgI", "MIIB8DCCAX2gAwIBAgI"]),
+        serde_json::json!([leaf]),
         "the JWS header's chain is the key material"
     );
 }
@@ -172,7 +157,7 @@ async fn a_jwt_served_document_sends_the_signer_chain_to_the_pdp() {
 #[tokio::test]
 async fn the_payloads_inline_jwks_wins_over_the_envelope_chain() {
     let jwks = "\"credential_configurations\":{\"pid\":{\"jwks\":{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\"}]}}}";
-    let document = jwt_metadata_document(TWO_CERTS, jwks);
+    let (document, _leaf) = jwt_metadata_document(jwks);
     let http = FixedHttp {
         status: 200,
         content_type: "application/jwt",
