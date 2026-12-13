@@ -37,8 +37,9 @@ RUN bin=target/x86_64-unknown-linux-musl/release/engine-adapter-headless; \
 # never read /etc/ssl. /etc/resolv.conf, /etc/hosts and /dev/urandom
 # are the runtime's mounts.
 # The root set is fixed at build time: a CA change needs a rebuild, and
-# a private CA needs reqwest's rustls-tls-native-roots plus a mounted
-# bundle, not a CA file added here.
+# a private CA needs native-roots TLS features (reqwest
+# rustls-tls-native-roots, ureq native-certs) plus a mounted bundle, not
+# a CA file added here.
 RUN mkdir -p /rootfs/etc /rootfs/tmp /holder-data \
     && echo 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin' > /rootfs/etc/passwd \
     && echo 'nonroot:x:65532:' > /rootfs/etc/group \
