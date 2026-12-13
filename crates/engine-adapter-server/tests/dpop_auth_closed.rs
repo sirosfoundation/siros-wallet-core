@@ -95,6 +95,67 @@ fn request<'a>(session_id: Option<&'a str>) -> ProofRequest<'a> {
     }
 }
 
+// ─── Timestamp arithmetic (RFC 9449 §4.3 step 11) ──────────────────────────
+
+/// Every signed integer is a syntactically valid JSON `iat`; values at the
+/// extremes are timestamp refusals, never arithmetic traps or wrapped cache
+/// expiry times (RFC 9449 §4.3 step 11's acceptable-window requirement).
+#[test]
+fn extreme_timestamps_refuse_without_overflowing() {
+    let alice = identity("ebcore:iso6523:0007:5595421929");
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        i64::MIN,
+        "jti-i64-min",
+    );
+    let jws = proof(
+        &alice.key,
+        std::slice::from_ref(&alice.cert_der),
+        "wmp-proof+jwt",
+        &payload,
+    );
+    let outcome = DpopVerifier::new().verify_session_proof(
+        &jws,
+        &request(None),
+        wmp_core::principal::PrincipalMode::User,
+    );
+    assert_eq!(outcome.unwrap_err(), ProofError::TimestampInvalid);
+
+    // The expiry addition needs the fresh edge, so use the JWK-keyed token
+    // form (which has no certificate validity window) and a matching clock.
+    let public = alice.key.to_public_jwk().to_json().expect("public JWK");
+    let payload = wmp_core::proof::ProofPayload {
+        htm: "POST".to_owned(),
+        htu: "https://engine.test/wmp".to_owned(),
+        iat: i64::MAX - 1,
+        jti: "jti-expiry-overflow".to_owned(),
+        sid: None,
+        ath: None,
+    };
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("dpop+jwt".to_owned());
+    header.jwk = Some(serde_json::from_str(&public).expect("public JWK parses"));
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let jws = jose_rs::jws::compact::sign_with_jwk_options(
+        &alice.key,
+        &payload.canonical_bytes().expect("canonical payload"),
+        &header,
+        &options,
+    )
+    .expect("proof signs");
+    let mut binding = request(None);
+    binding.now = i64::MAX;
+    let outcome = DpopVerifier::new().verify_token_proof(
+        &jws,
+        "token",
+        &engine_adapter_server::token::ValidatedToken::default(),
+        &binding,
+    );
+    assert_eq!(outcome.unwrap_err(), ProofError::TimestampInvalid);
+}
+
 // ─── The mandatory shared jti cache (wmp-core §4.4.8) ───────────────────────
 
 /// The same `jti` twice is a replay (RFC 9449 §4.2, wmp-core §4.4.8):

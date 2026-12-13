@@ -409,7 +409,8 @@ impl DpopVerifier {
         }
         // wmp-core §8.5.1's tolerance and RFC 9449 §4.3 step 11: the
         // proof is fresh.
-        if (request.now - payload.iat).abs() > CLOCK_SKEW_SECS {
+        let timestamp_delta = (i128::from(request.now) - i128::from(payload.iat)).abs();
+        if timestamp_delta > i128::from(CLOCK_SKEW_SECS) {
             return Err(ProofError::TimestampInvalid);
         }
         // RFC 9449 §4.3's `jti` (§4.2: unique within the validity
@@ -418,10 +419,11 @@ impl DpopVerifier {
         // one behind the shared seam, and a consultation that fails
         // refuses the request (503), never a proof accepted unchecked.
         // Last, so that only an otherwise valid proof consumes its jti.
-        match self
-            .cache
-            .seen(&payload.jti, payload.iat + JTI_RETENTION_SECS)
-        {
+        let expires_at = payload
+            .iat
+            .checked_add(JTI_RETENTION_SECS)
+            .ok_or(ProofError::TimestampInvalid)?;
+        match self.cache.seen(&payload.jti, expires_at) {
             Ok(false) => {}
             Ok(true) => return Err(ProofError::Replay),
             Err(_) => return Err(ProofError::CacheUnavailable),
