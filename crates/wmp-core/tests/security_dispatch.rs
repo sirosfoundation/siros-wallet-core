@@ -217,10 +217,7 @@ fn a_foreign_principal_cannot_supply_another_sessions_flow_outcome() {
             unknown["error"]["data"]["capability"]
         );
         assert_eq!(foreign["error"]["data"]["session_id"], session);
-        assert_eq!(
-            unknown["error"]["data"]["session_id"],
-            "ses-never-existed"
-        );
+        assert_eq!(unknown["error"]["data"]["session_id"], "ses-never-existed");
         assert_eq!(
             foreign.pointer("/error/code"),
             Some(&json!(ERR_SESSION_NOT_FOUND))
