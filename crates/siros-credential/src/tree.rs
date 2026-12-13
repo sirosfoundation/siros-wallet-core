@@ -43,8 +43,7 @@ impl fmt::Debug for ClaimTree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClaimTree")
             .field("format", &self.format)
-            .field("claims", &self.to_cbor())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -118,8 +117,8 @@ impl TreeError {
 }
 
 impl ClaimTree {
-    /// The claims of `credential`: an SD-JWT VC's processed payload, every member of every
-    /// object and every issued array position, or an mdoc's namespaces with their elements.
+    /// The registration-safe claims of `credential`: an SD-JWT VC's processed payload or an
+    /// mdoc's namespaces, with every nym_auth undisclosable attribute removed (K1, R-G6).
     ///
     /// # Errors
     ///
@@ -145,10 +144,19 @@ impl ClaimTree {
                     .collect::<Result<_, TreeError>>()?,
             ),
         };
-        Ok(Self {
+        let tree = Self {
             format: credential.format(),
             root,
-        })
+        };
+        // K1/R-G6: the registration projection is safe by construction.
+        // The nym_auth rulebook's undisclosable attributes never cross into
+        // a serializable picker tree, even when a caller does not remember
+        // the optional `without` pass.
+        if crate::NYM_AUTH_ATTESTATION_TYPES.contains(&credential.credential_type().as_str()) {
+            Ok(tree.without(&crate::NYM_AUTH_UNDISCLOSABLE))
+        } else {
+            Ok(tree)
+        }
     }
 
     /// The tree without the claims named `names`: an SD-JWT VC's top-level claims, or an mdoc's

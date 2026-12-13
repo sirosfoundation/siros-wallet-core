@@ -16,7 +16,7 @@ mod rule;
 pub use rule::{CatalogueRule, ContextFault, ParamFault};
 
 /// The `docType` and namespace of the ISO/IEC 18013-5 form.
-pub const MDOC_DOCTYPE: &str = "eu.europa.ec.eudi.nym_auth.1";
+pub use siros_credential::NYM_AUTH_MDOC_DOCTYPE as MDOC_DOCTYPE;
 /// [`MDOC_DOCTYPE`], typed.
 #[must_use]
 pub fn nym_auth_doc_type() -> DocType {
@@ -24,15 +24,15 @@ pub fn nym_auth_doc_type() -> DocType {
 }
 
 /// The schema identifier of the `bbs_cd` form.
-pub const BBS_SCHEMA_ID: &str = "eu.europa.ec.eudi.nym_auth.bbs.1";
+pub use siros_credential::NYM_AUTH_BBS_SCHEMA_ID as BBS_SCHEMA_ID;
 
 /// The types of the nym_auth attestations: the `docType` of the ISO/IEC 18013-5 form and the
 /// schema identifier of the `bbs_cd` form. No query but `zkp_req` discloses their attributes.
-pub const ATTESTATION_TYPES: [&str; 2] = [MDOC_DOCTYPE, BBS_SCHEMA_ID];
+pub use siros_credential::NYM_AUTH_ATTESTATION_TYPES as ATTESTATION_TYPES;
 
 /// The attributes of a nym_auth attestation that nothing discloses: the commitments, the seed
-/// and the birth date (R-G6).
-pub const UNDISCLOSABLE: [&str; 4] = ["ssc", "psc", "secret_seed", "birth_date"];
+/// and the birth date (R-G6). The registration projection enforces the same list.
+pub use siros_credential::NYM_AUTH_UNDISCLOSABLE as UNDISCLOSABLE;
 
 /// The form of the attestation a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
