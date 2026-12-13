@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
+use axum::middleware::Next;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -19,6 +21,7 @@ use wmp_core::session::{Session, SessionStore};
 use wmp_core::types::Metadata;
 use wmp_core::version::VERSION;
 
+use crate::admin_auth::{AdminAuth, AdminScope};
 use crate::store::{SealedStore, StoredRecord};
 use crate::wscd::Wscd;
 
@@ -34,6 +37,7 @@ fn internal(text: String) -> ApiError {
 /// The shared state the routes see.
 #[derive(Clone)]
 pub struct Api {
+    pub auth: Arc<AdminAuth>,
     pub server: Arc<EngineServer>,
     pub store: Arc<SealedStore>,
     pub wscd: Arc<Wscd>,
@@ -59,19 +63,48 @@ pub struct Api {
     pub session_id: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 
+type AuthLayer = (Arc<AdminAuth>, AdminScope);
+
+async fn authorize(
+    State((auth, scope)): State<AuthLayer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match auth.authorize(request.headers(), scope) {
+        Ok(()) => next.run(request).await,
+        Err(status) => (status, "the admin request is not authorized").into_response(),
+    }
+}
+
 pub fn router(api: Api) -> Router {
+    let read =
+        axum::middleware::from_fn_with_state((api.auth.clone(), AdminScope::Read), authorize);
+    let write =
+        axum::middleware::from_fn_with_state((api.auth.clone(), AdminScope::Write), authorize);
+    let sign_auth =
+        axum::middleware::from_fn_with_state((api.auth.clone(), AdminScope::Sign), authorize);
+    let join_auth =
+        axum::middleware::from_fn_with_state((api.auth.clone(), AdminScope::Join), authorize);
+    let present_auth =
+        axum::middleware::from_fn_with_state((api.auth.clone(), AdminScope::Present), authorize);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/status", get(status))
-        .route("/keys/generate", post(generate_key))
-        .route("/keys/sign", post(sign))
+        .route("/status", get(status).layer(read.clone()))
+        .route(
+            "/keys/generate",
+            post(generate_key).layer(sign_auth.clone()),
+        )
+        .route("/keys/sign", post(sign).layer(sign_auth))
         .route(
             "/store/credentials",
-            get(list_credentials).post(put_credential),
+            get(list_credentials)
+                .layer(read.clone())
+                .post(put_credential)
+                .layer(write),
         )
-        .route("/join", post(join))
-        .route("/present", post(present))
-        .route("/flows/{flow_id}/events", get(flow_events))
+        .route("/join", post(join).layer(join_auth))
+        .route("/present", post(present).layer(present_auth))
+        .route("/flows/{flow_id}/events", get(flow_events).layer(read))
         .with_state(api)
 }
 
@@ -186,6 +219,111 @@ async fn put_credential(
     ))
 }
 
+const MAX_JOIN_RESPONSE_BYTES: usize = 256 * 1024;
+
+fn bad_request(text: String) -> ApiError {
+    (axum::http::StatusCode::BAD_REQUEST, text)
+}
+
+fn same_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+struct ValidatedRelay {
+    url: reqwest::Url,
+    host: String,
+    addresses: Vec<std::net::SocketAddr>,
+}
+
+fn is_public_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_broadcast()
+                && !ip.is_documentation()
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && a != 0
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (18..=19).contains(&b))
+                && !(a == 192 && b == 0)
+                && a < 224
+        }
+        std::net::IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return is_public_address(std::net::IpAddr::V4(mapped));
+            }
+            let [a, b, _, _, _, _, _, _] = ip.segments();
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_multicast()
+                && !ip.is_unique_local()
+                && !ip.is_unicast_link_local()
+                && !(a == 0x2001 && b == 0x0db8)
+        }
+    }
+}
+
+/// Parses and pins a relay destination before any request is built. The
+/// configured origin is the sole relay-token audience; an invitation that
+/// selects another origin is refused rather than forwarding that credential.
+async fn validated_relay(api: &Api, invitation_relay: &str) -> Result<ValidatedRelay, ApiError> {
+    let configured = reqwest::Url::parse(&api.relay_url)
+        .map_err(|error| bad_request(format!("the configured relay is invalid: {error}")))?;
+    let backend = if invitation_relay.is_empty() {
+        configured.clone()
+    } else {
+        reqwest::Url::parse(invitation_relay)
+            .map_err(|error| bad_request(format!("the invitation relay is invalid: {error}")))?
+    };
+    if !same_origin(&configured, &backend) {
+        return Err(bad_request(
+            "the invitation relay is outside the configured relay-token audience".to_owned(),
+        ));
+    }
+    if backend.scheme() != "https" || !backend.username().is_empty() || backend.password().is_some()
+    {
+        return Err(bad_request(
+            "the relay must be HTTPS without userinfo".to_owned(),
+        ));
+    }
+    let host = backend
+        .host_str()
+        .ok_or_else(|| bad_request("the relay has no host".to_owned()))?
+        .to_owned();
+    let port = backend
+        .port_or_known_default()
+        .ok_or_else(|| bad_request("the relay has no port".to_owned()))?;
+    let addresses = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|error| bad_request(format!("the relay does not resolve: {error}")))?
+            .collect::<Vec<_>>()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !is_public_address(address.ip()))
+    {
+        return Err(bad_request(
+            "the relay resolves to a loopback, private, link-local, or other non-public address"
+                .to_owned(),
+        ));
+    }
+    Ok(ValidatedRelay {
+        url: backend,
+        host,
+        addresses,
+    })
+}
+
 /// The join surface: consume the relay's invitation (the `wmp://invite`
 /// URI), creating the session on the minting backend — the group this
 /// holder presents into.
@@ -200,18 +338,10 @@ async fn join(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let invitation = parse_invitation_uri(&body.invitation_uri)
         .map_err(|e| internal(format!("the invitation does not parse: {e}")))?;
-    // The minting backend the invitation names is where the session
-    // lives; this holder's configured relay is the fallback when the
-    // invite carries none. BOTH name the full endpoint URL
-    // (wmp-invitation 2.2: the invitation's relay field IS the
-    // endpoint) — the round's live finding, 2026-12-04: appending
-    // /wmp to the invitation's own URL posted /wmp/wmp and the engine
-    // answered a 404 the holder then failed to parse.
-    let backend = if invitation.relay.is_empty() {
-        api.relay_url.clone()
-    } else {
-        invitation.relay.clone()
-    };
+    // wmp-invitation 2.2 names the full endpoint. Its origin must remain
+    // inside the configured relay-token audience, and its resolved addresses
+    // are pinned after the public-address policy succeeds.
+    let backend = validated_relay(&api, &invitation.relay).await?;
     // The join's create, in the shape the engine's negotiation contract
     // accepts (the round's live finding, 2026-12-04: the bare default
     // answered -32602 — the empty `wmp.version` is not a MAJOR.MINOR
@@ -238,31 +368,48 @@ async fn join(
         invitation_nonce: invitation.nonce.clone(),
         ..SessionCreateParams::default()
     };
-    let mut request = reqwest::Client::new()
-        .post(backend.trim_end_matches('/'))
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "wmp.session.create",
-            "params": params,
-        }));
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .resolve_to_addrs(&backend.host, &backend.addresses)
+        .build()
+        .map_err(|error| internal(format!("the join client does not build: {error}")))?;
+    let mut request = client.post(backend.url.clone()).json(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "wmp.session.create",
+        "params": params,
+    }));
+    // validated_relay proved the destination origin is exactly the
+    // configured token audience. A different invitation origin never gets
+    // this header because it is refused before request construction.
     if let Some(token) = &api.relay_token {
         request = request.bearer_auth(token);
     }
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|e| internal(format!("the join's session.create failed: {e}")))?;
     let status = response.status();
-    let body: serde_json::Value = response
-        .json()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
+        .map_err(|e| internal(format!("the join answer is unreadable: {e}")))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_JOIN_RESPONSE_BYTES {
+            return Err(internal("the join answer exceeds 256 KiB".to_owned()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| internal(format!("the join answer is unreadable: {e}")))?;
     if !status.is_success() {
         return Err(internal(format!("the join answered {status}: {body}")));
     }
     let answer = json!({
-        "backend": backend,
+        "backend": backend.url.as_str(),
         "session": body.get("result").cloned().unwrap_or(body.clone()),
     });
     *api.joined.lock().await = Some(answer.clone());

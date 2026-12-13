@@ -32,6 +32,7 @@ async fn the_present_passes_the_capability_gate_and_its_events_replay() {
     // gate (-31005) the sessionless shape answered.
     let refused = client
         .post(format!("{base}/present"))
+        .bearer_auth(support::admin_token("present"))
         .json(&serde_json::json!({ "request_uri": "http://127.0.0.1:1/absent" }))
         .send()
         .await
@@ -56,6 +57,7 @@ async fn the_present_passes_the_capability_gate_and_its_events_replay() {
     // /status surfaces it.
     let status: Value = client
         .get(format!("{base}/status"))
+        .bearer_auth(support::admin_token("read"))
         .send()
         .await
         .expect("the status answers")
@@ -73,6 +75,7 @@ async fn the_present_passes_the_capability_gate_and_its_events_replay() {
     // holds at least that step for this flow under this session.
     let events: Value = client
         .get(format!("{base}/flows/{flow_id}/events"))
+        .bearer_auth(support::admin_token("read"))
         .send()
         .await
         .expect("the events route answers")
