@@ -40,7 +40,7 @@
   },
   "vp_token": {
     "nym_attestation": [
-      "pGlzeXN0ZW1faWR4I3VybjpjaXJjdWl0czpsb25nZmVsbG93Om55bV9hdXRoOnYxbXByb29mX2JhY2tlbmRzbG9uZ2ZlbGxvdy1saWJ6ay12MWVwcm9vZkL__2dyZXN1bHRzomNueW1YIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fbWFnZS1yYW5nZS0xMjP1"
+      "pGVwcm9vZkL__2dyZXN1bHRzomNueW1YIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fbWFnZS1yYW5nZS0xMjP1aXN5c3RlbV9pZHgjdXJuOmNpcmN1aXRzOmxvbmdmZWxsb3c6bnltX2F1dGg6djFtcHJvb2ZfYmFja2VuZHNsb25nZmVsbG93LWxpYnprLXYx"
     ]
   },
   "expect": {

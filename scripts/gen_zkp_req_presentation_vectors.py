@@ -31,7 +31,10 @@ def uint(n): return head(0, n)
 def bstr(b): return head(2, len(b)) + b
 def tstr(s): return head(3, len(s.encode())) + s.encode()
 def arr(items): return head(4, len(items)) + b"".join(items)
-def mp(pairs): return head(5, len(pairs)) + b"".join(k + v for k, v in pairs)
+def mp(pairs):
+    # RFC 8949 §4.2.1: bytewise lexicographic deterministic key order.
+    pairs = sorted(pairs, key=lambda pair: pair[0])
+    return head(5, len(pairs)) + b"".join(k + v for k, v in pairs)
 def tag(n, item): return head(6, n) + item
 TRUE, FALSE, NULL = b"\xf5", b"\xf4", b"\xf6"
 def tdate(s): return tag(0, tstr(s))
