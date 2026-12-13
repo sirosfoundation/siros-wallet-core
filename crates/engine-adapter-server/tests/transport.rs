@@ -604,6 +604,7 @@ async fn serve_once(document: &'static str) -> String {
 }
 
 async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec<u8>) {
+    let session = create_session(server).await;
     post_wmp(
         server,
         &serde_json::json!({
@@ -614,7 +615,7 @@ async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec
                 // Core 3.2's no-session rule (spec #80): a resolve names
                 // its session on the binding. The vctm resolver never
                 // reads it — the routing rule demands it.
-                "wmp": { "version": "0.1", "session_id": "ses-resolve" },
+                "wmp": { "version": "0.1", "session_id": session },
                 "type": "vctm",
                 "uri": uri,
             }
@@ -674,6 +675,31 @@ async fn a_vctm_resolution_of_an_empty_uri_answers_32602() {
             .pointer("/error/code")
             .and_then(serde_json::Value::as_i64),
         Some(-32602)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vctm_resolution_requires_the_session_owner() {
+    let server = test_server();
+    let session = create_session(&server).await;
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "foreign-resolve",
+        "method": "wmp.resolve",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session },
+            "type": "vctm",
+            "uri": "http://127.0.0.1/private-metadata"
+        }
+    })
+    .to_string();
+    let (status, body) = post_wmp_as(&server, "foreign-principal", &body).await;
+    assert_eq!(status, StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&serde_json::json!(-31000)),
+        "a routing identifier grants no fetch authority: {response}"
     );
 }
 

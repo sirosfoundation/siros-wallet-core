@@ -24,6 +24,9 @@ pub struct ServerHttpClient {
     /// server; the fetches refuse through the empty client by name).
     client: Option<reqwest::Client>,
     allow_plaintext: bool,
+    /// Loopback fixtures only, and only in an explicit test-utils build with
+    /// the already-explicit development bearer mode. Production never sets it.
+    allow_private_for_tests: bool,
 }
 
 impl ServerHttpClient {
@@ -42,6 +45,10 @@ impl ServerHttpClient {
                 env!("CARGO_PKG_VERSION"),
                 " (+https://github.com/sirosfoundation/siros-wallet-core)"
             ))
+            // Redirects are executed manually so every hop is resolved and
+            // pinned through the same address policy as the initial URL.
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .timeout(std::time::Duration::from_secs(30))
             .build();
         if let Err(err) = &client {
@@ -57,6 +64,135 @@ impl ServerHttpClient {
         Self {
             client: client.ok(),
             allow_plaintext: config.allow_plaintext,
+            allow_private_for_tests: cfg!(feature = "test-utils")
+                && config.dev_no_as_trust_raw_bearer,
+        }
+    }
+
+    /// Executes the request with one DNS resolution and one pinned connection
+    /// candidate set per hop. DNS is never consulted again without rechecking
+    /// every resulting address, which closes the check/dial rebinding gap.
+    async fn send_inner(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        if self.client.is_none() {
+            return Err(HttpError::Transport(
+                "the HTTP client is not built (the startup log names the failure)".to_owned(),
+            ));
+        }
+        let mut method = reqwest::Method::from_bytes(request.method.as_bytes())
+            .map_err(|_| HttpError::Transport("invalid method".to_owned()))?;
+        let mut url = checked_url(
+            &request.url,
+            request.allow_plaintext || self.allow_plaintext,
+        )?;
+        let mut headers = request.headers.clone();
+        let mut body = request.body.clone();
+        let mut followed = 0usize;
+
+        loop {
+            let addresses = resolved_public_addresses(&url, self.allow_private_for_tests).await?;
+            let host = url.host_str().ok_or(HttpError::Refused)?;
+            let client = reqwest::Client::builder()
+                .use_rustls_tls()
+                .user_agent(concat!(
+                    "SIROS-Wallet-Engine/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (+https://github.com/sirosfoundation/siros-wallet-core)"
+                ))
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .resolve_to_addrs(host, &addresses)
+                .timeout(std::time::Duration::from_millis(request.timeout_ms))
+                .build()
+                .map_err(|err| HttpError::Transport(err.to_string()))?;
+            let mut builder = client.request(method.clone(), url.clone());
+            for (name, value) in &headers {
+                builder = builder.header(name, value);
+            }
+            if !body.is_empty() {
+                builder = builder.body(body.clone());
+            }
+            let response = builder
+                .send()
+                .await
+                .map_err(|err| HttpError::Transport(err.to_string()))?;
+
+            let Some(location) = redirect_location(&response) else {
+                let status = response.status().as_u16();
+                let headers = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value
+                            .to_str()
+                            .ok()
+                            .map(|value| (name.to_string(), value.to_owned()))
+                    })
+                    .collect();
+                let body = read_body_bounded(response, request.max_response_bytes).await?;
+                return Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                });
+            };
+            if request.redirects == engine_ports::RedirectPolicy::None {
+                let status = response.status().as_u16();
+                let headers = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value
+                            .to_str()
+                            .ok()
+                            .map(|value| (name.to_string(), value.to_owned()))
+                    })
+                    .collect();
+                let body = read_body_bounded(response, request.max_response_bytes).await?;
+                return Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                });
+            }
+            let engine_ports::RedirectPolicy::Max(max) = &request.redirects else {
+                return Err(HttpError::Refused);
+            };
+            if followed >= *max {
+                return Err(HttpError::Refused);
+            }
+            followed = followed.checked_add(1).ok_or(HttpError::Refused)?;
+
+            let next = url.join(location).map_err(|_| HttpError::Refused)?;
+            let next = checked_url(
+                next.as_str(),
+                request.allow_plaintext || self.allow_plaintext,
+            )?;
+            if cross_origin(&url, &next) {
+                headers.retain(|(name, _)| {
+                    !matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "authorization" | "proxy-authorization" | "cookie"
+                    )
+                });
+            }
+            let status = response.status();
+            let get_redirect = (status == reqwest::StatusCode::SEE_OTHER
+                && method != reqwest::Method::HEAD)
+                || (matches!(
+                    status,
+                    reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::FOUND
+                ) && method == reqwest::Method::POST);
+            if get_redirect {
+                method = reqwest::Method::GET;
+                body.clear();
+                headers.retain(|(name, _)| {
+                    !matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "content-length" | "content-type"
+                    )
+                });
+            }
+            url = next;
         }
     }
 }
@@ -64,76 +200,142 @@ impl ServerHttpClient {
 #[async_trait::async_trait]
 impl HttpClient for ServerHttpClient {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        // Enforce the address policy: refuse private, loopback, link-local
-        // and cloud-metadata addresses at dial time, on every redirect hop.
-        // reqwest's redirect policy handles the hops; the address check is
-        // the adapter's job.
-        if !request.allow_plaintext && !self.allow_plaintext {
-            if let Some(scheme) = request.url.split(':').next() {
-                if scheme != "https" {
-                    return Err(HttpError::Refused);
-                }
-            }
+        let timeout = std::time::Duration::from_millis(request.timeout_ms);
+        match tokio::time::timeout(timeout, self.send_inner(request)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(HttpError::Transport("request timed out".to_owned())),
         }
-
-        // The client that never built refuses by name (issue #237): the
-        // startup log carries the build failure, and the fetch says what
-        // it could not do.
-        let Some(client) = self.client.as_ref() else {
-            return Err(HttpError::Transport(
-                "the HTTP client is not built (the startup log names the failure)".to_owned(),
-            ));
-        };
-
-        let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .map_err(|_| HttpError::Transport("invalid method".to_owned()))?;
-
-        let mut builder = client
-            .request(method, &request.url)
-            .timeout(std::time::Duration::from_millis(request.timeout_ms));
-
-        for (name, value) in &request.headers {
-            builder = builder.header(name, value);
-        }
-
-        if !request.body.is_empty() {
-            builder = builder.body(request.body.clone());
-        }
-
-        let response = builder
-            .send()
-            .await
-            .map_err(|err| HttpError::Transport(err.to_string()))?;
-
-        let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|v| (name.to_string(), v.to_owned()))
-            })
-            .collect();
-
-        // Bound the response size: read at most one byte past the declared
-        // limit, and refuse the response if it exceeded the limit.
-        let body = response
-            .bytes()
-            .await
-            .map_err(|err| HttpError::Transport(err.to_string()))?;
-
-        if body.len() > request.max_response_bytes {
-            return Err(HttpError::Refused);
-        }
-
-        Ok(HttpResponse {
-            status,
-            headers,
-            body: body.to_vec(),
-        })
     }
+}
+
+/// Parses one outbound HTTP(S) URL and rejects userinfo and unsupported
+/// schemes before DNS or connection work (RFC 3986 §3.2.1; the engine-ports
+/// `HttpRequest` network contract).
+fn checked_url(text: &str, allow_plaintext: bool) -> Result<reqwest::Url, HttpError> {
+    let url = reqwest::Url::parse(text).map_err(|_| HttpError::Refused)?;
+    let scheme = url.scheme();
+    if (scheme != "https" && !(allow_plaintext && scheme == "http"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().is_none()
+    {
+        return Err(HttpError::Refused);
+    }
+    Ok(url)
+}
+
+/// Resolves and validates every candidate. The returned addresses are pinned
+/// into reqwest, so a second DNS answer cannot swap in a private destination.
+async fn resolved_public_addresses(
+    url: &reqwest::Url,
+    allow_private_for_tests: bool,
+) -> Result<Vec<std::net::SocketAddr>, HttpError> {
+    let host = url.host_str().ok_or(HttpError::Refused)?;
+    let port = url.port_or_known_default().ok_or(HttpError::Refused)?;
+    let host_ip = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse::<std::net::IpAddr>()
+        .ok();
+    let addresses = if let Some(ip) = host_ip {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|err| HttpError::Transport(err.to_string()))?
+            .collect::<Vec<_>>()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !allow_private_for_tests && !publicly_routable(address.ip()))
+    {
+        return Err(HttpError::Refused);
+    }
+    Ok(addresses)
+}
+
+/// A conservative global-unicast policy. IPv4 special-purpose, private,
+/// loopback, link-local, shared/CGNAT, benchmarking, documentation, multicast
+/// and reserved ranges are denied. IPv6 is limited to the global-unicast
+/// 2000::/3 allocation; IPv4-mapped addresses inherit the IPv4 policy.
+fn publicly_routable(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => publicly_routable_v4(ip),
+        std::net::IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return publicly_routable_v4(mapped);
+            }
+            let [first, ..] = ip.segments();
+            first & 0xe000 == 0x2000
+        }
+    }
+}
+
+fn publicly_routable_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(a == 0
+        || a == 10
+        || a == 127
+        || a >= 224
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113))
+}
+
+fn cross_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
+    left.scheme() != right.scheme()
+        || left.host_str() != right.host_str()
+        || left.port_or_known_default() != right.port_or_known_default()
+}
+
+fn redirect_location(response: &reqwest::Response) -> Option<&str> {
+    if !matches!(
+        response.status(),
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    ) {
+        return None;
+    }
+    response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .filter(|location| !location.is_empty())
+}
+
+/// Streams at most the declared response budget plus the chunk that crosses
+/// it. Dropping the response on refusal aborts the remainder; no full-body
+/// `bytes()`/`json()` buffering happens before the cap.
+async fn read_body_bounded(
+    response: reqwest::Response,
+    max_response_bytes: usize,
+) -> Result<Vec<u8>, HttpError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_response_bytes as u64)
+    {
+        return Err(HttpError::Refused);
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|err| HttpError::Transport(err.to_string()))?;
+    if body.len() > max_response_bytes {
+        return Err(HttpError::Refused);
+    }
+    Ok(body.to_vec())
 }
 
 // ─── Clock: the system clock ──────────────────────────────────────────────
@@ -552,6 +754,10 @@ impl Host for RemoteHost {
 
 // ─── Pdp: the backend proxy ───────────────────────────────────────────────
 
+/// AuthZEN responses are small policy documents, not arbitrary downloads.
+/// Stream them under a hard cap and the client's 30-second total timeout.
+const PDP_MAX_RESPONSE_BYTES: usize = 1 << 20;
+
 /// The PDP through the backend's proxy: `/v1/evaluate` and `/v1/resolve`.
 /// What the SDK's `BackendProxy` Pdp port talks to when the engine is
 /// remote; what the server adapter talks to when the engine is the
@@ -574,7 +780,11 @@ impl BackendProxyPdp {
     /// engine fails closed. `pdp_token` is the bearer the proxy's
     /// routes validate (an AS-issued token with `tac` covering `r`).
     pub fn new(config: &Config) -> Self {
-        let client = reqwest::Client::builder().use_rustls_tls().build();
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
         if let Err(err) = &client {
             // #237's `unwrap_or_default()` family: the default client is
             // reqwest's `Client::new()` — an `expect` — so the failure is
@@ -662,10 +872,11 @@ impl Pdp for BackendProxyPdp {
         }
         // The AuthZEN response: {decision, context} — the engine's
         // EvaluationResponse {trusted, decision, context}.
-        let answer: serde_json::Value = response
-            .json()
+        let body = read_body_bounded(response, PDP_MAX_RESPONSE_BYTES)
             .await
             .map_err(|err| PdpError::Error(err.to_string()))?;
+        let answer: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|err| PdpError::Error(err.to_string()))?;
         Ok(EvaluationResponse {
             trusted: answer
                 .get("decision")
@@ -725,10 +936,11 @@ impl Pdp for BackendProxyPdp {
                 response.status()
             )));
         }
-        let answer: serde_json::Value = response
-            .json()
+        let body = read_body_bounded(response, PDP_MAX_RESPONSE_BYTES)
             .await
             .map_err(|err| PdpError::Error(err.to_string()))?;
+        let answer: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|err| PdpError::Error(err.to_string()))?;
         Ok(ResolveResponse {
             // The resolved document rides context.trust_metadata (the
             // backend's composite resolve response); a plain PDP's own

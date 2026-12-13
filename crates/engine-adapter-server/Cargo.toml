@@ -47,7 +47,7 @@ ureq = { version = "2", features = ["json"] }
 kryptering = { version = "0.7", default-features = false, features = [
     "rustcrypto",
 ], optional = true }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"], default-features = false }
 parking_lot = "0.12"
 async-trait = "0.1"
 thiserror = { workspace = true }
@@ -75,6 +75,10 @@ rcgen = "0.14"
 tokio = { version = "1", features = ["test-util", "macros"] }
 
 [features]
+# Integration-test-only loopback fixtures. Never enable in a deployed build:
+# together with the explicit dev bearer mode this permits local issuer/PDP
+# fixtures while the default HTTP client still refuses every private address.
+test-utils = []
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment
 # backs the event log with a shared store - a Valkey server (the
 # RESP-compatible open source store) via fred. The memory log stays the

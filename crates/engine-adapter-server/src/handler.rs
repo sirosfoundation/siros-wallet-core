@@ -845,11 +845,17 @@ impl Handler for EngineHandler {
     /// answers `-32601`.
     fn resolve(
         &self,
-        _ctx: &RequestContext,
+        ctx: &RequestContext,
         params: &ResolveParams,
     ) -> Result<ResolveResult, HandlerError> {
         if params.r#type != RESOLVE_TYPE_VCTM {
             return Err(RpcError::code(ERR_METHOD_NOT_FOUND).into());
+        }
+        // Fetch authorization rests on session ownership, never knowledge of
+        // the session identifier (wmp-core §8.7.1). This gate runs before any
+        // caller-controlled URL reaches the outbound HTTP port.
+        if self.callers_session(ctx, &params.wmp.session_id)?.is_none() {
+            return Err(self.ownership_refusal(ctx));
         }
         if params.uri.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
