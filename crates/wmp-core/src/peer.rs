@@ -7,11 +7,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use rustc_hash::FxHashMap;
 use serde_json::value::RawValue;
 
-use crate::context::RequestContext;
+use crate::context::{RequestContext, SessionAccess};
 use crate::error::{
-    RpcError, ERR_CAPABILITY_NOT_SUPPORTED, ERR_FLOW_ERROR, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS,
-    ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_NOT_AUTHORIZED, ERR_PARSE_ERROR,
-    ERR_PARTICIPANT_NOT_FOUND, ERR_SESSION_EXPIRED, ERR_SESSION_NOT_FOUND,
+    RpcError, ERR_CAPABILITY_NOT_SUPPORTED, ERR_ENCRYPTION_REQUIRED, ERR_FLOW_ERROR,
+    ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
+    ERR_NOT_AUTHORIZED, ERR_PARSE_ERROR, ERR_PARTICIPANT_NOT_FOUND, ERR_SESSION_EXPIRED,
+    ERR_SESSION_NOT_FOUND,
 };
 use crate::handler::{Handler, HandlerError};
 use crate::jsonrpc::{
@@ -334,11 +335,20 @@ impl Peer {
         // not read as "no session" (#228).
         let ctx = match self.enrich_context(&ctx, &request) {
             Ok(ctx) => ctx,
+            Err(HandlerError::Rpc(err)) => {
+                if request.is_notification() {
+                    return Ok(None);
+                }
+                return self.respond(&new_error_response(request.id.clone(), err));
+            }
             Err(_) => {
+                if request.is_notification() {
+                    return Ok(None);
+                }
                 return self.respond(&new_error_response(
                     request.id.clone(),
                     RpcError::code(ERR_INTERNAL_ERROR),
-                ))
+                ));
             }
         };
         let params = params_value(&request)?;
@@ -400,64 +410,71 @@ impl Peer {
             .or_else(|| self.handler.session_store())
     }
 
-    /// Adds the sender and the session named in the request's `wmp`
-    /// metadata to the context. The sender stays an unauthenticated claim;
-    /// the session does not: a request that carries an authenticated
-    /// principal resolves the session only when the principal owns it
-    /// (#275) — the single ownership gate of
-    /// [`crate::session::owned_session`] — so a session owned by another
-    /// principal stays as unresolvable here as one the store does not hold
-    /// (wmp-core §8.7.1), and the dispatch below answers it with the
-    /// session's own semantics. A request that carries no principal keeps
-    /// the legacy resolution: deployments that authorize at their own
-    /// transport answer for this themselves.
+    /// Resolves the request's session context before any middleware, profile,
+    /// or flow-registry operation. External session-scoped dispatches must
+    /// resolve an authenticated session they own; foreign, anonymous, and
+    /// unknown sessions all take the same `-31000` path and notifications are
+    /// dropped (wmp-core §8.7.1, wmp-transport §4.3.1). A trusted in-process
+    /// caller must explicitly opt into [`SessionAccess::TrustedInProcess`].
     ///
-    /// A store that cannot answer fails the request (#228): a session read
-    /// that errors must not read as "no session" — the flow-start gate
-    /// answers `-31000` for a session that does not resolve, and the
-    /// clients' session-loss recovery re-creates the session on exactly
-    /// that code (the gdc 2026-11-17 class), so the outage answers
-    /// `-32603` instead (wmp-core §3.8).
+    /// The authenticated principal, not the envelope, determines `ctx.sender`.
+    /// A non-empty envelope sender that disagrees is refused (wmp-core §5.1).
+    /// Store failures remain distinguishable from an unknown session and answer
+    /// `-32603` (wmp-core §3.8).
     fn enrich_context(
         &self,
         ctx: &RequestContext,
         request: &Request,
     ) -> Result<RequestContext, HandlerError> {
-        let params = match params_value(request) {
-            Ok(params) => params,
-            Err(_) => return Ok(ctx.clone()),
-        };
+        let params = params_value(request)?;
         let mut ctx = ctx.clone();
-        if let Some(wmp) = params.get("wmp") {
-            if let Some(sender) = wmp.get("sender").and_then(|s| s.as_str()) {
-                if !sender.is_empty() {
-                    ctx.sender = sender.to_owned();
-                }
-            }
-            if let Some(session_id) = wmp.get("session_id").and_then(|s| s.as_str()) {
-                if !session_id.is_empty() {
-                    if let Some(store) = self.store() {
-                        let session = match ctx
-                            .principal
-                            .as_ref()
-                            .filter(|principal| principal.is_authenticated())
-                        {
-                            Some(principal) => {
-                                crate::session::owned_session(&*store, principal, session_id)
-                            }
-                            None => store.get(session_id),
-                        };
-                        match session {
-                            Ok(Some(session)) => ctx.session = Some(session),
-                            Ok(None) => {}
-                            Err(_) => {
-                                return Err(HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
-                            }
-                        }
-                    }
-                }
+        if let Some(sender) = params
+            .pointer("/wmp/sender")
+            .and_then(serde_json::Value::as_str)
+        {
+            if !sender.is_empty() {
+                ctx.sender = sender.to_owned();
             }
         }
+
+        if ctx.session_access == SessionAccess::TrustedInProcess {
+            if let Some(session_id) = session_id(&params) {
+                if let Some(store) = self.store() {
+                    ctx.session = store
+                        .get(session_id)
+                        .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+                }
+            }
+            return Ok(ctx);
+        }
+
+        if request.method == crate::mls::METHOD_MESSAGE_FETCH {
+            let sessions = self.resolve_fetch_sessions(&ctx, &params)?;
+            ctx.session = sessions.into_iter().next();
+        } else if self.session_scoped(&request.method) {
+            let session_id = session_id(&params).ok_or_else(|| {
+                HandlerError::Rpc(RpcError::new(
+                    ERR_INVALID_PARAMS,
+                    Some(serde_json::json!({ "reason": "session id required" })),
+                ))
+            })?;
+            ctx.session = Some(self.resolve_owned_session(&ctx, session_id)?);
+        } else if let Some(session_id) = session_id(&params) {
+            // Session-exempt and unknown methods never turn an unowned record
+            // into an authenticated context. Unknown methods still answer
+            // `-32601`, independently of whether the identifier exists.
+            if let Some(principal) = authenticated_principal(&ctx) {
+                ctx.session = self
+                    .store()
+                    .map(|store| {
+                        crate::session::owned_session(&*store, principal, session_id)
+                            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
+                    })
+                    .transpose()?
+                    .flatten();
+            }
+        }
+        self.bind_sender(&mut ctx, &params)?;
         Ok(ctx)
     }
 
@@ -713,27 +730,11 @@ impl Peer {
         )
     }
 
-    /// Enforces the no-session rule on every binding (wmp-core §3.2,
-    /// spec #80): a session-scoped request that names no session in its
-    /// `wmp` metadata is refused with `-32602` and is not run. A method
-    /// this responder does not know is not refused here — the dispatch
-    /// answers it `-32601` — and the rule presumes a session-scoped
-    /// method that exists.
-    fn require_session(
-        &self,
-        method: &str,
-        params: &serde_json::Value,
-    ) -> Result<(), HandlerError> {
+    /// Whether `method` is session-scoped and therefore needs the ownership
+    /// invariant. Unknown methods are left to the ordinary `-32601` path.
+    fn session_scoped(&self, method: &str) -> bool {
         if Self::session_exempt(method) {
-            return Ok(());
-        }
-        let names_session = params
-            .get("wmp")
-            .and_then(|wmp| wmp.get("session_id"))
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|id| !id.is_empty());
-        if names_session {
-            return Ok(());
+            return false;
         }
         const CORE_SESSION_SCOPED: &[&str] = &[
             METHOD_SESSION_CLOSE,
@@ -753,16 +754,124 @@ impl Peer {
             METHOD_RESOLVE,
             METHOD_CREDENTIAL_NOTIFICATION,
         ];
-        if !CORE_SESSION_SCOPED.contains(&method) && self.registry.lookup_method(method).is_none() {
-            // Not a method this responder has: nothing session-scoped to
-            // refuse the request for, and the dispatch answers -32601.
+        CORE_SESSION_SCOPED.contains(&method) || self.registry.lookup_method(method).is_some()
+    }
+
+    /// Resolves one externally named session through the single ownership
+    /// gate. An anonymous caller, a foreign session, an unknown identifier,
+    /// and a peer without a store are deliberately indistinguishable.
+    fn resolve_owned_session(
+        &self,
+        ctx: &RequestContext,
+        session_id: &str,
+    ) -> Result<Session, HandlerError> {
+        let Some(principal) = authenticated_principal(ctx) else {
+            return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
+        };
+        let Some(store) = self.store() else {
+            return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
+        };
+        crate::session::owned_session(&*store, principal, session_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?
+            .ok_or_else(|| HandlerError::Rpc(RpcError::code(ERR_SESSION_NOT_FOUND)))
+    }
+
+    /// Resolves every session selected by `wmp.message.fetch` (wmp-mls §5.4).
+    /// A fetch may name its sessions only in `params.sessions`; the optional
+    /// envelope id is honoured as well, and every selected record must be
+    /// owned before the handler can observe any of them.
+    fn resolve_fetch_sessions(
+        &self,
+        ctx: &RequestContext,
+        params: &serde_json::Value,
+    ) -> Result<Vec<Session>, HandlerError> {
+        let mut ids = Vec::<String>::new();
+        if let Some(id) = session_id(params) {
+            ids.push(id.to_owned());
+        }
+        if let Some(value) = params.get("sessions") {
+            let selected = value
+                .as_array()
+                .ok_or_else(|| HandlerError::Rpc(RpcError::code(ERR_INVALID_PARAMS)))?;
+            for id in selected.iter().filter_map(serde_json::Value::as_str) {
+                if !id.is_empty() && !ids.iter().any(|present| present == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Err(RpcError::new(
+                ERR_INVALID_PARAMS,
+                Some(serde_json::json!({ "reason": "session id required" })),
+            )
+            .into());
+        }
+        ids.iter()
+            .map(|id| self.resolve_owned_session(ctx, id))
+            .collect()
+    }
+
+    /// Binds the context sender to the authenticated principal once at the
+    /// peer boundary. The raw parameter remains available for wire handling,
+    /// but authorization code must use `ctx.sender`, never that claim.
+    fn bind_sender(
+        &self,
+        ctx: &mut RequestContext,
+        params: &serde_json::Value,
+    ) -> Result<(), HandlerError> {
+        let Some(principal) = authenticated_principal(ctx) else {
+            return Ok(());
+        };
+        let identifier = self.participant_identifier(principal);
+        let claimed = params
+            .pointer("/wmp/sender")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if !claimed.is_empty() && claimed != identifier {
+            return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
+        }
+        ctx.sender = identifier;
+        Ok(())
+    }
+
+    /// Rechecks the invariant after middleware, which may have replaced the
+    /// parameter value. Routing subsequently uses the resolved `Session::id`,
+    /// never the envelope string.
+    fn require_session(
+        &self,
+        ctx: &RequestContext,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<(), HandlerError> {
+        if method == crate::mls::METHOD_MESSAGE_FETCH {
+            if ctx.session_access == SessionAccess::External {
+                let _ = self.resolve_fetch_sessions(ctx, params)?;
+            }
+            self.bind_sender(&mut ctx.clone(), params)?;
             return Ok(());
         }
-        Err(RpcError::new(
-            ERR_INVALID_PARAMS,
-            Some(serde_json::json!({ "reason": "session id required" })),
-        )
-        .into())
+        if !self.session_scoped(method) {
+            self.bind_sender(&mut ctx.clone(), params)?;
+            return Ok(());
+        }
+        let session_id = session_id(params).ok_or_else(|| {
+            HandlerError::Rpc(RpcError::new(
+                ERR_INVALID_PARAMS,
+                Some(serde_json::json!({ "reason": "session id required" })),
+            ))
+        })?;
+        if ctx.session_access == SessionAccess::External {
+            let resolved = self.resolve_owned_session(ctx, session_id)?;
+            if ctx
+                .session
+                .as_ref()
+                .is_none_or(|session| session.id != resolved.id)
+            {
+                return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
+            }
+        }
+        self.bind_sender(&mut ctx.clone(), params)?;
+        Ok(())
     }
 
     /// Enforces core §5.1's sender and recipients rules (spec #74) on an
@@ -801,6 +910,21 @@ impl Peer {
             return Err(RpcError::new(
                 ERR_CAPABILITY_NOT_SUPPORTED,
                 Some(serde_json::json!({ "unsupported": "messaging" })),
+            )
+            .into());
+        }
+        // wmp-core §4.2.3 and §5.2: an encryption-required capability accepts
+        // only the MLS envelope. Refuse before the observer, handler, queue,
+        // or any other state sees plaintext or a contradictory envelope.
+        if session.requires_encryption("messaging")
+            && (!ps.wmp.encrypted
+                || ps.wmp.epoch.is_none()
+                || ps.ciphertext.is_empty()
+                || ps.body.is_some())
+        {
+            return Err(RpcError::new(
+                ERR_ENCRYPTION_REQUIRED,
+                Some(serde_json::json!({ "capability": "messaging" })),
             )
             .into());
         }
@@ -885,7 +1009,7 @@ impl Peer {
         // (core §3.2, spec #80): one that names none is refused and not
         // run — the responder does not choose a session for it, not even
         // when the principal owns exactly one.
-        self.require_session(method, params)?;
+        self.require_session(ctx, method, params)?;
         macro_rules! value_of {
             ($result:expr) => {
                 serde_json::to_value($result).map_err(internal)?
@@ -902,12 +1026,13 @@ impl Peer {
             }
             METHOD_SESSION_CLOSE => {
                 let ps: SessionCloseParams = params_of!(SessionCloseParams);
+                let session_id = self.flow_session(ctx, &ps.wmp.session_id);
                 self.run_session_close_hooks(ctx, &ps);
                 self.handler.session_close(ctx, &ps);
-                self.forget_version(&ps.wmp.session_id);
+                self.forget_version(&session_id);
                 // The session's flow ids are gone with it (core 6.1: an
                 // id is scoped to its session).
-                self.registry.forget_flows(&ps.wmp.session_id);
+                self.registry.forget_flows(&session_id);
                 Ok(None)
             }
             METHOD_SESSION_AUTHENTICATE => {
@@ -918,10 +1043,10 @@ impl Peer {
             }
             METHOD_MESSAGE_DELIVER => {
                 let ps: MessageDeliverParams = params_of!(MessageDeliverParams);
+                self.check_deliver(ctx, &ps)?;
                 if self.intercept_message(ctx, METHOD_MESSAGE_DELIVER)? {
                     return Ok(None);
                 }
-                self.check_deliver(ctx, &ps)?;
                 self.handler.message_deliver(ctx, &ps);
                 Ok(None)
             }
@@ -959,7 +1084,8 @@ impl Peer {
             }
             METHOD_FLOW_PROGRESS => {
                 let ps: FlowProgressParams = params_of!(FlowProgressParams);
-                let (flow_id, session_id) = (ps.flow_id.clone(), ps.wmp.session_id.clone());
+                let session_id = self.flow_session(ctx, &ps.wmp.session_id);
+                let flow_id = ps.flow_id.clone();
                 self.deliver_flow(
                     &flow_id,
                     &session_id,
@@ -974,7 +1100,8 @@ impl Peer {
             }
             METHOD_FLOW_COMPLETE => {
                 let ps: FlowCompleteParams = params_of!(FlowCompleteParams);
-                let (flow_id, session_id) = (ps.flow_id.clone(), ps.wmp.session_id.clone());
+                let session_id = self.flow_session(ctx, &ps.wmp.session_id);
+                let flow_id = ps.flow_id.clone();
                 self.deliver_flow(
                     &flow_id,
                     &session_id,
@@ -985,7 +1112,8 @@ impl Peer {
             }
             METHOD_FLOW_ERROR => {
                 let ps: FlowErrorParams = params_of!(FlowErrorParams);
-                let (flow_id, session_id) = (ps.flow_id.clone(), ps.wmp.session_id.clone());
+                let session_id = self.flow_session(ctx, &ps.wmp.session_id);
+                let flow_id = ps.flow_id.clone();
                 self.deliver_flow(
                     &flow_id,
                     &session_id,
@@ -1465,13 +1593,14 @@ impl Peer {
 
     /// Routes a `wmp.flow.action` to its flow.
     fn dispatch_flow_action(&self, ctx: &RequestContext, ps: &FlowActionParams) -> DispatchResult {
+        let session_id = self.flow_session(ctx, &ps.wmp.session_id);
         match self.registry.lookup_flow(&ps.flow_id) {
             None => {
                 // A flow whose start is running and has published no route
                 // cannot take the action yet: refused, for the starting
                 // session only, to be repeated.
                 if let Some(start_session) = self.registry.starting_session(&ps.flow_id) {
-                    if !start_session.is_empty() && start_session != ps.wmp.session_id {
+                    if !start_session.is_empty() && start_session != session_id {
                         return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
                     }
                     return Err(RpcError::new(
@@ -1484,7 +1613,7 @@ impl Peer {
                 Ok(Some(serde_json::to_value(result).map_err(internal)?))
             }
             Some(entry) => {
-                if !entry.session.is_empty() && entry.session != ps.wmp.session_id {
+                if !entry.session.is_empty() && entry.session != session_id {
                     return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
                 }
                 // A route that is published (its start is running) is
@@ -1511,24 +1640,25 @@ impl Peer {
 
     /// Routes a `wmp.flow.cancel` to its flow.
     fn dispatch_flow_cancel(&self, ctx: &RequestContext, ps: &FlowCancelParams) -> DispatchResult {
+        let session_id = self.flow_session(ctx, &ps.wmp.session_id);
         let entry = self.registry.lookup_flow(&ps.flow_id);
         let starting = self.registry.starting_session(&ps.flow_id);
         if let Some(entry) = &entry {
-            if !entry.session.is_empty() && entry.session != ps.wmp.session_id {
+            if !entry.session.is_empty() && entry.session != session_id {
                 return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
             }
         }
         if entry.is_none() {
             if let Some(start_session) = &starting {
-                if !start_session.is_empty() && *start_session != ps.wmp.session_id {
+                if !start_session.is_empty() && *start_session != session_id {
                     return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
                 }
             }
         }
         let cancelled = serde_json::json!({
             "wmp": {
-                "version": self.version_for(&ps.wmp.session_id),
-                "session_id": ps.wmp.session_id,
+                "version": self.version_for(&session_id),
+                "session_id": session_id,
             },
             "flow_id": ps.flow_id,
             "status": "cancelled",
@@ -1584,17 +1714,14 @@ impl Peer {
         }
     }
 
-    /// The session-close hooks, run on the session the request names.
+    /// The session-close hooks, run only on the session the ownership gate
+    /// resolved. A foreign envelope identifier must never expose the record or
+    /// trigger its hooks.
     fn run_session_close_hooks(&self, ctx: &RequestContext, ps: &SessionCloseParams) {
-        let Some(store) = self.store() else {
+        let Some(session) = ctx.session.as_ref() else {
             return;
         };
-        // A store failure runs no hooks and the record stays: the close is
-        // answered by the store's own state, which the next read reports.
-        let Ok(Some(session)) = store.get(&ps.wmp.session_id) else {
-            return;
-        };
-        self.registry.run_session_close_hooks(ctx, &session, ps);
+        self.registry.run_session_close_hooks(ctx, session, ps);
     }
 
     /// Resolves a WMP identifier to an endpoint using the registered
@@ -1796,6 +1923,21 @@ impl FlowMessage {
             ),
         }
     }
+}
+
+/// The non-empty session identifier carried by the envelope.
+fn session_id(params: &serde_json::Value) -> Option<&str> {
+    params
+        .pointer("/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+/// The transport-established principal, excluding anonymous placeholders.
+fn authenticated_principal(ctx: &RequestContext) -> Option<&Principal> {
+    ctx.principal
+        .as_ref()
+        .filter(|principal| principal.is_authenticated())
 }
 
 /// The params of a request as a parsed value.

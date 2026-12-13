@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use wmp_core::context::RequestContext;
+use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::error::{
     ERR_CAPABILITY_NOT_SUPPORTED, ERR_GROUP_NOT_FOUND, ERR_INVALID_PARAMS, ERR_MLS_ERROR,
 };
@@ -43,7 +43,10 @@ fn wmp(session: &str) -> wmp_core::types::Metadata {
 }
 
 fn ctx() -> RequestContext {
-    RequestContext::default()
+    RequestContext {
+        session_access: SessionAccess::TrustedInProcess,
+        ..RequestContext::default()
+    }
 }
 
 fn create_params(session: &str, group: &str) -> GroupCreateParams {
@@ -346,16 +349,19 @@ fn the_sessions_groups_do_not_cross_contaminate() {
     // answers its own group's epoch.
     let commit_a = t.wallet_b.self_update(&group_a).expect("B rotates A");
     let commit_b = t.wallet_c.self_update(&group_b).expect("C rotates B");
-    let advanced_a = t
-        .handler
-        .group_add(&ctx(), &add_params("ses-a", "wallet-b", &commit_a))
-        .expect("ses-a's add answers");
-    let advanced_b = t
-        .handler
-        .group_add(&ctx(), &add_params("ses-b", "wallet-c", &commit_b))
-        .expect("ses-b's add answers");
-    assert_eq!(advanced_a.epoch, 2);
-    assert_eq!(advanced_b.epoch, 2, "each session's group advanced its own");
+    t.handler
+        .group_update(&ctx(), &update_params("ses-a", &commit_a));
+    t.handler
+        .group_update(&ctx(), &update_params("ses-b", &commit_b));
+    assert_eq!(
+        t.handler.provider().group_epoch(&group_a).expect("group A"),
+        2
+    );
+    assert_eq!(
+        t.handler.provider().group_epoch(&group_b).expect("group B"),
+        2,
+        "each session's group advanced its own"
+    );
 
     // The join answers the NAMED group's epoch, whichever session asks
     // — the old defect answered the greatest id in the map, from any

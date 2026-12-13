@@ -105,12 +105,17 @@ impl Session {
         self.capabilities.0.contains_key(name)
     }
 
-    /// Whether the named capability requires encryption.
+    /// Whether the named capability requires MLS encryption. In `mls` mode
+    /// every application message is encrypted (wmp-core §4.2.3); in
+    /// `mls-optional` mode the negotiated `encrypted_capabilities` list makes
+    /// that requirement capability-specific.
     pub fn requires_encryption(&self, capability: &str) -> bool {
-        self.security
-            .encrypted_capabilities
-            .iter()
-            .any(|c| c == capability)
+        self.security.mode == "mls"
+            || self
+                .security
+                .encrypted_capabilities
+                .iter()
+                .any(|c| c == capability)
     }
 }
 

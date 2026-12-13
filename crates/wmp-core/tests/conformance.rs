@@ -387,7 +387,13 @@ fn interop_vectors() {
         let input = name_session_for_vector(&vector.id, &vector.input);
         let data = serde_json::to_vec(&input).expect("serialize input");
         let response = peer
-            .handle_request_sync(&RequestContext::default(), &data)
+            .handle_request_sync(
+                &RequestContext {
+                    session_access: wmp_core::context::SessionAccess::TrustedInProcess,
+                    ..RequestContext::default()
+                },
+                &data,
+            )
             .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id));
 
         // A notification-style vector expects no response.
@@ -466,6 +472,18 @@ fn fixed_clock() -> wmp_core::sessionservice::Clock {
     Arc::new(|| 1_730_000_000)
 }
 
+/// The transport principal matching a create vector's declared sender.
+fn create_context(input: &Value) -> RequestContext {
+    let subject = input
+        .pointer("/params/wmp/sender")
+        .and_then(Value::as_str)
+        .unwrap_or("alice");
+    RequestContext {
+        principal: Some(Principal::new(subject, "")),
+        ..RequestContext::default()
+    }
+}
+
 fn service_peer_with_versions(versions: Vec<Version>) -> (Arc<Peer>, Arc<dyn SessionStore>) {
     let store = Arc::new(MemorySessionStore::new());
     let supported = Capabilities(
@@ -523,10 +541,6 @@ fn setup_versions(vector: &TestVector) -> Vec<Version> {
 fn session_create_vectors() {
     let mut peer: Option<Arc<Peer>> = None;
     let mut configured_for: Vec<Version> = Vec::new();
-    let ctx = RequestContext {
-        principal: Some(Principal::new("alice", "")),
-        ..RequestContext::default()
-    };
     for vector in load_vectors("session-create.json") {
         // The vector's setup names the service's supported versions;
         // the peer is rebuilt when they differ from the current one.
@@ -549,7 +563,7 @@ fn session_create_vectors() {
         }
         let data = serde_json::to_vec(&vector.input).expect("serialize input");
         let response = peer
-            .handle_request_sync(&ctx, &data)
+            .handle_request_sync(&create_context(&vector.input), &data)
             .unwrap_or_else(|err| panic!("{}: {err}", vector.id))
             .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
         let actual: Value =
@@ -640,13 +654,9 @@ fn session_create_version_errors() {
         // to run them, and the choice makes each vector's precondition
         // (the state its notes describe, which no vector JSON carries)
         // the harness's to arrange.
-        let ctx = RequestContext {
-            principal: Some(Principal::new("alice", "")),
-            ..RequestContext::default()
-        };
         let data = serde_json::to_vec(&vector.input).expect("serialize input");
         let response = peer
-            .handle_request_sync(&ctx, &data)
+            .handle_request_sync(&create_context(&vector.input), &data)
             .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
             .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
         let actual: Value =
@@ -871,7 +881,13 @@ fn orchestrator_deliver_vectors() {
             .build();
         let data = serde_json::to_vec(&vector.input).expect("serialize input");
         let response = peer
-            .handle_request_sync(&RequestContext::default(), &data)
+            .handle_request_sync(
+                &RequestContext {
+                    session_access: wmp_core::context::SessionAccess::TrustedInProcess,
+                    ..RequestContext::default()
+                },
+                &data,
+            )
             .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
             .unwrap_or_else(|| panic!("{}: expected an error response", vector.id));
         let actual: Value =

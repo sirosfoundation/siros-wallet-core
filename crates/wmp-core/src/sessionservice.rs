@@ -278,6 +278,9 @@ impl SessionService {
             _ => self.cfg.default_ttl_secs,
         };
 
+        let capabilities = self.negotiate_capabilities(p.capabilities_offered.as_ref());
+        let security = self.negotiate_security(p, &mode, &capabilities)?;
+
         let id = self.new_session_id()?;
         let token = self.new_resumption_token()?;
         let expires = now + ttl;
@@ -299,11 +302,8 @@ impl SessionService {
                 }
                 participants
             },
-            capabilities: self.negotiate_capabilities(p.capabilities_offered.as_ref()),
-            security: SecurityMode {
-                mode,
-                ..SecurityMode::default()
-            },
+            capabilities,
+            security,
             metadata: meta,
             resumption_token: token.clone(),
             created_at: now,
@@ -618,6 +618,82 @@ impl SessionService {
         updated.resumption_token_expires_at = expires_at;
         self.cfg.store.update(updated.clone())?;
         Ok(updated)
+    }
+
+    /// Negotiates the complete security object without discarding parameters
+    /// (wmp-core §4.1, §4.2.3). The selected mode comes from the allow-list;
+    /// MLS selects one of the two suites this workspace implements, and an
+    /// encryption requirement for a capability that was not negotiated is
+    /// refused rather than silently becoming unenforceable.
+    fn negotiate_security(
+        &self,
+        params: &SessionCreateParams,
+        mode: &str,
+        capabilities: &Capabilities,
+    ) -> Result<SecurityMode, HandlerError> {
+        let mut security = params.security.clone();
+        security.mode = mode.to_owned();
+        if mode == "tls"
+            && (security.cipher_suite.is_some()
+                || !security.mls_group_info.is_empty()
+                || !security.encrypted_capabilities.is_empty())
+        {
+            return Err(RpcError::new(
+                ERR_INVALID_PARAMS,
+                Some(
+                    serde_json::json!({ "reason": "MLS parameters require an MLS security mode" }),
+                ),
+            )
+            .into());
+        }
+        for capability in &security.encrypted_capabilities {
+            if !capabilities.0.contains_key(capability) {
+                return Err(RpcError::new(
+                    ERR_INVALID_PARAMS,
+                    Some(serde_json::json!({
+                        "reason": "encrypted capability was not negotiated",
+                        "capability": capability,
+                    })),
+                )
+                .into());
+            }
+        }
+        if matches!(mode, "mls" | "mls-optional") {
+            const SUPPORTED_SUITES: &[i64] = &[
+                crate::mls::CIPHER_SUITE_X25519_AES128_GCM,
+                crate::mls::CIPHER_SUITE_P256_AES128_GCM,
+            ];
+            if security
+                .cipher_suites
+                .iter()
+                .any(|suite| !SUPPORTED_SUITES.contains(suite))
+            {
+                return Err(RpcError::new(
+                    ERR_INVALID_PARAMS,
+                    Some(serde_json::json!({ "reason": "unsupported MLS cipher suite" })),
+                )
+                .into());
+            }
+            if let Some(selected) = security.cipher_suite {
+                if !SUPPORTED_SUITES.contains(&selected)
+                    || (!security.cipher_suites.is_empty()
+                        && !security.cipher_suites.contains(&selected))
+                {
+                    return Err(RpcError::new(
+                        ERR_INVALID_PARAMS,
+                        Some(serde_json::json!({ "reason": "MLS cipher suite was not offered" })),
+                    )
+                    .into());
+                }
+            } else {
+                security.cipher_suite = security
+                    .cipher_suites
+                    .first()
+                    .copied()
+                    .or(Some(crate::mls::CIPHER_SUITE_X25519_AES128_GCM));
+            }
+        }
+        Ok(security)
     }
 
     fn negotiate_capabilities(&self, offered: Option<&Capabilities>) -> Capabilities {
