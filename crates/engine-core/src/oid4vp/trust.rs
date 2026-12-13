@@ -325,13 +325,10 @@ fn did_of(client_id: &str) -> Option<String> {
 /// verification methods itself, the matched key being what the PDP
 /// evaluates.
 ///
-/// **A PDP that does not implement DID resolutions** answers
-/// `NotImplemented`: the engine treats the verifier as best-effort,
-/// the documented transition state — the key material falls back to
-/// the client metadata's `jwks`, the request JWT unverified, the same
-/// way the current behavior did. A PDP that answers an error failed
-/// mid-resolution and fails closed, exactly as the Go engine's
-/// `ResolveDID` error does.
+/// Every DID-resolution incapability fails closed, including
+/// `NotImplemented`: client metadata cannot substitute for a resolved DID
+/// document, and no request is reported as DID-verified without a resolved
+/// key that verified its signature (W3C DID Core §5.3).
 async fn did_key_material(
     pdp: &dyn Pdp,
     auth_req: &AuthorizationRequest,
@@ -395,11 +392,12 @@ async fn did_key_material(
             let matched = verify_request_against_did(jwt, &response.metadata)?;
             Ok(matched.to_string().into_bytes())
         }
-        // Until a Pdp implementation answers DID resolutions
-        // (the wasm mini host among them), the did-schemed verifier is
-        // best-effort: the key material the client metadata published,
-        // the request JWT unverified.
-        Err(PdpError::NotImplemented) => Ok(metadata_jwks(client_metadata)),
+        // No client-metadata fallback can authenticate a DID-schemed
+        // request. In particular the WASM PDP's NotImplemented answer
+        // refuses the flow rather than manufacturing a verified signal.
+        Err(PdpError::NotImplemented) => Err(TrustError::DidVerification(
+            "the PDP does not implement DID resolution".to_owned(),
+        )),
         // The resolution was configured and failed: fail closed, as
         // the evaluate step does.
         Err(PdpError::Unreachable) => Err(TrustError::PdpUnreachable),
