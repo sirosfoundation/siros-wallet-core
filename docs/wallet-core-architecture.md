@@ -115,7 +115,7 @@ A component MUST NOT depend on a component of its own or a higher layer, except 
 
 **Contract:**
 - It accepts bytes or text.
-- It guarantees that a decoded value is canonical-strict, and that encoding the value back gives the same bytes.
+- It guarantees that decoded CBOR uses definite lengths and shortest argument encodings and has no duplicate decoded map keys. Input map order is retained; the deterministic writer may reorder map entries.
 - It is the only CBOR and base64url implementation in the core.
 
 ### 4.3 DCQL

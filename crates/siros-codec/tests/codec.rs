@@ -102,9 +102,9 @@ fn refusals() {
     assert_eq!(cbor::decode(&deep), Err(CborError::TooDeep));
 }
 
-/// RFC 8949 §4.2.1 preferred serialization and deterministic map order.
+/// RFC 8949 §4.2.1 preferred serialization and semantic map-key uniqueness.
 #[test]
-fn deterministic_encoding_refusals() {
+fn preferred_serialization_and_semantic_map_keys() {
     let non_shortest: [&[u8]; 6] = [
         &[0x18, 0x01],       // integer 1 in two bytes
         &[0x38, 0x00],       // negative integer -1 in two bytes
@@ -125,16 +125,15 @@ fn deterministic_encoding_refusals() {
     assert!(cbor::decode(&[0xa2, 0x01, 0x02, 0x18, 0x01, 0x03]).is_err());
     // The same semantic text key in canonical and overlong forms.
     assert!(cbor::decode(&[0xa2, 0x61, b'a', 0x02, 0x78, 0x01, b'a', 0x03]).is_err());
-    // Canonically repeated keys are semantic duplicates too.
+    // Repeated keys are semantic duplicates even when another key separates them.
     assert_eq!(
-        cbor::decode(&[0xa2, 0x61, b'a', 0x02, 0x61, b'a', 0x03]),
+        cbor::decode(&[0xa3, 0x61, b'a', 0x02, 0x61, b'b', 0x03, 0x61, b'a', 0x04]),
         Err(CborError::DuplicateKey)
     );
-    // Deterministic maps use bytewise lexicographic key order.
-    assert_eq!(
-        cbor::decode(&[0xa2, 0x01, 0x02, 0x00, 0x03]),
-        Err(CborError::Unsupported(Unsupported::MapKeyOrder))
-    );
+    // RFC 8949 §4.2.1 orders keys only when producing a deterministic encoding.
+    let unordered = [0xa2, 0x01, 0x02, 0x00, 0x03];
+    let item = cbor::decode(&unordered).expect("an unordered map is valid CBOR");
+    assert_eq!(item.raw(), unordered);
 }
 
 fn to_hex(bytes: &[u8]) -> String {

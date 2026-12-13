@@ -20,8 +20,8 @@ pub const MAX_DEPTH: usize = 32;
 /// sequence, or in the box of its tag. A vector grows as its items decode: from four slots,
 /// doubling when full. It holds at most twice the slots it fills, or four for one item, and the
 /// vectors it outgrew hold as many again on an allocator that never frees: four slots per item.
-/// The duplicate check of a map sorts a slice of each key's encoding in a vector of the map's
-/// size, which the sort leaves as it is, and a key and its value take two bytes at least.
+/// The duplicate check compares decoded keys in place. The slice-reference term conservatively
+/// reserves scratch space for each map entry, whose key and value take two bytes at least.
 ///
 /// 100 bytes on wasm32 (an `Item` of 24 bytes, a slice of 8) and 200 on a 64-bit target (48
 /// and 16).
@@ -78,9 +78,6 @@ pub enum Unsupported {
     /// An integer, length, tag or simple value whose argument is not in its shortest form.
     #[error("an argument that is not in its shortest form")]
     NonShortest,
-    /// Map keys that are not in bytewise lexicographic order of their deterministic encodings.
-    #[error("map keys that are not in deterministic order")]
-    MapKeyOrder,
 }
 
 impl CborError {
@@ -376,19 +373,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Checks RFC 8949 §4.2.1's map-key order and semantic uniqueness. Canonical
-/// encodings make equal decoded keys adjacent; comparing `Kind`, rather than
-/// the bytes alone, keeps the uniqueness rule about map semantics.
+/// Checks semantic uniqueness by comparing decoded keys. RFC 8949 §4.2.1's map-key order applies
+/// to deterministic encoding, not to whether an input map is valid, so keys need not be adjacent.
 fn distinct_keys(entries: &[(Item<'_>, Item<'_>)]) -> Result<(), CborError> {
-    for pair in entries.windows(2) {
-        let [(left, _), (right, _)] = pair else {
-            continue;
-        };
-        if left.kind == right.kind {
+    for (at, (key, _)) in entries.iter().enumerate() {
+        if entries
+            .iter()
+            .take(at)
+            .any(|(earlier, _)| earlier.kind == key.kind)
+        {
             return Err(CborError::DuplicateKey);
-        }
-        if left.raw >= right.raw {
-            return Err(CborError::Unsupported(Unsupported::MapKeyOrder));
         }
     }
     Ok(())
