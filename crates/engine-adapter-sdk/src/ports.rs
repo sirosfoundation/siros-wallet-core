@@ -250,6 +250,7 @@ impl engine_ports::Host for HostBridge {
     ) -> Result<engine_ports::ConsentResult, engine_ports::HostError> {
         let params = ConsentParams {
             flow_id: params.flow_id,
+            verifier: params.verifier.into(),
             purpose: params.purpose,
             requested_claims: params.requested_claims,
             transaction_data: params.transaction_data,

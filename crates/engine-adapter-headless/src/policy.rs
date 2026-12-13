@@ -4,7 +4,7 @@
 //! rules where a human wallet asks its user; a transport error, an
 //! unconfigured PDP, or a denial are all refusals, never a silent yes).
 
-use engine_ports::{ConsentResult, HostError};
+use engine_ports::{ConsentParams, ConsentResult, HostError};
 use serde_json::json;
 
 /// The PDP's answer to a disclosure ask.
@@ -40,9 +40,7 @@ impl ConsentPolicy {
     /// is the wallet's own disclosure action, the resource the claims.
     pub async fn decide_disclosure(
         &self,
-        flow_id: &str,
-        purpose: &str,
-        claims: &[String],
+        params: &ConsentParams,
     ) -> Result<ConsentResult, HostError> {
         if !self.configured() {
             return Err(HostError::Cannot(
@@ -59,14 +57,33 @@ impl ConsentPolicy {
         // members. The org's disclose policy (the always-trusted
         // registry) allows the action, and the flow's own id binds
         // the two sides.
-        let subject_id = format!("headless-holder:{flow_id}");
+        let subject_id = format!("headless-holder:{}", params.flow_id);
+        // OpenID4VP 1.0 §5.2: the client identifier and its scheme name
+        // the peer. The already-evaluated trust context rides with them so
+        // the PDP can authorize this verifier, these claims, this purpose
+        // and these transaction entries — not an anonymous synthetic flow.
+        let mut verifier = serde_json::to_value(&params.verifier).map_err(|error| {
+            HostError::Cannot(format!("the verifier does not serialize: {error}"))
+        })?;
+        if let Some(object) = verifier.as_object_mut() {
+            object.insert(
+                "client_id_scheme".to_owned(),
+                serde_json::Value::String(params.verifier.client_id_scheme.name().to_owned()),
+            );
+        }
         let body = json!({
-            "subject": { "type": "key", "id": subject_id },
+            "subject": {
+                "type": "key",
+                "id": subject_id,
+                "verifier": verifier,
+            },
             "resource": {
                 "type": "claims",
                 "id": subject_id,
-                "claims": claims,
-                "purpose": purpose,
+                "verifier": verifier,
+                "claims": params.requested_claims,
+                "purpose": params.purpose,
+                "transaction_data": params.transaction_data,
             },
             "action": { "name": "disclose" },
         });
