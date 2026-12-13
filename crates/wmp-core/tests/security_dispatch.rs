@@ -205,9 +205,21 @@ fn a_foreign_principal_cannot_supply_another_sessions_flow_outcome() {
         params["wmp"]["session_id"] = json!("ses-never-existed");
         let unknown = request(&peer, &mallory, method, params.clone());
         params["wmp"]["session_id"] = json!(session.clone());
+        // The refusal is the same function of the attacker's request in both
+        // worlds: only the recovery data's session id differs, and it echoes
+        // the id that request supplied. It therefore carries no existence
+        // signal (wmp-transport §4.3.1), while preserving the #104/#48
+        // recovery contract.
+        assert_eq!(foreign["error"]["code"], unknown["error"]["code"]);
+        assert_eq!(foreign["error"]["message"], unknown["error"]["message"]);
         assert_eq!(
-            foreign, unknown,
-            "foreign and unknown sessions are indistinguishable"
+            foreign["error"]["data"]["capability"],
+            unknown["error"]["data"]["capability"]
+        );
+        assert_eq!(foreign["error"]["data"]["session_id"], session);
+        assert_eq!(
+            unknown["error"]["data"]["session_id"],
+            "ses-never-existed"
         );
         assert_eq!(
             foreign.pointer("/error/code"),
