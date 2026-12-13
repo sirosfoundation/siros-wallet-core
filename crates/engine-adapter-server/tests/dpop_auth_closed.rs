@@ -59,6 +59,41 @@ fn identity(uri: &str) -> Identity {
     }
 }
 
+fn signed_identity(uri: &str) -> SignedIdentity {
+    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("the CA params");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().expect("the CA key");
+    let root = ca_params.self_signed(&ca_key).expect("the root CA");
+    let mut leaf_params = rcgen::CertificateParams::new(Vec::new()).expect("the leaf params");
+    leaf_params.subject_alt_names = vec![rcgen::SanType::URI(
+        uri.try_into().expect("the SAN URI is IA5"),
+    )];
+    let leaf_key = rcgen::KeyPair::generate().expect("the leaf key");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("the CA signs the leaf");
+    let mut key =
+        jose_rs::jwk::pem::jwk_from_pem(&leaf_key.serialize_pem()).expect("the key imports");
+    key.alg = Some("ES256".to_owned());
+    SignedIdentity {
+        key,
+        leaf_der: leaf.der().to_vec(),
+        root_der: root.der().to_vec(),
+    }
+}
+
+fn anchored_verifier(identity: &SignedIdentity, uri: &str) -> DpopVerifier {
+    DpopVerifier::new().with_anchors(vec![Anchor {
+        roots: vec![identity.root_der.clone()],
+        identifiers: IdentifierEntries(vec![format!("x509:san:uri:{uri}")]),
+    }])
+}
+
+fn signed_chain(identity: &SignedIdentity) -> Vec<Vec<u8>> {
+    vec![identity.leaf_der.clone(), identity.root_der.clone()]
+}
+
 /// Signs one DPoP proof: the WMP payload shape, the header carrying
 /// `typ` and the identity's certificate chain in `x5c` (leaf first).
 fn proof(
@@ -102,20 +137,16 @@ fn request<'a>(session_id: Option<&'a str>) -> ProofRequest<'a> {
 /// expiry times (RFC 9449 §4.3 step 11's acceptable-window requirement).
 #[test]
 fn extreme_timestamps_refuse_without_overflowing() {
-    let alice = identity("ebcore:iso6523:0007:5595421929");
+    let uri = "ebcore:iso6523:0007:5595421929";
+    let alice = signed_identity(uri);
     let payload = wmp_core::proof::ProofPayload::for_session_create(
         "POST",
         "https://engine.test/wmp",
         i64::MIN,
         "jti-i64-min",
     );
-    let jws = proof(
-        &alice.key,
-        std::slice::from_ref(&alice.cert_der),
-        "wmp-proof+jwt",
-        &payload,
-    );
-    let outcome = DpopVerifier::new().verify_session_proof(
+    let jws = proof(&alice.key, &signed_chain(&alice), "wmp-proof+jwt", &payload);
+    let outcome = anchored_verifier(&alice, uri).verify_session_proof(
         &jws,
         &request(None),
         wmp_core::principal::PrincipalMode::User,
@@ -164,8 +195,9 @@ fn extreme_timestamps_refuse_without_overflowing() {
 /// it), so a receiver without a cache cannot accept a proof unchecked.
 #[test]
 fn the_same_jti_is_a_replay() {
-    let alice = identity("ebcore:iso6523:0007:5595421925");
-    let verifier = DpopVerifier::new();
+    let uri = "ebcore:iso6523:0007:5595421925";
+    let alice = signed_identity(uri);
+    let verifier = anchored_verifier(&alice, uri);
     let jti = "jti-replay-once";
     let payload = wmp_core::proof::ProofPayload::for_session_create(
         "POST",
@@ -173,12 +205,7 @@ fn the_same_jti_is_a_replay() {
         now(),
         jti,
     );
-    let jws = proof(
-        &alice.key,
-        std::slice::from_ref(&alice.cert_der),
-        "wmp-proof+jwt",
-        &payload,
-    );
+    let jws = proof(&alice.key, &signed_chain(&alice), "wmp-proof+jwt", &payload);
     let first = verifier.verify_session_proof(
         &jws,
         &request(None),
@@ -235,20 +262,19 @@ fn an_unavailable_cache_refuses_the_request_not_the_proof() {
             Err(ProofError::CacheUnavailable)
         }
     }
-    let alice = identity("ebcore:iso6523:0007:5595421930");
-    let verifier = DpopVerifier::with_cache(Arc::new(Down));
+    let uri = "ebcore:iso6523:0007:5595421930";
+    let alice = signed_identity(uri);
+    let verifier = DpopVerifier::with_cache(Arc::new(Down)).with_anchors(vec![Anchor {
+        roots: vec![alice.root_der.clone()],
+        identifiers: IdentifierEntries(vec![format!("x509:san:uri:{uri}")]),
+    }]);
     let payload = wmp_core::proof::ProofPayload::for_session_create(
         "POST",
         "https://engine.test/wmp",
         now(),
         "jti-down-1",
     );
-    let jws = proof(
-        &alice.key,
-        std::slice::from_ref(&alice.cert_der),
-        "wmp-proof+jwt",
-        &payload,
-    );
+    let jws = proof(&alice.key, &signed_chain(&alice), "wmp-proof+jwt", &payload);
     let outcome = verifier.verify_session_proof(
         &jws,
         &request(None),
@@ -267,53 +293,74 @@ fn an_unavailable_cache_refuses_the_request_not_the_proof() {
 /// any failed check.
 #[test]
 fn the_x5c_chain_is_bounded() {
-    let alice = identity("ebcore:iso6523:0007:5595421931");
+    let uri = "ebcore:iso6523:0007:5595421931";
+    let alice = signed_identity(uri);
+    assert_eq!(DEFAULT_MAX_CHAIN_LEN, 4, "the bound §4.4.8 names");
+
     let payload = wmp_core::proof::ProofPayload::for_session_create(
         "POST",
         "https://engine.test/wmp",
         now(),
-        "jti-chain-1",
+        "jti-chain-valid",
     );
-    assert_eq!(DEFAULT_MAX_CHAIN_LEN, 4, "the bound §4.4.8 names");
+    let valid = proof(&alice.key, &signed_chain(&alice), "wmp-proof+jwt", &payload);
+    assert!(
+        anchored_verifier(&alice, uri)
+            .verify_session_proof(
+                &valid,
+                &request(None),
+                wmp_core::principal::PrincipalMode::User,
+            )
+            .is_ok(),
+        "a valid chain inside the required bound verifies"
+    );
 
-    // A chain past the bound is refused (the leaf is not verified
-    // through a chain of padding).
-    let long_chain: Vec<Vec<u8>> = std::iter::once(alice.cert_der.clone())
-        .chain([0; DEFAULT_MAX_CHAIN_LEN].iter().map(|_| Vec::new()))
+    let long_chain: Vec<Vec<u8>> = signed_chain(&alice)
+        .into_iter()
+        .chain([0; DEFAULT_MAX_CHAIN_LEN - 1].iter().map(|_| Vec::new()))
         .collect();
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        now(),
+        "jti-chain-long",
+    );
     let jws = proof(&alice.key, &long_chain, "wmp-proof+jwt", &payload);
-    let verifier = DpopVerifier::new();
-    let outcome = verifier.verify_session_proof(
+    let outcome = anchored_verifier(&alice, uri).verify_session_proof(
         &jws,
         &request(None),
         wmp_core::principal::PrincipalMode::User,
     );
     assert_eq!(outcome.unwrap_err(), ProofError::UntrustedChain);
+}
 
-    // The raised bound MAY accept more (§4.4.8).
-    let verifier = DpopVerifier::new().with_max_chain_len(long_chain.len());
+// ─── The trust anchors' identifier lists (wmp-core §8.2.2) ───────────────────
+
+/// A self-signed leaf proves possession of its own key but is not an identity
+/// authority. With no configured anchor, its chosen SAN URI cannot become a
+/// principal (wmp-core §8.2.2 and §8.7.1).
+#[test]
+fn a_self_signed_certificate_is_not_an_identity_without_an_anchor() {
+    let alice = identity("ebcore:iso6523:0007:self-signed-attacker");
     let payload = wmp_core::proof::ProofPayload::for_session_create(
         "POST",
         "https://engine.test/wmp",
         now(),
-        "jti-chain-2",
+        "jti-self-signed",
     );
-    let jws = proof(&alice.key, &long_chain, "wmp-proof+jwt", &payload);
-    let outcome = verifier.verify_session_proof(
+    let jws = proof(
+        &alice.key,
+        std::slice::from_ref(&alice.cert_der),
+        "wmp-proof+jwt",
+        &payload,
+    );
+    let outcome = DpopVerifier::new().verify_session_proof(
         &jws,
         &request(None),
         wmp_core::principal::PrincipalMode::User,
     );
-    // The raised bound accepts the longer chain — the leaf's own checks
-    // still apply (its window, its key), so the proof passes.
-    assert!(
-        matches!(outcome, Ok(_) | Err(ProofError::UntrustedChain) if !matches!(outcome, Err(ProofError::UntrustedChain))),
-        "the raised bound accepts the chain of {}",
-        long_chain.len()
-    );
+    assert_eq!(outcome.unwrap_err(), ProofError::UntrustedChain);
 }
-
-// ─── The trust anchors' identifier lists (wmp-core §8.2.2) ───────────────────
 
 /// The anchor that vouches for a chain is the one whose root terminates
 /// it, and the leaf's identifiers must be inside that anchor's entries
@@ -459,4 +506,59 @@ fn the_anchor_vouches_only_for_its_entries_leaf() {
         ProofError::UntrustedChain,
         "a chain that terminates in no anchor's root vouches for nothing"
     );
+}
+
+/// An end-entity key cannot mint an intermediate for a victim identity:
+/// RFC 5280 basicConstraints/keyCertSign are path-validation requirements,
+/// not optional decorations on a signature chain.
+#[test]
+fn an_end_entity_cannot_issue_a_victim_certificate() {
+    let mut root_params = rcgen::CertificateParams::new(Vec::new()).expect("root params");
+    root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let root_key = rcgen::KeyPair::generate().expect("root key");
+    let root = root_params
+        .self_signed(&root_key)
+        .expect("root certificate");
+    let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
+
+    let end_params = rcgen::CertificateParams::new(Vec::new()).expect("end-entity params");
+    let end_key = rcgen::KeyPair::generate().expect("end-entity key");
+    let end_certificate = end_params
+        .signed_by(&end_key, &root_issuer)
+        .expect("root signs end entity");
+    let end_issuer = rcgen::Issuer::from_params(&end_params, &end_key);
+
+    let uri = "ebcore:iso6523:0007:victim";
+    let mut victim_params = rcgen::CertificateParams::new(Vec::new()).expect("victim params");
+    victim_params.subject_alt_names =
+        vec![rcgen::SanType::URI(uri.try_into().expect("SAN URI is IA5"))];
+    let victim_key = rcgen::KeyPair::generate().expect("victim key");
+    let victim = victim_params
+        .signed_by(&victim_key, &end_issuer)
+        .expect("end entity signs the forbidden victim leaf");
+    let mut signing_key =
+        jose_rs::jwk::pem::jwk_from_pem(&victim_key.serialize_pem()).expect("key imports");
+    signing_key.alg = Some("ES256".to_owned());
+    let chain = vec![
+        victim.der().to_vec(),
+        end_certificate.der().to_vec(),
+        root.der().to_vec(),
+    ];
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        now(),
+        "jti-non-ca-issuer",
+    );
+    let jws = proof(&signing_key, &chain, "wmp-proof+jwt", &payload);
+    let verifier = DpopVerifier::new().with_anchors(vec![Anchor {
+        roots: vec![root.der().to_vec()],
+        identifiers: IdentifierEntries(vec![format!("x509:san:uri:{uri}")]),
+    }]);
+    let outcome = verifier.verify_session_proof(
+        &jws,
+        &request(None),
+        wmp_core::principal::PrincipalMode::User,
+    );
+    assert_eq!(outcome.unwrap_err(), ProofError::UntrustedChain);
 }

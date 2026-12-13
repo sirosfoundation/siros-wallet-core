@@ -18,12 +18,10 @@
 //! identifier (§5.4a's families — ES256K, Ed25519/Ed448, RSA, ML-DSA)
 //! is refused, never faked (§5.4a: "it MUST refuse what it does not
 //! support"); so is the `kid`-only form (resolving a DID Document is a
-//! resolver port this build does not carry) and the full PKI path
-//! validation to a trust anchor — the anchor's scope is the open
-//! spec question Q8b, and until it is answered the proof establishes
-//! *possession of the leaf's key*, which is what DPoP is (RFC 9449
-//! §4: "a valid DPoP proof demonstrates to the server that the client
-//! holds the private key"), not the chain's trust.
+//! resolver port this build does not carry). Certificate-backed identity
+//! requires a configured trust anchor and real RFC 5280 path validation;
+//! proof-of-possession without a validated certificate never establishes
+//! session ownership.
 //!
 //! **The refusal rule** (wmp-core §4.4.8): a proof that fails any of
 //! its own checks is the credential's failure — the route answers
@@ -97,10 +95,9 @@ pub struct DpopVerifier {
     /// the anchor that vouches for a chain is the one whose root
     /// terminates it, each link's signature verified, and the leaf's
     /// identifiers must be inside that anchor's entries — an anchor
-    /// with no entries vouches for nothing. Empty (the default) keeps
-    /// #274's documented posture: the proof establishes possession of
-    /// the leaf's key, and the anchor question is the deployment's to
-    /// configure.
+    /// with no entries vouches for nothing. Empty (the default) disables
+    /// certificate-backed DPoP identity; it never falls back to accepting
+    /// a self-signed certificate as its own identity authority.
     anchors: Vec<wmp_core::anchor::Anchor>,
     /// The `x5c` chain-length bound (wmp-core §4.4.8: the receiver MUST
     /// bound it). Zero means [`DEFAULT_MAX_CHAIN_LEN`]; a deployment
@@ -143,9 +140,8 @@ impl DpopVerifier {
     /// anchor roots chains and lists the identifiers it may vouch for
     /// — a literal prefix or, for the DNS-based scheme, a domain entry
     /// on a label boundary — and an anchor whose list is empty vouches
-    /// for nothing. With anchors set, the leaf's identifiers must be
-    /// inside the vouching anchor's entries; without any, #274's
-    /// documented possession posture stands.
+    /// for nothing. The leaf's identifiers must be inside the vouching
+    /// anchor's entries. With no anchors, every `x5c` identity refuses.
     #[must_use]
     pub fn with_anchors(mut self, anchors: Vec<wmp_core::anchor::Anchor>) -> Self {
         self.anchors = anchors;
@@ -210,10 +206,10 @@ impl DpopVerifier {
         // The identity: the leaf certificate's first SAN URI — the
         // ebcore/x509 identifier form the principal owns sessions
         // under (§4.4.8's step 5, "the leaf certificate's SAN … the
-        // session's authenticated identity"). The leaf's window was
-        // checked in verify_proof; the chain beyond the leaf is the
-        // anchor question, deliberately not faked here. A proof that
-        // established no subject — the RFC 9449 `jwk` form, which is
+        // session's authenticated identity"). The leaf's window and its
+        // RFC 5280 path to a scoped trust anchor were checked in
+        // verify_proof. A proof that established no subject — the RFC
+        // 9449 `jwk` form, which is
         // possession without identity — cannot own a WMP session in
         // this form: §4.4.8's key material is the certificate, and
         // the identity comes with it.
@@ -344,15 +340,15 @@ impl DpopVerifier {
                     return Err(ProofError::UntrustedChain);
                 }
                 let chain = x5c_chain_der(&header).ok_or(ProofError::UntrustedChain)?;
-                // §8.2.2: the anchor that vouches for the chain is the one
-                // whose root terminates it, each link's signature verified,
-                // and the leaf's identifiers must be inside its entries.
-                // Without anchors configured, #274's documented posture
-                // stands (possession of the leaf's key).
-                if !self.anchors.is_empty() {
-                    self.vouching_anchor(&chain, request.now)
-                        .ok_or(ProofError::UntrustedChain)?;
+                // §8.2.2: a certificate authenticates an identity only
+                // through a configured trust anchor. Empty anchors disable
+                // this authentication mode; proof-of-possession alone is
+                // not an ownership identity.
+                if self.anchors.is_empty() {
+                    return Err(ProofError::UntrustedChain);
                 }
+                self.vouching_anchor(&chain, request.now)
+                    .ok_or(ProofError::UntrustedChain)?;
                 let leaf = chain.first().ok_or(ProofError::UntrustedChain)?.clone();
                 let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&leaf)
                     .map_err(|_| ProofError::UntrustedChain)?;
@@ -499,74 +495,96 @@ fn x5c_chain_der(header: &jose_rs::header::JoseHeader) -> Option<Vec<Vec<u8>>> {
 }
 
 impl DpopVerifier {
-    /// The §8.2.2 anchor rule (spec #77): the anchor that vouches for
-    /// `chain` is the one whose root terminates it, each link's
-    /// signature verified under the next certificate's key (the
-    /// registry-limited ECDSA families this verifier itself serves —
-    /// anything else fails closed), every certificate's validity window
-    /// enclosing `now`, and the leaf's identifiers all inside that
-    /// anchor's entries. `None` is a refused proof; the anchor that
-    /// vouched names nothing back to the caller — the rule is pass/refuse.
-    ///
-    /// No chain verification (revocation, name constraints, path
-    /// construction per RFC 5280 §6.1) beyond the link signatures and the
-    /// pinned-root match: the roots are pinned DER certificates, and a
-    /// chain terminates in one or it does not vouch at all — the trust
-    /// decision the anchor configuration states.
+    /// The §8.2.2 anchor rule over an RFC 5280 §6.1 validated path. webpki
+    /// verifies signatures, issuer/subject chaining, validity windows,
+    /// CA/basicConstraints, path length, name constraints and critical
+    /// extensions. The additional key-usage checks enforce digitalSignature
+    /// on the proof leaf and keyCertSign on every issuer (RFC 5280 §4.2.1.3).
+    /// Only then does the matched anchor's identifier scope apply.
     fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Option<()> {
+        use rustls_pki_types::{CertificateDer, UnixTime};
         use x509_cert::der::Decode;
+
         let parsed: Vec<x509_cert::Certificate> = chain
             .iter()
             .map(|der| x509_cert::Certificate::from_der(der).ok())
             .collect::<Option<Vec<_>>>()?;
-        // Every link: certificate i signed by certificate i+1's key
-        // (RFC 5280 §6.1.2's chaining), every window enclosing now
-        // (§6.1.3 g).
-        for pair in parsed.windows(2) {
-            let [cert, issuer] = pair.first_chunk::<2>()?;
-            if !window_encloses(cert, now) || !window_encloses(issuer, now) {
-                return None;
-            }
-            verify_link_signature(cert, issuer)?;
+        if !key_usage_permits_path(&parsed) {
+            return None;
         }
-        // The terminal must BE one of the anchor's pinned roots (DER
-        // equality), and the leaf's identifiers must be inside that
-        // anchor's entries (§8.2.2: an empty list vouches for nothing).
         let terminal = chain.last()?;
-        let leaf = &parsed.first()?;
+        let leaf = parsed.first()?;
+        let leaf_der_bytes = chain.first()?;
+        let time =
+            UnixTime::since_unix_epoch(std::time::Duration::from_secs(u64::try_from(now).ok()?));
+        let identifiers = identifiers_of(leaf);
+
         for anchor in &self.anchors {
-            let vouches = anchor.roots.iter().any(|root| root == terminal)
-                && !anchor.identifiers.0.is_empty()
-                && identifiers_of(leaf)
+            if anchor.identifiers.0.is_empty()
+                || !identifiers
                     .iter()
-                    .all(|identifier| anchor.identifiers.vouches_for(identifier));
-            if vouches {
-                return Some(());
+                    .all(|identifier| anchor.identifiers.vouches_for(identifier))
+            {
+                continue;
+            }
+            for root in anchor.roots.iter().filter(|root| *root == terminal) {
+                let validates = (|| {
+                    let root_der = CertificateDer::from(root.as_slice());
+                    let trust_anchor = webpki::anchor_from_trusted_cert(&root_der).ok()?;
+                    let trust_anchors = [trust_anchor];
+                    let leaf_der = CertificateDer::from(leaf_der_bytes.as_slice());
+                    let end_entity = webpki::EndEntityCert::try_from(&leaf_der).ok()?;
+                    // x5c is leaf-first and includes the pinned terminal root;
+                    // webpki receives only the intermediates, never that root.
+                    let intermediates: Vec<CertificateDer<'_>> = chain
+                        .iter()
+                        .skip(1)
+                        .take(chain.len().saturating_sub(2))
+                        .map(|der| CertificateDer::from(der.as_slice()))
+                        .collect();
+                    let algorithms = [
+                        webpki::ring::ECDSA_P256_SHA256,
+                        webpki::ring::ECDSA_P256_SHA384,
+                        webpki::ring::ECDSA_P384_SHA256,
+                        webpki::ring::ECDSA_P384_SHA384,
+                    ];
+                    end_entity
+                        .verify_for_usage(
+                            &algorithms,
+                            &trust_anchors,
+                            &intermediates,
+                            time,
+                            webpki::KeyUsage::client_auth(),
+                            None,
+                            None,
+                        )
+                        .ok()?;
+                    Some(())
+                })();
+                if validates.is_some() {
+                    return Some(());
+                }
             }
         }
         None
     }
 }
 
-/// Whether a certificate's validity window encloses `now` (RFC 5280
-/// §6.1.3 g), unix seconds.
-fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
-    let not_before = certificate
-        .tbs_certificate
-        .validity
-        .not_before
-        .to_system_time();
-    let not_after = certificate
-        .tbs_certificate
-        .validity
-        .not_after
-        .to_system_time();
-    let now_time = std::time::SystemTime::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(
-            u64::try_from(now).unwrap_or(0),
-        ))
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    now_time >= not_before && now_time <= not_after
+/// RFC 5280 §4.2.1.3 key usage, where the extension is present. webpki's
+/// TLS-path checker deliberately leaves end-entity key usage to the
+/// application, and its CA basicConstraints check does not replace keyCertSign.
+fn key_usage_permits_path(path: &[x509_cert::Certificate]) -> bool {
+    path.iter().enumerate().all(|(index, certificate)| {
+        let usage = certificate
+            .tbs_certificate
+            .get::<x509_cert::ext::pkix::KeyUsage>();
+        match usage {
+            Ok(Some((_, usage))) if index == 0 => usage.digital_signature(),
+            Ok(Some((_, usage))) => usage.key_cert_sign(),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    })
 }
 
 /// The WMP participant identifiers a certificate's subject alternative
@@ -598,44 +616,6 @@ fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
         }
     }
     out
-}
-
-/// Verifies one chain link: `certificate`'s signature under `issuer`'s
-/// key (RFC 5280 §6.1.2/§6.1.3), the ECDSA families this verifier
-/// itself serves (P-256 with SHA-256, P-384 with SHA-384 — wmp-core
-/// §5.4a's registry-limited posture, everything else failing closed).
-fn verify_link_signature(
-    certificate: &x509_cert::Certificate,
-    issuer: &x509_cert::Certificate,
-) -> Option<()> {
-    use x509_cert::der::Encode;
-    let tbs = certificate.tbs_certificate.to_der().ok()?;
-    let signature = certificate.signature.as_bytes().unwrap_or(&[]);
-    let spki_bytes = issuer
-        .tbs_certificate
-        .subject_public_key_info
-        .subject_public_key
-        .as_bytes()
-        .unwrap_or(&[]);
-    // The SPKI's curve names the family; the signature algorithm names
-    // the digest (RFC 5280 §4.1.2.3).
-    let signed_by_p256 = || -> Option<()> {
-        use p256::ecdsa::signature::Verifier as _;
-        use p256::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
-        let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    let signed_by_p384 = || -> Option<()> {
-        use p384::ecdsa::signature::Verifier as _;
-        use p384::ecdsa::{Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
-        let signature = Signature::from_der(signature).ok()?;
-        key.verify(&tbs, &signature).ok()?;
-        Some(())
-    }();
-    signed_by_p256.or(signed_by_p384)
 }
 
 /// A proof that passed every check of [`DpopVerifier::verify_proof`]:

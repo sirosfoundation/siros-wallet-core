@@ -397,6 +397,15 @@ impl EngineServer {
         }
     }
 
+    /// Configures the trust anchors for certificate-backed DPoP identities.
+    /// With no anchors (the default), that authentication mode refuses every
+    /// proof; bearer tokens and token-bound JWK proofs are unaffected.
+    #[must_use]
+    pub fn with_dpop_anchors(mut self, anchors: Vec<wmp_core::anchor::Anchor>) -> Self {
+        self.dpop = self.dpop.with_anchors(anchors);
+        self
+    }
+
     /// Sets the participant's signing credential (issue #100): the
     /// injection point for deployments that assemble their own — a
     /// PKCS#11 token this build's feature set does not name, a KMS, a

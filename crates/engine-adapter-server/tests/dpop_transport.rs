@@ -6,8 +6,8 @@
 //! form with its `ath` and `cnf.jkt` checks, the 401 the failed
 //! credentials answer, and the events route's indistinguishable 404.
 //!
-//! Every fixture here is real: a self-signed P-256 certificate whose
-//! SAN URI is the identity, a key that actually signs, and — where an
+//! Every fixture here is real: a CA-signed P-256 certificate whose SAN URI
+//! is the identity, a key that actually signs, and — where an
 //! AS is needed — a local JWKS server and an ES256 access token. The
 //! oracle for the `ath` computation is RFC 9449's own published
 //! example (§7.1, Figures 13–14).
@@ -31,33 +31,58 @@ fn now() -> i64 {
         .unwrap_or_default()
 }
 
-/// A participant identity: a real self-signed P-256 certificate
-/// carrying one SAN URI, and the private key that signs its proofs —
+/// A participant identity: a real CA-signed P-256 certificate carrying one
+/// SAN URI, its root, and the private key that signs its proofs —
 /// the material a WMP proof's `x5c` names (wmp-core §4.4.8).
 struct Identity {
     /// The private key, JWK form, `alg` pinned to ES256.
     key: jose_rs::jwk::Jwk,
     /// The leaf certificate, DER — the proof's `x5c[0]`.
     cert_der: Vec<u8>,
+    /// The CA root that signs the leaf and anchors its identity scope.
+    root_der: Vec<u8>,
     /// The SAN URI: the identity the proof establishes.
     subject: String,
 }
 
 fn identity(uri: &str) -> Identity {
+    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("the CA params");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().expect("the CA key");
+    let root = ca_params.self_signed(&ca_key).expect("the root CA");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("the certificate params");
     params.subject_alt_names = vec![rcgen::SanType::URI(
         uri.try_into().expect("the SAN URI is IA5"),
     )];
     let key_pair = rcgen::KeyPair::generate().expect("the P-256 key");
-    let cert = params.self_signed(&key_pair).expect("the certificate");
+    let cert = params
+        .signed_by(&key_pair, &issuer)
+        .expect("the CA signs the certificate");
     let mut key =
         jose_rs::jwk::pem::jwk_from_pem(&key_pair.serialize_pem()).expect("the key imports");
     key.alg = Some("ES256".to_owned());
     Identity {
         key,
         cert_der: cert.der().to_vec(),
+        root_der: root.der().to_vec(),
         subject: uri.to_owned(),
     }
+}
+
+fn anchored_server(identities: &[&Identity]) -> engine_adapter_server::EngineServer {
+    let anchors = identities
+        .iter()
+        .map(|identity| wmp_core::anchor::Anchor {
+            roots: vec![identity.root_der.clone()],
+            identifiers: wmp_core::anchor::IdentifierEntries(vec![format!(
+                "x509:san:uri:{}",
+                identity.subject
+            )]),
+        })
+        .collect();
+    engine_adapter_server::EngineServer::new(Config::default()).with_dpop_anchors(anchors)
 }
 
 /// Signs one DPoP proof: the payload in the WMP/RFC 9449 shape, the
@@ -65,7 +90,10 @@ fn identity(uri: &str) -> Identity {
 fn proof(identity: &Identity, typ: &str, payload: &wmp_core::proof::ProofPayload) -> String {
     let mut header = jose_rs::header::JoseHeader::new("ES256");
     header.typ = Some(typ.to_owned());
-    header.x5c = Some(vec![BASE64_STANDARD.encode(&identity.cert_der)]);
+    header.x5c = Some(vec![
+        BASE64_STANDARD.encode(&identity.cert_der),
+        BASE64_STANDARD.encode(&identity.root_der),
+    ]);
     let payload_bytes = payload.canonical_bytes().expect("the canonical payload");
     let mut options = jose_rs::jws::compact::SignOptions::default();
     // x5c is a key-reference header member — jose-rs signs it on the
@@ -174,13 +202,53 @@ fn create_body() -> String {
 
 // ─── #274: the proof itself ─────────────────────────────────────────────────
 
+/// Production construction has no implicit trust anchor: a caller-created
+/// self-signed certificate cannot choose the principal it authenticates as.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_server_refuses_a_self_signed_dpop_identity() {
+    let uri = "ebcore:iso6523:0007:attacker-chosen-victim";
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+    params.subject_alt_names = vec![rcgen::SanType::URI(uri.try_into().expect("SAN URI is IA5"))];
+    let pair = rcgen::KeyPair::generate().expect("key");
+    let certificate = params.self_signed(&pair).expect("self-signed certificate");
+    let mut key = jose_rs::jwk::pem::jwk_from_pem(&pair.serialize_pem()).expect("key imports");
+    key.alg = Some("ES256".to_owned());
+    let payload = wmp_core::proof::ProofPayload::for_session_create(
+        "POST",
+        "https://engine.test/wmp",
+        now(),
+        "jti-self-signed-production",
+    );
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("wmp-proof+jwt".to_owned());
+    header.x5c = Some(vec![BASE64_STANDARD.encode(certificate.der())]);
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let jws = jose_rs::jws::compact::sign_with_jwk_options(
+        &key,
+        &payload.canonical_bytes().expect("canonical payload"),
+        &header,
+        &options,
+    )
+    .expect("proof signs");
+    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    let app = router(server);
+    let (status, answer) = post_wmp(&app, Some(("DPoP", &jws)), None, &create_body()).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "an unanchored SAN URI is not an authenticated identity: {answer}"
+    );
+}
+
 /// A proof-armed session create under the WMP form succeeds and the
 /// session is owned by the certificate's SAN URI — the identity the
 /// stub never read (it answered a fixed participant for any bytes).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wmp_proof_creates_a_session_owned_by_the_certificate_s_san() {
     let alice = identity("ebcore:iso6523:0007:5595421925");
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    let bob = identity("ebcore:iso6523:0007:5595421926");
+    let server = Arc::new(anchored_server(&[&alice, &bob]));
     let app = router(server.clone());
 
     // The create: `sid` omitted is PR #46's allowance.
@@ -215,7 +283,6 @@ async fn a_wmp_proof_creates_a_session_owned_by_the_certificate_s_san() {
     // The owner is the SAN URI principal: the same identity's
     // sid-bound proof reaches the session where another identity's
     // verifiable proof is refused as for an unknown session (#88).
-    let bob = identity("ebcore:iso6523:0007:5595421926");
     let bob_payload = wmp_core::proof::ProofPayload::for_request(
         "POST",
         "https://engine.test/wmp",
@@ -285,7 +352,7 @@ async fn a_wmp_proof_creates_a_session_owned_by_the_certificate_s_san() {
 async fn the_proof_s_own_failures_each_refuse() {
     let alice = identity("ebcore:iso6523:0007:5595421925");
     let mallory = identity("ebcore:iso6523:0007:6666666666");
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    let server = Arc::new(anchored_server(&[&alice, &mallory]));
     let app = router(server.clone());
 
     // A working create first, so a real session exists to bind to.
@@ -331,7 +398,10 @@ async fn the_proof_s_own_failures_each_refuse() {
     );
     let mut forged_header = jose_rs::header::JoseHeader::new("ES256");
     forged_header.typ = Some("wmp-proof+jwt".to_owned());
-    forged_header.x5c = Some(vec![BASE64_STANDARD.encode(&alice.cert_der)]);
+    forged_header.x5c = Some(vec![
+        BASE64_STANDARD.encode(&alice.cert_der),
+        BASE64_STANDARD.encode(&alice.root_der),
+    ]);
     let forged_bytes = bound.canonical_bytes().expect("canonical");
     let mut forged_options = jose_rs::jws::compact::SignOptions::default();
     forged_options.allow_key_reference_headers = true;
@@ -497,7 +567,7 @@ async fn the_proof_s_own_failures_each_refuse() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_header_and_the_params_must_agree_and_the_proof_binds_them() {
     let alice = identity("ebcore:iso6523:0007:5595421925");
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    let server = Arc::new(anchored_server(&[&alice]));
     let app = router(server.clone());
 
     let payload = wmp_core::proof::ProofPayload::for_session_create(
@@ -568,7 +638,7 @@ async fn the_header_and_the_params_must_agree_and_the_proof_binds_them() {
 async fn the_events_route_is_authenticated_and_the_unknown_and_foreign_404_match() {
     let alice = identity("ebcore:iso6523:0007:5595421925");
     let bob = identity("ebcore:iso6523:0007:5595421926");
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    let server = Arc::new(anchored_server(&[&alice, &bob]));
     let app = router(server.clone());
 
     // No credential: 401, with the challenge naming both schemes and
