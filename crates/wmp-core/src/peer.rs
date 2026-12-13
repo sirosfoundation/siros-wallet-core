@@ -463,11 +463,7 @@ impl Peer {
             // named-but-unresolved one answers `-31000` with the session id
             // and the capability (issues #104/#48). The expired check reads
             // the already-resolved session the embedder supplied.
-            let capability = self
-                .registry
-                .lookup_method(&request.method)
-                .and_then(|profile| profile.capabilities().first().cloned())
-                .unwrap_or_default();
+            let capability = self.recovery_capability(&request.method, &params);
             if let (Some(clock), Some(session)) = (&self.clock, ctx.session.as_ref()) {
                 if session.is_expired(clock()) {
                     return Err(RpcError::new(
@@ -788,6 +784,24 @@ impl Peer {
         CORE_SESSION_SCOPED.contains(&method) || self.registry.lookup_method(method).is_some()
     }
 
+    /// The capability a lost or expired session must re-negotiate for this
+    /// request (issues #104/#48). A flow start takes it from the profile that
+    /// owns the named flow type, just as the capability gate does; a profile
+    /// method takes the profile's advertised capability.
+    fn recovery_capability(&self, method: &str, params: &serde_json::Value) -> String {
+        if method == METHOD_FLOW_START {
+            if let Some(flow_type) = params.get("flow_type").and_then(serde_json::Value::as_str) {
+                if let Some(profile) = self.registry.lookup_flow_handler(flow_type) {
+                    return profile.required_capability(flow_type);
+                }
+            }
+        }
+        self.registry
+            .lookup_method(method)
+            .and_then(|profile| profile.capabilities().first().cloned())
+            .unwrap_or_default()
+    }
+
     /// Resolves one externally named session through the single ownership
     /// gate. An anonymous caller, a foreign session, an unknown identifier,
     /// and a peer without a store are deliberately indistinguishable.
@@ -899,11 +913,7 @@ impl Peer {
             // re-negotiate. Ownership is enforced by the same resolution —
             // an anonymous caller, a foreign session, and an unknown id all
             // take this not-found path.
-            let capability = self
-                .registry
-                .lookup_method(method)
-                .and_then(|profile| profile.capabilities().first().cloned())
-                .unwrap_or_default();
+            let capability = self.recovery_capability(method, params);
             if let (Some(clock), Some(session)) = (&self.clock, ctx.session.as_ref()) {
                 if session.is_expired(clock()) {
                     return Err(RpcError::new(
