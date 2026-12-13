@@ -249,7 +249,7 @@ impl EngineServer {
         // The host bridge: the engine's asks as child flows over the peer,
         // their completions routed back through the same registry the
         // dispatch uses. The remote host carries it from here on.
-        let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone());
+        let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone(), store.clone());
         remote_host.set_bridge(bridge);
 
         // The flow families register on THE runtime the handler

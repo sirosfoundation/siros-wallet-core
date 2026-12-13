@@ -23,12 +23,16 @@ fn test_server() -> Arc<EngineServer> {
 }
 
 async fn post_wmp(server: &Arc<EngineServer>, body: &str) -> (StatusCode, Vec<u8>) {
+    post_wmp_as(server, "test-token", body).await
+}
+
+async fn post_wmp_as(server: &Arc<EngineServer>, token: &str, body: &str) -> (StatusCode, Vec<u8>) {
     let app = engine_adapter_server::transport::router(server.clone());
     let request = Request::builder()
         .method("POST")
         .uri("/wmp")
         .header("content-type", "application/json")
-        .header("authorization", "Bearer test-token")
+        .header("authorization", format!("Bearer {token}"))
         .body(Body::from(body.to_owned()))
         .expect("build request");
     let response = app.oneshot(request).await.expect("serve");
@@ -820,7 +824,7 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let mut seen = String::new();
 
     // The flow start stays in flight until the flow's ask is answered.
-    let start = tokio::spawn({
+    let mut start = tokio::spawn({
         let server = server.clone();
         let body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -841,6 +845,27 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let child = child_start
         .pointer("/params/flow_id")
         .expect("the child start names its flow");
+
+    // A different authenticated principal knows the routing identifiers but
+    // must not resolve the victim's pending host operation (wmp-core §8.7.1).
+    let forged = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "wmp.flow.complete",
+        "params": {
+            "wmp": { "session_id": session, "version": "0.1" },
+            "flow_id": child,
+            "result": { "signature": [9, 9, 9, 9] },
+        }
+    })
+    .to_string();
+    let (status, _) = post_wmp_as(&server, "foreign-principal", &forged).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut start)
+            .await
+            .is_err(),
+        "the foreign completion did not resolve the owner's ask"
+    );
 
     // The client's completion: the answer the wallet signed, posted back
     // through the same POST /wmp route the dispatch serves.
@@ -908,7 +933,10 @@ async fn an_ask_that_times_out_cancels_the_child() {
     // The ask, with nobody answering it. The Host port's shortest bound is
     // 10 s, so this ask runs on a bridge over the server's peer with its own
     // bound.
-    let bridge = engine_adapter_server::host_bridge::WmpHostBridge::new(server.peer.clone());
+    let bridge = engine_adapter_server::host_bridge::WmpHostBridge::new(
+        server.peer.clone(),
+        server.store.clone(),
+    );
     let ask_session = session.clone();
     let ask = tokio::spawn(async move {
         let ctx = wmp_core::context::RequestContext::default();

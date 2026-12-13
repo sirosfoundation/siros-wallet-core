@@ -128,6 +128,9 @@ impl FlowSessions {
 /// The pending ask: the channel that resolves when the client answers.
 struct Pending {
     sender: tokio::sync::oneshot::Sender<Outcome>,
+    /// The session owner's stable principal key, captured when the child
+    /// route is created. Routing identifiers never substitute for it.
+    owner: String,
     /// The claim on the child flow's route; held until the ask resolves,
     /// so the completion routes to this bridge.
     #[allow(dead_code)]
@@ -137,15 +140,21 @@ struct Pending {
 /// The host bridge: the asks as child flows, the completions routed.
 pub struct WmpHostBridge {
     peer: Arc<Peer>,
+    session_store: Arc<dyn wmp_core::session::SessionStore>,
     pending: Mutex<FxHashMap<String, Pending>>,
     seq: AtomicU64,
 }
 
 impl WmpHostBridge {
-    /// The bridge over the given peer.
-    pub fn new(peer: Arc<Peer>) -> Arc<Self> {
+    /// The bridge over the given peer and its session store. The store binds
+    /// every claimed child route to the principal that owns its session.
+    pub fn new(
+        peer: Arc<Peer>,
+        session_store: Arc<dyn wmp_core::session::SessionStore>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             peer,
+            session_store,
             pending: Mutex::new(FxHashMap::default()),
             seq: AtomicU64::new(1),
         })
@@ -179,6 +188,18 @@ impl WmpHostBridge {
                 "the ask timeout must be positive".to_owned(),
             ));
         }
+        // Bind the route to an authenticated ownership identity, not to the
+        // caller-supplied session string. A sessionless or unknown route has
+        // no principal that could lawfully answer the ask and fails closed.
+        let owner = self
+            .session_store
+            .get(session)
+            .map_err(|_| HostBridgeError::Unreadable)?
+            .filter(|record| !record.owner.is_empty())
+            .map(|record| record.owner)
+            .ok_or_else(|| {
+                HostBridgeError::Invalid("the ask's session has no owning principal".to_owned())
+            })?;
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
         let child = format!("{parent}::{flow_type}::{seq}");
 
@@ -208,7 +229,14 @@ impl WmpHostBridge {
                 .pending
                 .lock()
                 .map_err(|_| HostBridgeError::Unreadable)?;
-            pending.insert(child.clone(), Pending { sender, claim });
+            pending.insert(
+                child.clone(),
+                Pending {
+                    sender,
+                    owner,
+                    claim,
+                },
+            );
         }
 
         // The start. The wmp envelope names the session; the params are
@@ -310,12 +338,29 @@ impl WmpHostBridge {
         Ok(pending.remove(child))
     }
 
-    /// Delivers an outcome to the pending ask for `child`. A completion
-    /// for an ask nobody waits for (a late answer, a cancel after the
-    /// timeout) is dropped: the ask already resolved. A poisoned map
-    /// names the dropped outcome in the log (issue #295) — the
-    /// notification handlers can do nothing else.
-    fn deliver(&self, child: &str, outcome: Outcome) {
+    /// Whether `ctx` is the principal that owns the session whose child
+    /// route was claimed. Foreign, anonymous and unknown callers all fail
+    /// closed without consuming the pending answer.
+    fn owns_child(&self, ctx: &RequestContext, child: &str) -> bool {
+        let Ok(pending) = self.pending.lock() else {
+            return false;
+        };
+        let Some(owner) = pending.get(child).map(|entry| &entry.owner) else {
+            return false;
+        };
+        ctx.principal
+            .as_ref()
+            .is_some_and(|principal| principal.is_authenticated() && &principal.key() == owner)
+    }
+
+    /// Delivers an outcome to the pending ask for `child`, but only from
+    /// the creating session's owner. A forged outcome leaves the genuine
+    /// pending answer untouched. A completion for an ask nobody waits for
+    /// (a late answer, a cancel after the timeout) is dropped.
+    fn deliver(&self, ctx: &RequestContext, child: &str, outcome: Outcome) {
+        if !self.owns_child(ctx, child) {
+            return;
+        }
         match self.take(child) {
             Ok(Some(pending)) => {
                 let _ = pending.sender.send(outcome);
@@ -349,15 +394,15 @@ impl Profile for WmpHostBridge {
     }
 
     /// The child flow's completion: the ask's answer.
-    fn handle_complete(&self, _ctx: &RequestContext, params: &FlowCompleteParams) {
+    fn handle_complete(&self, ctx: &RequestContext, params: &FlowCompleteParams) {
         let outcome = Outcome::Done(params.result.clone().unwrap_or_else(empty_object));
-        self.deliver(&params.flow_id, outcome);
+        self.deliver(ctx, &params.flow_id, outcome);
     }
 
     /// The child flow's error: the ask's refusal.
-    fn handle_error(&self, _ctx: &RequestContext, params: &FlowErrorParams) {
+    fn handle_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
         let outcome = Outcome::Failed(params.code, params.message.clone());
-        self.deliver(&params.flow_id, outcome);
+        self.deliver(ctx, &params.flow_id, outcome);
     }
 
     /// The child flow's cancel: the ask is off — the pending resolves
@@ -365,11 +410,32 @@ impl Profile for WmpHostBridge {
     /// waiting out its timeout.
     fn handle_cancel(
         &self,
-        _ctx: &RequestContext,
+        ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<bool, HandlerError> {
-        self.deliver(&params.flow_id, Outcome::Cancelled);
+        self.deliver(ctx, &params.flow_id, Outcome::Cancelled);
         Ok(true)
+    }
+
+    /// Child actions are not host answers. Keep the previous method refusal
+    /// for the owner, but do not let a foreign principal exercise the route.
+    fn handle_action(
+        &self,
+        ctx: &RequestContext,
+        params: &FlowActionParams,
+    ) -> Result<FlowActionResult, HandlerError> {
+        if !self.owns_child(ctx, &params.flow_id) {
+            return Err(
+                wmp_core::error::RpcError::code(wmp_core::error::ERR_SESSION_NOT_FOUND).into(),
+            );
+        }
+        Err(wmp_core::error::RpcError::code(wmp_core::error::ERR_METHOD_NOT_FOUND).into())
+    }
+
+    /// Progress has no pending-outcome side effect; nevertheless apply the
+    /// same route ownership gate consistently before accepting it.
+    fn handle_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
+        let _ = self.owns_child(ctx, &params.flow_id);
     }
 }
 

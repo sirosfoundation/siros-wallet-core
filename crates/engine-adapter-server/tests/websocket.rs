@@ -157,6 +157,39 @@ async fn the_https_probes_still_answer_alongside_websocket() {
     assert_eq!(readyz.status(), StatusCode::OK);
 }
 
+/// The bidirectional binding is authenticated before upgrade: without this
+/// gate an anonymous frame could install an outbox subscription even when
+/// its JSON-RPC dispatch was subsequently refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anonymous_websocket_upgrade_is_refused() {
+    let server = test_server();
+    let app = engine_adapter_server::transport::router(server.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let request = format!("ws://{addr}/wmp")
+        .into_client_request()
+        .expect("build upgrade request");
+    let outcome = tokio_tungstenite::client_async(request, stream).await;
+    match outcome {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        other => panic!("anonymous upgrade must be refused, got {other:?}"),
+    }
+    assert_eq!(
+        server.outbox.backlog().expect("outbox reads").session_logs,
+        0,
+        "the refused upgrade created no event log"
+    );
+}
+
 // ─── The outbox notifications on the connection (wmp-transport.md §1) ───────
 //
 // §1: "All transports carry the same JSON-RPC 2.0 messages" — the
@@ -171,6 +204,13 @@ async fn the_https_probes_still_answer_alongside_websocket() {
 /// open for the test's own reads and writes.
 async fn ws_connect(
     server: Arc<EngineServer>,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    ws_connect_as(server, "ws-test-token").await
+}
+
+async fn ws_connect_as(
+    server: Arc<EngineServer>,
+    token: &str,
 ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
     let app = engine_adapter_server::transport::router(server);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -188,7 +228,7 @@ async fn ws_connect(
         .expect("build upgrade request");
     request.headers_mut().insert(
         "authorization",
-        "Bearer ws-test-token".parse().expect("auth header"),
+        format!("Bearer {token}").parse().expect("auth header"),
     );
     request.headers_mut().insert(
         "sec-websocket-protocol",
@@ -366,5 +406,74 @@ async fn a_session_started_on_the_https_binding_is_carried_once_the_socket_names
             .and_then(serde_json::Value::as_str),
         Some("wmp.flow.progress"),
         "the migrated session's notification reached the socket: {notification}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_principal_cannot_migrate_or_subscribe_to_a_session() {
+    let server = test_server();
+    let body = post_wmp(
+        &server,
+        r#"{"jsonrpc":"2.0","id":"req-owner","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"security":{"mode":"tls"}}}"#,
+    )
+    .await;
+    let create: serde_json::Value = serde_json::from_slice(&body).expect("parse the create reply");
+    let session = create
+        .pointer("/result/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .expect("the create minted a session")
+        .to_owned();
+
+    let mut ws = ws_connect_as(server.clone(), "another-principal").await;
+    use futures_util::SinkExt;
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "foreign-poll",
+            "method": "wmp.message.poll",
+            "params": {
+                "wmp": { "session_id": session, "version": "0.1" },
+                "since": "",
+                "limit": 50,
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .expect("send");
+    let refusal: serde_json::Value =
+        serde_json::from_str(&next_text(&mut ws).await).expect("parse refusal");
+    assert_eq!(
+        refusal.pointer("/error/code"),
+        Some(&serde_json::json!(-31000)),
+        "foreign and unknown sessions are indistinguishable: {refusal}"
+    );
+    assert_eq!(
+        server
+            .outbox
+            .subscriber_count(&session)
+            .expect("subscriber count"),
+        0,
+        "the refused frame installed no subscription before dispatch"
+    );
+
+    server
+        .peer
+        .notify(
+            &wmp_core::context::RequestContext::default(),
+            "wmp.flow.progress",
+            &serde_json::json!({
+                "wmp": { "session_id": session, "version": "0.1" },
+                "flow_id": "flow-secret",
+                "step": "offer_parsed",
+            }),
+        )
+        .expect("the notification is sent");
+    use futures_util::StreamExt;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), ws.next())
+            .await
+            .is_err(),
+        "the foreign socket received no session event"
     );
 }
