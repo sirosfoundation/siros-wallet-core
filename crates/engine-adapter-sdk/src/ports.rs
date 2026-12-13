@@ -42,6 +42,9 @@ fn host_error(err: SdkError) -> engine_ports::HostError {
             engine_ports::HostError::Cannot("the host's network refused".to_owned())
         }
         SdkError::Transport(detail) => engine_ports::HostError::Cannot(detail),
+        SdkError::NotImplemented => {
+            engine_ports::HostError::Cannot("the host does not implement this".to_owned())
+        }
         SdkError::Internal => engine_ports::HostError::Cannot("the host failed".to_owned()),
     }
 }
@@ -53,6 +56,7 @@ fn pdp_error(err: SdkError) -> engine_ports::PdpError {
         SdkError::NetworkRefused | SdkError::Transport(_) => engine_ports::PdpError::Unreachable,
         SdkError::Declined => engine_ports::PdpError::Error("the PDP declined".to_owned()),
         SdkError::Cannot(detail) => engine_ports::PdpError::Error(detail),
+        SdkError::NotImplemented => engine_ports::PdpError::NotImplemented,
         SdkError::Internal => engine_ports::PdpError::Error("the PDP failed".to_owned()),
     }
 }

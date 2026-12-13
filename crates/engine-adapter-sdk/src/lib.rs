@@ -673,6 +673,11 @@ pub enum SdkError {
     Declined,
     /// The host cannot answer.
     Cannot(String),
+    /// The operation is not implemented by this PDP/host. Maps to
+    /// `PdpError::NotImplemented` (the only answer that uses the ARF
+    /// entitlement grace) rather than to a transport/evaluator error,
+    /// which would fail the flow closed.
+    NotImplemented,
     /// An internal error.
     Internal,
 }
@@ -684,6 +689,7 @@ impl std::fmt::Display for SdkError {
             Self::Transport(detail) => return write!(f, "transport: {detail}"),
             Self::Declined => "declined",
             Self::Cannot(detail) => return write!(f, "cannot: {detail}"),
+            Self::NotImplemented => "not implemented",
             Self::Internal => "internal",
         };
         write!(f, "engine-adapter-sdk: {text}")
