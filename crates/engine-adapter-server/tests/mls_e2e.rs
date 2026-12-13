@@ -24,8 +24,9 @@ use wmp_core::error::{
 };
 use wmp_core::peer::{Peer, PeerBuilder};
 use wmp_core::principal::Principal;
-use wmp_core::session::MemorySessionStore;
+use wmp_core::session::{MemorySessionStore, Session, SessionStore};
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
+use wmp_core::types::{Capabilities, SecurityMode};
 use wmp_mls::{EngineMlsHandler, OpenMlsProvider};
 
 /// base64url, unpadded — the wire form of the group ids (wmp-mls §9.1).
@@ -57,6 +58,32 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 /// drive code runs.
 fn mls_peer() -> (Arc<Peer>, Arc<EngineMlsHandler>) {
     let store = Arc::new(MemorySessionStore::new());
+    // The peer's central ownership gate resolves every session-scoped method
+    // before the MLS handler. Seed MLS records the engine principal owns:
+    // `ses-a` for the lifecycle, `ses-none` for the no-group refusal.
+    let capabilities = Capabilities(
+        [(
+            "mls".to_owned(),
+            serde_json::from_str::<Box<serde_json::value::RawValue>>("{}")
+                .expect("empty MLS capability parameters"),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    for id in ["ses-a", "ses-none"] {
+        store
+            .create(Session {
+                id: id.to_owned(),
+                owner: Principal::new("engine", "").key(),
+                capabilities: capabilities.clone(),
+                security: SecurityMode {
+                    mode: "mls".to_owned(),
+                    ..SecurityMode::default()
+                },
+                ..Session::default()
+            })
+            .expect("the wallet's session seeds");
+    }
     let service = Arc::new(
         SessionService::new(SessionServiceConfig {
             store: Some(store.clone()),
@@ -70,7 +97,10 @@ fn mls_peer() -> (Arc<Peer>, Arc<EngineMlsHandler>) {
     let mls_handler = Arc::new(EngineMlsHandler::new(provider));
     let peer = PeerBuilder::new(handler)
         .session_store(store.clone())
-        .profile(wmp_core::mls::MlsProfile::new(mls_handler.clone()))
+        .profile(wmp_core::mls::MlsProfile::new_with_directory(
+            mls_handler.clone(),
+            mls_handler.clone(),
+        ))
         .expect("register the mls profile")
         .build();
     (peer, mls_handler)
@@ -78,7 +108,7 @@ fn mls_peer() -> (Arc<Peer>, Arc<EngineMlsHandler>) {
 
 fn ctx() -> RequestContext {
     RequestContext {
-        principal: Some(Principal::new("wallet", "")),
+        principal: Some(Principal::new("engine", "")),
         ..RequestContext::default()
     }
 }
@@ -176,6 +206,15 @@ fn a_create_mints_the_named_group_or_refuses() {
 #[test]
 fn a_join_names_its_group_or_refuses() {
     let (peer, _handler) = mls_peer();
+    // Give the owned session a group whose creator is the authenticated
+    // engine principal, so the membership gate admits these requests to
+    // the parameter and group checks they exercise.
+    request(
+        &peer,
+        "wmp.mls.group.create",
+        create_params("ses-a", &b64(b"none")),
+    )
+    .expect("the session's group is created");
     // The join names its group (wmp-mls §3.2, spec PR #55): a join
     // without one refuses at the param parse.
     let refused = request(
