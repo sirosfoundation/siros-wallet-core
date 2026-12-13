@@ -63,9 +63,12 @@ fn rfc8949_appendix_a() {
     for (value, hex) in cases {
         let encoded = value.encode();
         assert_eq!(to_hex(&encoded), hex);
+        let item = cbor::decode(&encoded).expect("RFC vector decodes");
+        assert_eq!(item.raw(), encoded);
         assert_eq!(
-            cbor::decode(&encoded).map(|i| i.raw().to_vec()),
-            Ok(encoded)
+            Value::from_item(&item).encode(),
+            encoded,
+            "accepted input re-encodes to exactly the same bytes (RFC 8949 §4.2.1)"
         );
     }
 }
@@ -97,6 +100,41 @@ fn refusals() {
     }
     let deep = [vec![0x81; MAX_DEPTH + 1], vec![0x00]].concat();
     assert_eq!(cbor::decode(&deep), Err(CborError::TooDeep));
+}
+
+/// RFC 8949 §4.2.1 preferred serialization and deterministic map order.
+#[test]
+fn deterministic_encoding_refusals() {
+    let non_shortest: [&[u8]; 6] = [
+        &[0x18, 0x01],       // integer 1 in two bytes
+        &[0x38, 0x00],       // negative integer -1 in two bytes
+        &[0x58, 0x01, 0x00], // one-byte byte string
+        &[0x78, 0x01, b'a'], // one-byte text string
+        &[0x98, 0x01, 0x00], // one-element array
+        &[0xf8, 0x14],       // false in two bytes
+    ];
+    for bytes in non_shortest {
+        assert_eq!(
+            cbor::decode(bytes),
+            Err(CborError::Unsupported(Unsupported::NonShortest)),
+            "{bytes:02x?}"
+        );
+    }
+
+    // The same semantic integer key in canonical and overlong forms.
+    assert!(cbor::decode(&[0xa2, 0x01, 0x02, 0x18, 0x01, 0x03]).is_err());
+    // The same semantic text key in canonical and overlong forms.
+    assert!(cbor::decode(&[0xa2, 0x61, b'a', 0x02, 0x78, 0x01, b'a', 0x03]).is_err());
+    // Canonically repeated keys are semantic duplicates too.
+    assert_eq!(
+        cbor::decode(&[0xa2, 0x61, b'a', 0x02, 0x61, b'a', 0x03]),
+        Err(CborError::DuplicateKey)
+    );
+    // Deterministic maps use bytewise lexicographic key order.
+    assert_eq!(
+        cbor::decode(&[0xa2, 0x01, 0x02, 0x00, 0x03]),
+        Err(CborError::Unsupported(Unsupported::MapKeyOrder))
+    );
 }
 
 fn to_hex(bytes: &[u8]) -> String {

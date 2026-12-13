@@ -75,6 +75,12 @@ pub enum Unsupported {
     /// A simple value other than `false`, `true`, `null` and `undefined`.
     #[error("a simple value other than `false`, `true`, `null` and `undefined`")]
     SimpleValue,
+    /// An integer, length, tag or simple value whose argument is not in its shortest form.
+    #[error("an argument that is not in its shortest form")]
+    NonShortest,
+    /// Map keys that are not in bytewise lexicographic order of their deterministic encodings.
+    #[error("map keys that are not in deterministic order")]
+    MapKeyOrder,
 }
 
 impl CborError {
@@ -283,6 +289,20 @@ impl<'a> Reader<'a> {
             .take(width)?
             .iter()
             .fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+        // RFC 8949 §4.2.1: preferred serialization is mandatory in core
+        // deterministic encoding. This also rejects overlong simple values
+        // such as `f8 14`, before their major-type-specific interpretation.
+        let shortest = match width {
+            1 => argument > 23,
+            2 => argument > u64::from(u8::MAX),
+            4 => argument > u64::from(u16::MAX),
+            8 => argument > u64::from(u32::MAX),
+            _ => false,
+        };
+        let float = matches!(major, Major::Simple) && (25..=27).contains(&info);
+        if !shortest && !float {
+            return Err(CborError::Unsupported(Unsupported::NonShortest));
+        }
         Ok(Head {
             major,
             info,
@@ -356,15 +376,20 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Checks that the keys of `entries` differ. Their encodings sorted once, a repeated key lies
-/// next to its first: `sort_unstable` takes O(n log n) comparisons for `n` keys, whatever the
-/// keys, and allocates nothing.
+/// Checks RFC 8949 §4.2.1's map-key order and semantic uniqueness. Canonical
+/// encodings make equal decoded keys adjacent; comparing `Kind`, rather than
+/// the bytes alone, keeps the uniqueness rule about map semantics.
 fn distinct_keys(entries: &[(Item<'_>, Item<'_>)]) -> Result<(), CborError> {
-    let mut keys: Vec<&[u8]> = Vec::with_capacity(entries.len());
-    keys.extend(entries.iter().map(|(key, _)| key.raw));
-    keys.sort_unstable();
-    if keys.windows(2).any(|pair| matches!(pair, [a, b] if a == b)) {
-        return Err(CborError::DuplicateKey);
+    for pair in entries.windows(2) {
+        let [(left, _), (right, _)] = pair else {
+            continue;
+        };
+        if left.kind == right.kind {
+            return Err(CborError::DuplicateKey);
+        }
+        if left.raw >= right.raw {
+            return Err(CborError::Unsupported(Unsupported::MapKeyOrder));
+        }
     }
     Ok(())
 }
