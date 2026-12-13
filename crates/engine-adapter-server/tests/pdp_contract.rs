@@ -375,7 +375,9 @@ async fn an_oversized_pdp_document_refuses() {
         "x".repeat((1 << 20) + 1)
     );
     let leaked: &'static str = Box::leak(oversized.into_boxed_str());
-    let mut proxy = std::sync::Arc::try_unwrap(proxy).ok().expect("unique proxy");
+    let mut proxy = std::sync::Arc::try_unwrap(proxy)
+        .ok()
+        .expect("unique proxy");
     proxy.evaluate_answer = leaked;
     let base = serve(std::sync::Arc::new(proxy)).await;
     let pdp = BackendProxyPdp::new(&Config {

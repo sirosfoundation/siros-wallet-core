@@ -50,8 +50,8 @@ async fn private_and_unsafe_destinations_refuse() {
 #[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread")]
 async fn zero_redirects_are_enforced() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -70,7 +70,8 @@ async fn zero_redirects_are_enforced() {
                 let mut buffer = [0u8; 2048];
                 let _ = socket.read(&mut buffer).await;
                 hits.fetch_add(1, Ordering::SeqCst);
-                let response = "HTTP/1.1 302 Found\r\nlocation: /second\r\ncontent-length: 0\r\n\r\n";
+                let response =
+                    "HTTP/1.1 302 Found\r\nlocation: /second\r\ncontent-length: 0\r\n\r\n";
                 let _ = socket.write_all(response.as_bytes()).await;
             });
         }

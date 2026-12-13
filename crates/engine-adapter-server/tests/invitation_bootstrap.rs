@@ -1,13 +1,6 @@
 //! The invitation bootstrap (wmp-invitation §5.2): "the nonce validation
-//! replaces or supplements normal authentication." This test proves the
-//! engine's session create handler implements the rule: an UNAUTHENTICATED
-//! caller (no bearer token, or a foreign token from a different issuer)
-//! with a VALID invitation_nonce creates the session — the invitation
-//! IS the identity for the join. Without a nonce, the normal auth check
-//! applies (the unauthenticated caller is refused).
-//!
-//! This is the cross-domain case: a wallet from a foreign domain scans
-//! an invitation from this relay and joins with no pre-existing trust.
+//! replaces or supplements normal authentication." This test covers the
+//! server's invited session-create path and the transport's sender binding.
 
 use std::sync::Arc;
 
@@ -37,7 +30,7 @@ async fn invitation_bootstrap_no_auth() {
     //    creates a session.
     let inviter_body = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "wmp.session.create",
-        "params": {"wmp": {"version": "0.1", "sender": "x509:san:dns:relay.example.com"}}
+        "params": {"wmp": {"version": "0.1", "sender": "test-inviter"}}
     });
     let create_req = Request::builder()
         .method("POST")
@@ -79,7 +72,6 @@ async fn invitation_bootstrap_no_auth() {
         .to_owned();
 
     // 3. The INVITEE: NO Authorization header, carrying the nonce.
-    //    The invitation IS the authorization (§5.2).
     let invite_body = serde_json::json!({
         "jsonrpc": "2.0", "id": 3, "method": "wmp.session.create",
         "params": {
@@ -104,8 +96,6 @@ async fn invitation_bootstrap_no_auth() {
         answer["result"]["wmp"]["session_id"].is_string(),
         "the invitation bootstrap (no auth) failed: {status} {answer}"
     );
-
-    println!("invitation bootstrap (no auth): ✓ session created");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -124,7 +114,7 @@ async fn invitation_bootstrap_foreign_token() {
     // 1. The inviter: authenticated, creates a session.
     let inviter_body = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "wmp.session.create",
-        "params": {"wmp": {"version": "0.1", "sender": "x509:san:dns:relay.example.com"}}
+        "params": {"wmp": {"version": "0.1", "sender": "test-inviter"}}
     });
     let create_req = Request::builder()
         .method("POST")
@@ -160,14 +150,13 @@ async fn invitation_bootstrap_foreign_token() {
         .expect("the invitation mint answers a nonce")
         .to_owned();
 
-    // 3. The invitee: a FOREIGN token (a JWT from a different issuer —
-    //    the wallet's own backend's AS), carrying the nonce.
-    //    The invitation IS the authorization; the foreign token is
-    //    irrelevant (cross-domain by design).
+    // 3. The invitee: a FOREIGN token (a JWT from a different issuer),
+    //    carrying the nonce. In the explicit raw-bearer development mode its
+    //    subject is the token text, so sender names that same identity.
     let invite_body = serde_json::json!({
         "jsonrpc": "2.0", "id": 3, "method": "wmp.session.create",
         "params": {
-            "wmp": {"version": "0.1", "sender": "wallet-from-gdc"},
+            "wmp": {"version": "0.1", "sender": "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJodHRwczovL2ZvcmVpZ24tZXhhbXBsZS5jb20ifQ.AAAA"},
             "invitation_nonce": nonce
         }
     });
@@ -191,8 +180,6 @@ async fn invitation_bootstrap_foreign_token() {
         answer["result"]["wmp"]["session_id"].is_string(),
         "the invitation bootstrap (foreign token) failed: {status} {answer}"
     );
-
-    println!("invitation bootstrap (foreign token): ✓ session created");
 }
 
 /// wmp-transport §4.3.1: a `wmp.session.create` MUST NOT carry a session

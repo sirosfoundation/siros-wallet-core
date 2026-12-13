@@ -1070,25 +1070,18 @@ async fn post_flow_start(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_anonymous_flow_start_refuses_with_31002() {
+async fn an_anonymous_flow_start_refuses_as_an_unowned_session() {
     let server = test_server();
-    // No Authorization header at all: the anonymous principal (None,
-    // not an empty bearer). The standalone engine requires a token for
-    // engine flows (#319's anonymous refusal), so the flow start
-    // refuses with -31002 before the capability gate fires.
+    // No Authorization header at all. The dispatch boundary resolves no
+    // owned session for an anonymous caller and uses the same refusal as an
+    // unknown session, before flow execution or capability side effects.
     let (status, body) = post_flow_start(&server, None, "oid4vci").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body.pointer("/error/code")
             .and_then(serde_json::Value::as_i64),
-        Some(-31002),
-        "an unauthenticated flow start refuses: {body}"
-    );
-    assert!(
-        body.pointer("/error/data/reason")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|r| r.contains("authenticated principal")),
-        "the reason names the requirement: {body}"
+        Some(-31000),
+        "an unauthenticated session-scoped flow start refuses: {body}"
     );
 }
 
