@@ -73,10 +73,8 @@ impl AdminAuth {
     /// that only needs the public surface must not be bricked by a missing
     /// admin key, and an empty key set is itself the security guarantee.
     pub fn disabled(audience: &str) -> Self {
-        let keys = jose_rs::jwk::JwkSet::from_json(r#"{"keys":[]}"#)
-            .expect("an empty JWK set parses");
         Self {
-            keys,
+            keys: jose_rs::jwk::JwkSet { keys: Vec::new() },
             audience: audience.to_owned(),
         }
     }
