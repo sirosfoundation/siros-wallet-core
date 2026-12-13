@@ -24,6 +24,7 @@
 //! never the credential's admission.
 
 use siros_mdoc::Mdoc;
+use subtle::ConstantTimeEq as _;
 
 use crate::verifier_id::sha256;
 
@@ -62,7 +63,7 @@ pub fn seed_commits<R: Rulebook + ?Sized>(mdoc: &Mdoc, seed: &[u8; 16]) -> Optio
         Ok(Reading::Form(read)) => read
             .claims()
             .commitment(R::SEED_CLAIM)
-            .map(|ssc| sha256(seed) == ssc.value),
+            .map(|ssc| bool::from(sha256(seed).as_slice().ct_eq(ssc.value.as_slice()))),
         Ok(Reading::OtherDocType) | Err(_) => None,
     }
 }

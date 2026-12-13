@@ -13,6 +13,7 @@ use std::fmt;
 use siros_codec::date::DateTime;
 use siros_mdoc::{signature_verifies, Mdoc};
 use siros_trust::AdmittedIssuer;
+use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use crate::attestation::{DocumentSigner, DocumentSignerError, SecretSeed};
@@ -295,7 +296,13 @@ impl Opened {
             .commitment(R::SEED_CLAIM)
             .map(|element| element.value);
         match commitment {
-            Some(commitment) if sha256(secret_seed.as_bytes()) == commitment => {
+            Some(commitment)
+                if bool::from(
+                    sha256(secret_seed.as_bytes())
+                        .as_slice()
+                        .ct_eq(commitment.as_slice()),
+                ) =>
+            {
                 Ok(Self(Zeroizing::new(*secret_seed.as_bytes())))
             }
             _ => Err(SeedMismatch),

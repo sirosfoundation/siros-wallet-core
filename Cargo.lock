@@ -5206,6 +5206,7 @@ dependencies = [
  "siros-trust",
  "siros-zkp-catalogues",
  "siros-zkp-req",
+ "subtle",
  "thiserror 2.0.21",
  "x509-cert",
  "zeroize",

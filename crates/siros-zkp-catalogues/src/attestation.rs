@@ -15,6 +15,7 @@ use siros_codec::date::DateTime;
 use siros_codec::key::{EcCurve, EcKey, PointError, PublicKey};
 use siros_mdoc::{signature_verifies, Mdoc};
 use siros_trust::{AdmittedIssuer, Certificate, CertificateError};
+use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use crate::catalogue::NymAuthQuery;
@@ -404,7 +405,9 @@ impl OpenedSeed {
     ///
     /// [`SeedMismatch`] when `SHA-256(secret_seed)` is not `ssc`.
     pub fn open(credential: &Credential, secret_seed: &SecretSeed) -> Result<Self, SeedMismatch> {
-        if sha256(&*secret_seed.0) == *credential.mdoc().ssc().value().as_bytes() {
+        let digest = sha256(secret_seed.0.as_slice());
+        let commitment = credential.mdoc().ssc().value().as_bytes();
+        if bool::from(digest.as_slice().ct_eq(commitment.as_slice())) {
             Ok(Self(secret_seed.0.clone()))
         } else {
             Err(SeedMismatch)
