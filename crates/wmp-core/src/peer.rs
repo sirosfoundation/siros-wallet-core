@@ -483,7 +483,7 @@ impl Peer {
             if ctx.session.is_none() {
                 ctx.session = Some(
                     self.resolve_owned_session(&ctx, session_id)
-                        .map_err(|_| session_not_found(session_id, &capability))?,
+                        .map_err(|error| session_recovery_error(error, session_id, &capability))?,
                 );
             }
         } else if let Some(session_id) = session_id(&params) {
@@ -933,7 +933,7 @@ impl Peer {
                 Some(session) if session.id == session_id => session.clone(),
                 _ => self
                     .resolve_owned_session(ctx, session_id)
-                    .map_err(|_| session_not_found(session_id, &capability))?,
+                    .map_err(|error| session_recovery_error(error, session_id, &capability))?,
             };
             if ctx
                 .session
@@ -1967,6 +1967,19 @@ enum FlowMessage {
     Complete(RequestContext, FlowCompleteParams),
     /// A `wmp.flow.error`.
     Error(RequestContext, FlowErrorParams),
+}
+
+/// Adds the recovery data only to a genuine session-not-found refusal.
+/// A store failure keeps its `-32603` internal error: wmp-core §3.8 and
+/// §4.5.4 forbid turning an outage into the response that makes a client
+/// discard a live session (#228).
+fn session_recovery_error(error: HandlerError, session_id: &str, capability: &str) -> HandlerError {
+    match error {
+        HandlerError::Rpc(rpc) if rpc.code == ERR_SESSION_NOT_FOUND => {
+            session_not_found(session_id, capability).into()
+        }
+        other => other,
+    }
 }
 
 /// The session-not-found refusal, carrying the session id and the
