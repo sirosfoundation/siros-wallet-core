@@ -7,7 +7,7 @@
 #
 #   docker build -f Dockerfile.headless -t sirosfoundation/headless-holder .
 #
-# The binary is static (musl), the image is distroless, and the holder
+# The binary is static (musl), the image is FROM scratch, and the holder
 # reads its configuration from HOLDER_* env vars (the admin API's
 # surface on HOLDER_API_ADDR, the engine's WMP surface on
 # HOLDER_LISTEN_ADDR). The store and the WSCD keys persist under
@@ -23,17 +23,33 @@ RUN rustup target add x86_64-unknown-linux-musl \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
-RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl \
-    && mkdir -p /build/holder-data
+RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# Scratch has no loader: refuse a binary that needs one.
+RUN bin=target/x86_64-unknown-linux-musl/release/engine-adapter-headless; \
+    if readelf -d "$bin" | grep -q NEEDED || readelf -l "$bin" | grep -q 'program interpreter'; then \
+      readelf -d "$bin"; echo "engine-adapter-headless is not statically linked" >&2; exit 1; \
+    fi
+
+# The image's whole filesystem besides the binary: the nonroot user
+# (uid 65532, the owner existing volumes carry) and a sticky /tmp. No
+# CA bundle: the TLS clients build with webpki-roots compiled in and
+# never read /etc/ssl. /etc/resolv.conf, /etc/hosts and /dev/urandom
+# are the runtime's mounts.
+RUN mkdir -p /rootfs/etc /rootfs/tmp /holder-data \
+    && echo 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin' > /rootfs/etc/passwd \
+    && echo 'nonroot:x:65532:' > /rootfs/etc/group \
+    && chmod 1777 /rootfs/tmp
+
+FROM scratch
+COPY --from=builder /rootfs/ /
+# The store's directory, owned by the nonroot user: the volumeless first
+# boot (the CI probe, an ephemeral run) has no /data/holder until the
+# seal's open makes it, and the image has no mkdir for the binary to
+# call. The production volume overlays this with its own ownership.
+COPY --from=builder --chown=65532:65532 /holder-data /data/holder
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/engine-adapter-headless /usr/local/bin/headless-holder
-# The store's directory, owned by the nonroot user (uid 65532): the
-# volumeless first boot — the CI probe, an ephemeral run — has no
-# /data/holder until the seal's open makes it, and distroless ships no
-# mkdir for the binary to call. The production volume overlays this
-# with its own ownership.
-COPY --from=builder --chown=65532:65532 /build/holder-data /data/holder
+USER 65532:65532
 
 EXPOSE 8780 8781
 ENV HOLDER_LISTEN_ADDR=0.0.0.0:8780
