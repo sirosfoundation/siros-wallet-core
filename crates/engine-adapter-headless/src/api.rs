@@ -446,7 +446,7 @@ impl Api {
                 }
             }
         }
-        let principal = Principal::new("headless-holder", self.participant_id.clone())
+        let principal = Principal::new(self.participant_id.clone(), "headless")
             .in_mode(self.server.config.principal_mode);
         let ctx = RequestContext {
             principal: Some(principal),
@@ -531,7 +531,7 @@ async fn present(
     let session = api.engine_session().await?;
     let ctx = RequestContext {
         principal: Some(
-            Principal::new("headless-holder", api.participant_id.clone())
+            Principal::new(api.participant_id.clone(), "headless")
                 .in_mode(api.server.config.principal_mode),
         ),
         session: Some(session),
