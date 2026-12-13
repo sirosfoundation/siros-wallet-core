@@ -58,6 +58,10 @@ pub enum StoreError {
 pub struct SealedStore {
     path: PathBuf,
     seal: Arc<dyn RecordSeal>,
+    /// Serializes the read-modify-write transaction of `put`. Atomic rename
+    /// protects readers from partial files; this guard protects writers from
+    /// losing one another's appended records.
+    mutation: std::sync::Mutex<()>,
 }
 
 /// The seal: encrypts/decrypts one record's plaintext.
@@ -72,6 +76,7 @@ impl SealedStore {
         let store = Self {
             path: path.to_owned(),
             seal,
+            mutation: std::sync::Mutex::new(()),
         };
         store.load()?;
         Ok(store)
@@ -100,10 +105,38 @@ impl SealedStore {
     }
 
     fn save(&self, file: &SealedFile) -> Result<(), StoreError> {
+        use std::io::Write as _;
+
         let text = serde_json::to_string(file)
             .map_err(|e| StoreError::Malformed(format!("the store file's JSON: {e}")))?;
-        std::fs::write(&self.path, text)?;
-        Ok(())
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let name = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("store.json");
+        let temporary = parent.join(format!(".{name}.{}.tmp", uuid_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let result = (|| {
+            let mut output = options.open(&temporary)?;
+            output.write_all(text.as_bytes())?;
+            output.sync_all()?;
+            std::fs::rename(&temporary, &self.path)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
 
     /// Lists the stored records (unsealed, in memory).
@@ -121,6 +154,9 @@ impl SealedStore {
 
     /// Stores one record (sealed at rest).
     pub fn put(&self, mut record: StoredRecord) -> Result<StoredRecord, StoreError> {
+        let _mutation = self.mutation.lock().map_err(|_| {
+            StoreError::Malformed("the sealed store's mutation lock is poisoned".to_owned())
+        })?;
         if record.id.is_empty() {
             record.id = uuid_v4();
         }

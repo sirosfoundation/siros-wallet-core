@@ -22,8 +22,8 @@ use engine_ports::{
     Clock, ConsentCheckMode, ConsentParams, ConsentResult, EntitlementDecision, EvaluationRequest,
     EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
     KeyValue, KeyValueEntry, MatchParams, MatchResult, Pdp, PdpError, ResolveRequest,
-    ResolveResponse, Rng, SignParams, SignResult, Telemetry, TelemetryEvent, VpParams, VpResult,
-    VpSelection,
+    ResolveResponse, Rng, SignParams, SignResult, Telemetry, TelemetryEvent, VerifierInfo,
+    VpParams, VpResult, VpSelection,
 };
 use wmp_core::methods::FlowStartParams;
 
@@ -120,6 +120,7 @@ struct ScriptedHost {
     consents: bool,
     vps: Mutex<Vec<VpParams>>,
     consents_asked: Mutex<usize>,
+    consent_verifiers: Mutex<Vec<VerifierInfo>>,
 }
 
 #[async_trait::async_trait]
@@ -130,8 +131,12 @@ impl Host for ScriptedHost {
     async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
         Ok(self.answer.clone())
     }
-    async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
+    async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
         *self.consents_asked.lock().expect("lock") += 1;
+        self.consent_verifiers
+            .lock()
+            .expect("lock")
+            .push(params.verifier);
         Ok(ConsentResult {
             consented: self.consents,
         })
@@ -235,6 +240,7 @@ fn vet_context(mode: ConsentCheckMode, telemetry: Arc<RecordingTelemetry>) -> Fl
                 consents: true,
                 vps: Mutex::new(Vec::new()),
                 consents_asked: Mutex::new(0),
+                consent_verifiers: Mutex::new(Vec::new()),
             }),
             pdp: Arc::new(TrustedPdp),
             kv: Arc::new(NoopKv),
@@ -955,6 +961,7 @@ async fn an_enforced_violation_refuses_the_presentation() {
         consents: true,
         vps: Mutex::new(Vec::new()),
         consents_asked: Mutex::new(0),
+        consent_verifiers: Mutex::new(Vec::new()),
     });
     let (ctx, http, transport) = flow_context(ConsentCheckMode::Enforce, host.clone());
     let flow = Oid4vpFlow;
@@ -980,4 +987,35 @@ async fn an_enforced_violation_refuses_the_presentation() {
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0]["refused"], true);
     assert_eq!(completions[0]["reason"], REASON_CLAIM_OUTSIDE);
+}
+
+/// OpenID4VP 1.0 §5.2: disclosure consent is bound to the verified client,
+/// not just to the synthetic flow id and requested claim names.
+#[tokio::test]
+async fn consent_receives_the_verified_verifier() {
+    let host = Arc::new(ScriptedHost {
+        answer: MatchResult {
+            selections: vec![sel("pid-query", &["given_name"])],
+        },
+        consents: true,
+        vps: Mutex::new(Vec::new()),
+        consents_asked: Mutex::new(0),
+        consent_verifiers: Mutex::new(Vec::new()),
+    });
+    let (ctx, _http, _transport) = flow_context(ConsentCheckMode::Enforce, host.clone());
+    Oid4vpFlow
+        .start_flow(&ctx, &dcql_start_params())
+        .await
+        .expect("the authorized presentation completes");
+
+    let verifiers = host.consent_verifiers.lock().expect("lock");
+    assert_eq!(verifiers.len(), 1);
+    let verifier = verifiers.first().expect("the consent verifier");
+    assert_eq!(verifier.client_id, "https://verifier.example");
+    assert_eq!(
+        verifier.client_id_scheme.name(),
+        "redirect_uri",
+        "the scheme is part of the peer identity"
+    );
+    assert!(verifier.trusted, "the PDP decision rides the consent ask");
 }

@@ -39,6 +39,27 @@ fn metadata_json() -> Vec<u8> {
     .into_bytes()
 }
 
+/// A real compact ES256 JWS with its public key in the JOSE header (RFC
+/// 7515 §4.1.3), used to distinguish signature verification from decoding.
+fn signed_metadata_json() -> Vec<u8> {
+    let mut private = jose_rs::jwk::generate::generate_ec("P-256").expect("P-256 key");
+    private.alg = Some("ES256".to_owned());
+    let public = serde_json::from_str(
+        &private
+            .to_public_jwk()
+            .to_json()
+            .expect("public JWK serializes"),
+    )
+    .expect("public JWK parses");
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.jwk = Some(public);
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    jose_rs::jws::compact::sign_with_jwk_options(&private, &metadata_json(), &header, &options)
+        .expect("metadata signs")
+        .into_bytes()
+}
+
 #[tokio::test]
 async fn resolves_the_literal_form_with_a_trailing_slash() {
     // The issuer URL has a trailing slash; the path is kept as given.
@@ -165,6 +186,69 @@ async fn resolves_the_unsigned_form() {
             .expect("resolve");
     assert_eq!(metadata.credential_issuer, "https://issuer.example");
     assert!(!metadata.is_signed);
+}
+
+/// RFC 7515 §4: the signed form is authenticated metadata, not merely a
+/// decoded payload. A bad signature is terminal and never sets `is_signed`.
+#[tokio::test]
+async fn a_bad_metadata_jws_is_refused() {
+    let signed = String::from_utf8(signed_metadata_json()).expect("compact JWS is UTF-8");
+    let mut segments = signed.split('.');
+    let header = segments.next().expect("header");
+    let payload = segments.next().expect("payload");
+    let http = FakeHttp {
+        body: format!("{header}.{payload}.AA").into_bytes(),
+        status: 200,
+        content_type: "application/jwt".to_owned(),
+    };
+    assert!(matches!(
+        resolve_issuer_metadata(
+            &http,
+            "https://issuer.example",
+            MetadataType::RequireSigned,
+            false,
+        )
+        .await,
+        Err(IssuerMetadataError::SignedVerificationFailed)
+    ));
+}
+
+#[tokio::test]
+async fn a_verifying_metadata_jws_is_signed() {
+    let http = FakeHttp {
+        body: signed_metadata_json(),
+        status: 200,
+        content_type: "application/jwt".to_owned(),
+    };
+    let metadata = resolve_issuer_metadata(
+        &http,
+        "https://issuer.example",
+        MetadataType::RequireSigned,
+        false,
+    )
+    .await
+    .expect("the real JWS verifies");
+    assert!(metadata.is_signed);
+    assert_eq!(metadata.raw, metadata_json());
+}
+
+#[tokio::test]
+async fn require_signed_refuses_an_unsigned_document() {
+    let http = FakeHttp {
+        body: metadata_json(),
+        status: 200,
+        content_type: "application/json".to_owned(),
+    };
+    assert!(matches!(
+        resolve_issuer_metadata(
+            &http,
+            "https://issuer.example",
+            MetadataType::RequireSigned,
+            false,
+        )
+        .await,
+        Err(IssuerMetadataError::SignedVerificationFailed)
+    ));
 }
 
 #[tokio::test]

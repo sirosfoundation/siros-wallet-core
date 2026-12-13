@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::context::RequestContext;
+use crate::context::{RequestContext, SessionAccess};
 use crate::error::{
     RpcError, ERR_CAPABILITY_NOT_SUPPORTED, ERR_GROUP_NOT_FOUND, ERR_INTERNAL_ERROR,
-    ERR_INVALID_PARAMS, ERR_MLS_ERROR,
+    ERR_INVALID_PARAMS, ERR_MLS_ERROR, ERR_SESSION_NOT_FOUND,
 };
 use crate::handler::HandlerError;
 use crate::profile::{DispatchResult, Profile};
@@ -504,7 +504,10 @@ fn check_mls(
     directory: Option<&dyn GroupDirectory>,
 ) -> Result<(), HandlerError> {
     let Some(session) = &ctx.session else {
-        return Ok(());
+        if ctx.session_access == SessionAccess::TrustedInProcess {
+            return Ok(());
+        }
+        return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
     };
     if !matches!(session.security.mode.as_str(), "mls" | "mls-optional") {
         return Err(RpcError::new(
@@ -519,7 +522,12 @@ fn check_mls(
         return Ok(());
     }
     let Some(directory) = directory else {
-        return Ok(());
+        if ctx.session_access == SessionAccess::TrustedInProcess {
+            return Ok(());
+        }
+        // An externally reachable handler cannot prove group membership
+        // without its directory (wmp-core §3.8.0), so it fails closed.
+        return Err(RpcError::code(ERR_GROUP_NOT_FOUND).into());
     };
     let group = directory.session_group(&session.id);
     let named = params
@@ -530,10 +538,9 @@ fn check_mls(
         // The request names a group the session does not hold.
         return Err(RpcError::code(ERR_GROUP_NOT_FOUND).into());
     }
-    let sender = params
-        .pointer("/wmp/sender")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
+    // The peer bound this value to the authenticated principal. Never use
+    // params.wmp.sender here: it is attacker-controlled JSON.
+    let sender = &ctx.sender;
     if group.is_empty() || !directory.group_member(&group, sender) {
         return Err(RpcError::code(ERR_GROUP_NOT_FOUND).into());
     }
@@ -777,7 +784,7 @@ impl NoopMlsHandler {
 impl MlsHandler for NoopMlsHandler {
     fn group_create(
         &self,
-        _ctx: &RequestContext,
+        ctx: &RequestContext,
         params: &GroupCreateParams,
     ) -> Result<GroupCreateResult, HandlerError> {
         if params.group_id.is_empty() {
@@ -799,8 +806,8 @@ impl MlsHandler for NoopMlsHandler {
         }
         let mut members: Vec<String> = params.welcomes.keys().cloned().collect();
         // Include the creator.
-        if !params.wmp.sender.is_empty() {
-            members.push(params.wmp.sender.clone());
+        if !ctx.sender.is_empty() {
+            members.push(ctx.sender.clone());
         }
         groups.insert(params.group_id.clone(), NoopGroup { epoch: 0, members });
         Ok(GroupCreateResult {

@@ -404,6 +404,7 @@ impl FlowHandler for Oid4vpFlow {
             .host()
             .request_consent(engine_ports::ConsentParams {
                 flow_id: params.flow_id.clone(),
+                verifier: verifier.clone(),
                 purpose: auth_req.scope.clone(),
                 requested_claims: match_result
                     .selections

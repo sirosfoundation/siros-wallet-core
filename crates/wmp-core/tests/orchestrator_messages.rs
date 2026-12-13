@@ -9,12 +9,19 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use wmp_core::context::RequestContext;
+use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::error::{ERR_CAPABILITY_NOT_SUPPORTED, ERR_PARTICIPANT_NOT_FOUND};
 use wmp_core::handler::Handler;
 use wmp_core::methods::{MessageDeliverParams, METHOD_MESSAGE_DELIVER};
 use wmp_core::peer::{OrchestratorMessageOptions, Peer, PeerBuilder};
 use wmp_core::session::{MemorySessionStore, Session, SessionStore};
+
+fn trusted_context() -> RequestContext {
+    RequestContext {
+        session_access: SessionAccess::TrustedInProcess,
+        ..RequestContext::default()
+    }
+}
 
 /// A handler that fails the test the moment a deliver reaches it: the
 /// orchestrator never routes the message to the flow engine (§5.1).
@@ -57,7 +64,7 @@ fn deliver(peer: &Arc<Peer>, session_id: &str) -> (i32, Option<Value>) {
     });
     let data = serde_json::to_vec(&request).expect("serialize the request");
     let response = peer
-        .handle_request_sync(&RequestContext::default(), &data)
+        .handle_request_sync(&trusted_context(), &data)
         .expect("the peer answers")
         .expect("a deliver request gets a response");
     let value: Value = serde_json::from_slice(&response).expect("the response is JSON");
@@ -161,7 +168,7 @@ fn notifications_are_never_routed_to_the_handler() {
     });
     let data = serde_json::to_vec(&notification).expect("serialize the notification");
     let response = peer
-        .handle_request_sync(&RequestContext::default(), &data)
+        .handle_request_sync(&trusted_context(), &data)
         .expect("the peer answers");
     assert!(
         response.is_none(),
@@ -200,7 +207,7 @@ fn without_the_option_the_deliver_reaches_the_handler() {
     });
     let data = serde_json::to_vec(&request).expect("serialize the request");
     let _ = peer
-        .handle_request_sync(&RequestContext::default(), &data)
+        .handle_request_sync(&trusted_context(), &data)
         .expect("the peer answers");
     assert_eq!(
         handler.delivers.load(std::sync::atomic::Ordering::SeqCst),

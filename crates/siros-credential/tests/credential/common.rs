@@ -127,6 +127,17 @@ pub fn mdoc_chained(
     valid_until: &str,
     chain: &[u8],
 ) -> String {
+    mdoc_typed(elements, valid_from, valid_until, chain, DOC_TYPE)
+}
+
+/// An mdoc fixture with an explicit `docType`.
+pub fn mdoc_typed(
+    elements: Vec<(&str, Cbor)>,
+    valid_from: &str,
+    valid_until: &str,
+    chain: &[u8],
+    doc_type: &str,
+) -> String {
     let items: Vec<Cbor> = elements
         .into_iter()
         .zip(0..)
@@ -168,7 +179,7 @@ pub fn mdoc_chained(
                 ]),
             )]),
         ),
-        ("docType", text(DOC_TYPE)),
+        ("docType", text(doc_type)),
         (
             "validityInfo",
             map(vec![

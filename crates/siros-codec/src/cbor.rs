@@ -20,8 +20,8 @@ pub const MAX_DEPTH: usize = 32;
 /// sequence, or in the box of its tag. A vector grows as its items decode: from four slots,
 /// doubling when full. It holds at most twice the slots it fills, or four for one item, and the
 /// vectors it outgrew hold as many again on an allocator that never frees: four slots per item.
-/// The duplicate check of a map sorts a slice of each key's encoding in a vector of the map's
-/// size, which the sort leaves as it is, and a key and its value take two bytes at least.
+/// The duplicate check compares decoded keys in place. The slice-reference term conservatively
+/// reserves scratch space for each map entry, whose key and value take two bytes at least.
 ///
 /// 100 bytes on wasm32 (an `Item` of 24 bytes, a slice of 8) and 200 on a 64-bit target (48
 /// and 16).
@@ -75,6 +75,9 @@ pub enum Unsupported {
     /// A simple value other than `false`, `true`, `null` and `undefined`.
     #[error("a simple value other than `false`, `true`, `null` and `undefined`")]
     SimpleValue,
+    /// An integer, length, tag or simple value whose argument is not in its shortest form.
+    #[error("an argument that is not in its shortest form")]
+    NonShortest,
 }
 
 impl CborError {
@@ -283,6 +286,20 @@ impl<'a> Reader<'a> {
             .take(width)?
             .iter()
             .fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+        // RFC 8949 §4.2.1: preferred serialization is mandatory in core
+        // deterministic encoding. This also rejects overlong simple values
+        // such as `f8 14`, before their major-type-specific interpretation.
+        let shortest = match width {
+            1 => argument > 23,
+            2 => argument > u64::from(u8::MAX),
+            4 => argument > u64::from(u16::MAX),
+            8 => argument > u64::from(u32::MAX),
+            _ => false,
+        };
+        let float = matches!(major, Major::Simple) && (25..=27).contains(&info);
+        if !shortest && !float {
+            return Err(CborError::Unsupported(Unsupported::NonShortest));
+        }
         Ok(Head {
             major,
             info,
@@ -356,15 +373,17 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Checks that the keys of `entries` differ. Their encodings sorted once, a repeated key lies
-/// next to its first: `sort_unstable` takes O(n log n) comparisons for `n` keys, whatever the
-/// keys, and allocates nothing.
+/// Checks semantic uniqueness by comparing decoded keys. RFC 8949 §4.2.1's map-key order applies
+/// to deterministic encoding, not to whether an input map is valid, so keys need not be adjacent.
 fn distinct_keys(entries: &[(Item<'_>, Item<'_>)]) -> Result<(), CborError> {
-    let mut keys: Vec<&[u8]> = Vec::with_capacity(entries.len());
-    keys.extend(entries.iter().map(|(key, _)| key.raw));
-    keys.sort_unstable();
-    if keys.windows(2).any(|pair| matches!(pair, [a, b] if a == b)) {
-        return Err(CborError::DuplicateKey);
+    for (at, (key, _)) in entries.iter().enumerate() {
+        if entries
+            .iter()
+            .take(at)
+            .any(|(earlier, _)| earlier.kind == key.kind)
+        {
+            return Err(CborError::DuplicateKey);
+        }
     }
     Ok(())
 }

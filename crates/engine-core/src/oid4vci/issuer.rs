@@ -73,8 +73,10 @@ pub async fn resolve_issuer_metadata(
         match response.status {
             200 => {
                 // Parse the document.
-                let mut metadata = parse_metadata(&response.body, &response.headers)
-                    .map_err(|_| IssuerMetadataError::NotAnObject)?;
+                let mut metadata = parse_metadata(&response.body, &response.headers)?;
+                if metadata_type == MetadataType::RequireSigned && !metadata.is_signed {
+                    return Err(IssuerMetadataError::SignedVerificationFailed);
+                }
 
                 // Exact identity: `credential_issuer` must equal the
                 // identifier as received.
@@ -174,10 +176,13 @@ fn build_fallback_url(credential_issuer: &str) -> String {
     literal.strip_suffix('/').unwrap_or(&literal).to_owned()
 }
 
-/// Parses the metadata document. Detects the signed form from the
-/// content type or the JWT shape.
-fn parse_metadata(body: &[u8], headers: &[(String, String)]) -> Result<IssuerMetadata, ()> {
-    // Check the content type for the signed form.
+/// Parses the metadata document. A JWT media type is accepted only after its
+/// compact JWS verifies under the leaf key of its `x5c` chain, or its embedded
+/// `jwk` (RFC 7515 §4.1.6, §4.1.3).
+fn parse_metadata(
+    body: &[u8],
+    headers: &[(String, String)],
+) -> Result<IssuerMetadata, IssuerMetadataError> {
     let content_type = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
@@ -186,51 +191,75 @@ fn parse_metadata(body: &[u8], headers: &[(String, String)]) -> Result<IssuerMet
     let is_signed = content_type.contains("openid-credential-issuer+jwt")
         || content_type.contains("application/jwt");
 
-    // The signed form first: a JWT body is compact serialization, not
-    // JSON - parsing the whole body as JSON here (the original order)
-    // refused every application/jwt document with NotAnObject before the
-    // JWT branch could run: the signed path was dead code from birth,
-    // found auditing go-wallet-backend #540 into this engine.
     if is_signed {
-        let text = String::from_utf8_lossy(body);
-        let parts: Vec<&str> = text.split('.').collect();
-        if parts.len() < 2 {
-            return Err(());
-        }
-        // The signer's key material from the JWS header (RFC 7515 §4.1.6):
-        // the x5c chain, else the jwk — go-wallet-backend #540's fix
-        // class. The payload of a JWT-served document has no
-        // `signed_metadata` member and may carry no `jwks` either; the
-        // header's chain is what a chain-deciding PDP needs, and it
-        // reaches the trust evaluation only if it is carried here.
-        let envelope_key_material = parts
-            .first()
-            .copied()
-            .and_then(decode_base64url)
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|header| header.get("x5c").or_else(|| header.get("jwk")).cloned())
-            .and_then(|material| serde_json::to_vec(&material).ok());
-        // The JWT payload is the second segment.
-        let payload_segment = parts.get(1).copied().ok_or(())?;
-        let payload = decode_base64url(payload_segment).ok_or(())?;
-        let metadata: IssuerMetadata = serde_json::from_slice(&payload).map_err(|_| ())?;
-        return Ok(IssuerMetadata {
-            is_signed: true,
-            envelope_key_material,
-            // The raw document is the verified payload: the evaluator
-            // reads the members this type does not model from it.
-            raw: payload,
-            ..metadata
-        });
+        return parse_signed_metadata(body);
     }
 
-    // The unsigned form: the body IS the metadata.
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ())?;
-    let mut metadata: IssuerMetadata = serde_json::from_value(value).map_err(|_| ())?;
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| IssuerMetadataError::NotAnObject)?;
+    let mut metadata: IssuerMetadata =
+        serde_json::from_value(value).map_err(|_| IssuerMetadataError::NotAnObject)?;
     metadata.is_signed = false;
-    // The raw document is the body as fetched.
     metadata.raw = body.to_vec();
     Ok(metadata)
+}
+
+/// Verifies and parses a compact issuer-metadata JWS. No payload member is
+/// deserialized before the signature and algorithm checks succeed.
+fn parse_signed_metadata(body: &[u8]) -> Result<IssuerMetadata, IssuerMetadataError> {
+    use base64::Engine as _;
+
+    let failed = || IssuerMetadataError::SignedVerificationFailed;
+    let text = std::str::from_utf8(body).map_err(|_| failed())?;
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
+        return Err(failed());
+    }
+    let header_bytes = parts
+        .first()
+        .and_then(|segment| decode_base64url(segment))
+        .ok_or_else(failed)?;
+    let header: serde_json::Value = serde_json::from_slice(&header_bytes).map_err(|_| failed())?;
+    let algorithm = header
+        .get("alg")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(failed)?;
+    // The deployment's JOSE profile accepts only the asymmetric algorithms
+    // used by its issuer and verifier metadata. In particular `none` and
+    // symmetric HMAC keys are never inferred from attacker-supplied material.
+    if !matches!(algorithm, "ES256" | "ES384" | "EdDSA") {
+        return Err(failed());
+    }
+
+    let material = header
+        .get("x5c")
+        .or_else(|| header.get("jwk"))
+        .cloned()
+        .ok_or_else(failed)?;
+    let jwk = if let Some(chain) = material.as_array() {
+        let leaf = chain
+            .first()
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(failed)?;
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(leaf)
+            .map_err(|_| failed())?;
+        jose_rs::jwk::cert::public_jwk_from_certificate_der(&der).map_err(|_| failed())?
+    } else {
+        serde_json::from_value::<jose_rs::jwk::Jwk>(material.clone()).map_err(|_| failed())?
+    };
+    if jwk.alg.as_deref().is_some_and(|alg| alg != algorithm) {
+        return Err(failed());
+    }
+    let payload = jose_rs::jws::compact::verify_with_jwk(&jwk, text).map_err(|_| failed())?;
+    let metadata: IssuerMetadata =
+        serde_json::from_slice(&payload).map_err(|_| IssuerMetadataError::NotAnObject)?;
+    Ok(IssuerMetadata {
+        is_signed: true,
+        envelope_key_material: Some(serde_json::to_vec(&material).map_err(|_| failed())?),
+        raw: payload,
+        ..metadata
+    })
 }
 
 /// Minimal base64url decoding.

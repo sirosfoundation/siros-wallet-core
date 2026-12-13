@@ -365,6 +365,37 @@ async fn an_unreachable_proxy_fails_closed() {
     ));
 }
 
+/// A syntactically valid but oversized AuthZEN document is refused by the
+/// streaming byte cap, rather than being buffered and accepted as trusted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_pdp_document_refuses() {
+    let proxy = scripted_proxy();
+    let oversized = format!(
+        "{{\"decision\":true,\"padding\":\"{}\"}}",
+        "x".repeat((1 << 20) + 1)
+    );
+    let leaked: &'static str = Box::leak(oversized.into_boxed_str());
+    let mut proxy = std::sync::Arc::try_unwrap(proxy)
+        .ok()
+        .expect("unique proxy");
+    proxy.evaluate_answer = leaked;
+    let base = serve(std::sync::Arc::new(proxy)).await;
+    let pdp = BackendProxyPdp::new(&Config {
+        pdp_url: base,
+        pdp_token: "t".to_owned(),
+        ..Config::default()
+    });
+    let answer = pdp
+        .evaluate(EvaluationRequest {
+            subject: "https://issuer.example".to_owned(),
+            key_material: Vec::new(),
+            resource_type: Some("credential-issuer".to_owned()),
+            context: serde_json::json!({}),
+        })
+        .await;
+    assert!(matches!(answer, Err(PdpError::Error(_))), "{answer:?}");
+}
+
 /// The entitlement operation rides the same proxy (the backend's route
 /// answer is NotImplemented there today; the engine's contract stays).
 #[tokio::test(flavor = "multi_thread")]

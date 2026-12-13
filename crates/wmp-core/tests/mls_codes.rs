@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use wmp_core::context::RequestContext;
+use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::handler::HandlerError;
 use wmp_core::mls::{
     GroupAddParams, GroupAddResult, GroupCreateParams, GroupCreateResult, GroupDirectory,
@@ -101,6 +101,7 @@ fn mls_ctx(mode: &str, sender: &str) -> RequestContext {
             ..Session::default()
         }),
         sender: sender.to_owned(),
+        session_access: SessionAccess::TrustedInProcess,
         ..RequestContext::default()
     }
 }
@@ -345,11 +346,10 @@ fn without_a_directory_the_handler_answers_the_group_refusals() {
     assert_eq!(handler.calls.lock().expect("lock").len(), 1);
 }
 
-/// A session the store has no record of is the embedding transport's
-/// posture to refuse (wmp-core §3.8.0): the profile's checks skip, and
-/// the handler sees the request.
+/// An externally dispatched MLS request without an authenticated, owned
+/// session is `-31000` and never reaches the handler (wmp-core §8.7.1).
 #[test]
-fn a_sessionless_mls_request_is_not_the_profiles_business() {
+fn a_sessionless_external_mls_request_fails_closed() {
     let handler = Arc::new(RecordingHandler::default());
     let peer = mls_peer(
         handler.clone(),
@@ -369,8 +369,9 @@ fn a_sessionless_mls_request_is_not_the_profiles_business() {
         ..RequestContext::default()
     };
     let response = mls_request(&peer, &ctx, METHOD_GROUP_ADD, body);
+    assert_eq!(response.pointer("/error/code"), Some(&json!(-31000)));
     assert!(
-        response.get("error").is_none(),
-        "a sessionless request is the transport's posture: {response}"
+        handler.calls.lock().expect("lock").is_empty(),
+        "an unowned external request never reaches the handler"
     );
 }

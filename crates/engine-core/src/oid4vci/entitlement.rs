@@ -16,7 +16,7 @@
 //! operation answers "not evaluated", and the flow proceeds — the ARF's
 //! 24-month grace.
 
-use engine_ports::EntitlementDecision;
+use engine_ports::{EntitlementDecision, PdpError};
 
 use crate::runtime::FlowContext;
 
@@ -29,20 +29,16 @@ use super::types::IssuerMetadata;
 /// caller refuses on (`!allowed` answers `-31020` through
 /// [`not_entitled_data`]).
 ///
-/// The check is additive by design: a PDP that answers nothing — the
-/// operation unimplemented, the evaluator unreachable or erroring —
-/// leaves the decision "not evaluated" and the flow proceeds. The mode
-/// is the evaluator's, so a deployment that wants the check to fail
-/// closed answers `allowed: false` itself; and a broken PDP already
-/// refused the flow at the trust decision, which fails closed. Never
-/// both a trust refusal and an entitlement refusal for one flow: the
-/// trust refusal answers first.
+/// Only an explicit `NotImplemented` answer uses the ARF's 24-month grace
+/// and leaves the decision "not evaluated". Transport and evaluator errors
+/// are returned to the flow and refuse issuance; they never become an allow
+/// (ARF 6.6.2.3). A trust refusal still answers first.
 pub async fn check_entitlement(
     ctx: &FlowContext,
     issuer: &str,
     metadata: &IssuerMetadata,
     configuration_ids: &[String],
-) -> EntitlementDecision {
+) -> Result<EntitlementDecision, PdpError> {
     // The offers: the configurations the flow is about to request, in
     // the evaluator's terms (the format identifier and the type). What
     // can be selected is what is checked — the ids the selection
@@ -63,10 +59,10 @@ pub async fn check_entitlement(
 
     let decision = match ctx.pdp().evaluate_entitlement(request).await {
         Ok(decision) => decision,
-        // No answer is no evaluation: nothing was checked, nothing
-        // refused (ARF 6.6.2.3's 24-month grace — a minimal PDP keeps
-        // every flow working).
-        Err(_) => engine_ports::entitlement_not_evaluated(),
+        // ARF 6.6.2.3's grace applies only to an evaluator that explicitly
+        // lacks this operation, never to a configured evaluator that failed.
+        Err(PdpError::NotImplemented) => engine_ports::entitlement_not_evaluated(),
+        Err(error) => return Err(error),
     };
 
     // The findings progress: additive to the issuer trust report.
@@ -100,7 +96,7 @@ pub async fn check_entitlement(
             .await;
     }
 
-    decision
+    Ok(decision)
 }
 
 /// The refusal: `-31020` (`wmp.ErrIssuerNotEntitled`) with the bounded

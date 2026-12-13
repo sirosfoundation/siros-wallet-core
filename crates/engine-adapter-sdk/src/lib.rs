@@ -304,6 +304,37 @@ impl From<engine_ports::VerifierInfo> for VerifierInfo {
     }
 }
 
+impl From<VerifierInfo> for engine_ports::VerifierInfo {
+    fn from(v: VerifierInfo) -> Self {
+        Self {
+            name: v.name,
+            client_id: v.client_id,
+            client_id_scheme: match v.client_id_scheme {
+                ClientIdScheme::X509SanDns => engine_ports::ClientIdScheme::X509SanDns,
+                ClientIdScheme::X509SanUri => engine_ports::ClientIdScheme::X509SanUri,
+                ClientIdScheme::X509Hash => engine_ports::ClientIdScheme::X509Hash,
+                ClientIdScheme::DecentralizedIdentifier => {
+                    engine_ports::ClientIdScheme::DecentralizedIdentifier
+                }
+                ClientIdScheme::VerifierAttestation => {
+                    engine_ports::ClientIdScheme::VerifierAttestation
+                }
+                ClientIdScheme::RedirectUri => engine_ports::ClientIdScheme::RedirectUri,
+                ClientIdScheme::Unknown => engine_ports::ClientIdScheme::Unknown(String::new()),
+            },
+            domain: v.domain,
+            logo_uri: v.logo_uri,
+            trusted: v.trusted,
+            framework: v.framework,
+            reason: v.reason,
+            trust_context: v
+                .trust_context
+                .and_then(|text| serde_json::from_str(&text).ok()),
+            registration: None,
+        }
+    }
+}
+
 /// One credential the host selected to present. Mirrors
 /// `engine_ports::VpSelection`.
 #[derive(uniffi::Record, Clone, Debug)]
@@ -592,6 +623,8 @@ impl From<DpopProofResult> for engine_ports::DpopProofResult {
 pub struct ConsentParams {
     /// The flow.
     pub flow_id: String,
+    /// The verified verifier this disclosure is for.
+    pub verifier: VerifierInfo,
     /// What the verifier asks for.
     pub purpose: String,
     /// The claims the verifier requests.
@@ -604,6 +637,7 @@ impl From<ConsentParams> for engine_ports::ConsentParams {
     fn from(p: ConsentParams) -> Self {
         Self {
             flow_id: p.flow_id,
+            verifier: p.verifier.into(),
             purpose: p.purpose,
             requested_claims: p.requested_claims,
             transaction_data: p.transaction_data,
@@ -639,6 +673,11 @@ pub enum SdkError {
     Declined,
     /// The host cannot answer.
     Cannot(String),
+    /// The operation is not implemented by this PDP/host. Maps to
+    /// `PdpError::NotImplemented` (the only answer that uses the ARF
+    /// entitlement grace) rather than to a transport/evaluator error,
+    /// which would fail the flow closed.
+    NotImplemented,
     /// An internal error.
     Internal,
 }
@@ -650,6 +689,7 @@ impl std::fmt::Display for SdkError {
             Self::Transport(detail) => return write!(f, "transport: {detail}"),
             Self::Declined => "declined",
             Self::Cannot(detail) => return write!(f, "cannot: {detail}"),
+            Self::NotImplemented => "not implemented",
             Self::Internal => "internal",
         };
         write!(f, "engine-adapter-sdk: {text}")

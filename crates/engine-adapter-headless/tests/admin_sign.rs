@@ -16,6 +16,7 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
 
     let generated: serde_json::Value = client
         .post(format!("{base}/keys/generate"))
+        .bearer_auth(support::admin_token("sign"))
         .send()
         .await
         .expect("the generate answers")
@@ -38,6 +39,7 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
 
     let signed: serde_json::Value = client
         .post(format!("{base}/keys/sign"))
+        .bearer_auth(support::admin_token("sign"))
         .json(&serde_json::json!({
             "kid": kid,
             "data": siros_codec::base64url::encode(tbs.as_bytes()).into_string(),
@@ -66,6 +68,7 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
     // does not hold.
     let refused = client
         .post(format!("{base}/keys/sign"))
+        .bearer_auth(support::admin_token("sign"))
         .json(&serde_json::json!({
             "kid": "a-key-the-wscd-does-not-hold",
             "data": siros_codec::base64url::encode(b"anything").into_string(),

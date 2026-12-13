@@ -7,9 +7,11 @@
 //! wmp-transport §4.3.1 — "A server MUST NOT reveal that a session ID
 //! exists to a principal that does not own it" — read through wmp-core
 //! §8.7.1: "a credential for a different principal is refused as for an
-//! unknown session". The refusals are compared byte for byte, not code
-//! for code: the bytes are what a caller sees, and the same bytes are
-//! what makes the engine useless as a session-id enumeration oracle.
+//! unknown session". The refusals are compared byte for byte where their
+//! inputs are otherwise identical. Where the recovery contract echoes the
+//! request's own session id (#104/#48), the tests compare everything else
+//! and assert that echo: an output computed from attacker-supplied input in
+//! both cases cannot make the engine a session-id enumeration oracle.
 //!
 //! Two bearers are two principals: the no-AS test mode mints each bearer
 //! into a distinct session owner (`token.rs`'s no-JWKS fallback), so
@@ -798,7 +800,7 @@ fn test_app() -> (Arc<EngineServer>, axum::Router) {
     let server = Arc::new(EngineServer::new(Config {
         // The explicit no-AS dev mode (#281): the HTTP tests ride raw
         // bearers as distinct principals (#349's auth stack), and the
-        // anonymous arm stays anonymous — its `-31002` is asserted.
+        // anonymous arm stays anonymous — its ownership refusal is asserted.
         dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
@@ -851,11 +853,12 @@ async fn create_session_as(app: &axum::Router, bearer: &str) -> String {
 }
 
 /// The poll over the HTTP binding (#275): the same request bytes from a
-/// principal that does not own the named session — once while another
-/// principal owns it, once after that owner closed it — answer the same
-/// HTTP status and the same body bytes, so the binding itself carries no
-/// existence signal; the owner's poll of its own box answers the
-/// messages, and the anonymous request the session methods' `-31002`.
+/// principal that does not own the named session — once for a live foreign
+/// id, once for an unknown id — answer the same HTTP status, code, message
+/// and capability. Their only body difference is the echo of each request's
+/// own id, so the binding itself carries no existence signal; the owner's
+/// poll answers the messages, and the anonymous request takes the peer
+/// gate's same `-31000` path.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_http_poll_refuses_a_foreign_and_an_unknown_session_identically() {
     let (_server, app) = test_app();
@@ -866,17 +869,27 @@ async fn the_http_poll_refuses_a_foreign_and_an_unknown_session_identically() {
         )
     };
 
-    // The foreign poll and the unknown poll: identical bytes.
+    // Foreign and unknown sessions have the same refusal semantics. The
+    // recovery data echoes each request's own session id, which the caller
+    // already knows and which therefore cannot reveal whether it exists.
     let (foreign_status, foreign_body) =
         post_wmp_as(&app, Some("e2e-mallory"), &poll_of(&session_alice)).await;
-    let (_, unknown_body) = post_wmp_as(&app, Some("e2e-mallory"), &poll_of("ses-never-was")).await;
+    let (unknown_status, unknown_body) =
+        post_wmp_as(&app, Some("e2e-mallory"), &poll_of("ses-never-was")).await;
     assert_eq!(foreign_status, StatusCode::OK);
-    assert_eq!(
-        foreign_body, unknown_body,
-        "the binding answers unknown and foreign identically"
-    );
+    assert_eq!(foreign_status, unknown_status);
     let refused: serde_json::Value =
         serde_json::from_slice(&foreign_body).expect("the refusal is JSON");
+    let unknown: serde_json::Value =
+        serde_json::from_slice(&unknown_body).expect("the refusal is JSON");
+    assert_eq!(refused["error"]["code"], unknown["error"]["code"]);
+    assert_eq!(refused["error"]["message"], unknown["error"]["message"]);
+    assert_eq!(
+        refused["error"]["data"]["capability"],
+        unknown["error"]["data"]["capability"]
+    );
+    assert_eq!(refused["error"]["data"]["session_id"], session_alice);
+    assert_eq!(unknown["error"]["data"]["session_id"], "ses-never-was");
     assert_eq!(
         refused
             .pointer("/error/code")
@@ -894,7 +907,8 @@ async fn the_http_poll_refuses_a_foreign_and_an_unknown_session_identically() {
         "the owner polls its own box: {answer}"
     );
 
-    // Anonymous: the session methods' -31002, before the store is read.
+    // Anonymous: the peer's central ownership gate refuses it exactly as a
+    // foreign or unknown session, before the store is read.
     let (status, body) = post_wmp_as(&app, None, &poll_of(&session_alice)).await;
     assert_eq!(status, StatusCode::OK);
     let answer: serde_json::Value = serde_json::from_slice(&body).expect("the poll answers");
@@ -902,7 +916,9 @@ async fn the_http_poll_refuses_a_foreign_and_an_unknown_session_identically() {
         answer
             .pointer("/error/code")
             .and_then(serde_json::Value::as_i64),
-        Some(-31002),
-        "Not authorized: {answer}"
+        Some(-31000),
+        "Session not found: {answer}"
     );
+    assert_eq!(answer["error"]["message"], "Session not found");
+    assert_eq!(answer["error"]["data"]["session_id"], session_alice);
 }

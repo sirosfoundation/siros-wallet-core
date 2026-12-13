@@ -172,7 +172,7 @@ impl Pdp for TrustingPdp {
     ) -> Result<EntitlementDecision, SdkError> {
         // Not implemented: the engine treats the issuer's entitlement
         // as not evaluated and proceeds (the ARF's grace).
-        Err(SdkError::Cannot("no entitlement evaluation".to_owned()))
+        Err(SdkError::NotImplemented)
     }
 }
 

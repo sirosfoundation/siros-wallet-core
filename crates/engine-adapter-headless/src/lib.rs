@@ -25,6 +25,7 @@
     )
 )]
 
+pub mod admin_auth;
 pub mod api;
 pub mod host;
 pub mod policy;
@@ -50,6 +51,11 @@ pub struct HolderConfig {
     pub listen_addr: String,
     /// The admin/presenter API's listen address.
     pub api_addr: String,
+    /// Base64url HS256 key for the admin API's short-lived bearer tokens.
+    /// Required: the holder refuses to assemble without at least 32 bytes.
+    pub admin_auth_key: String,
+    /// The `aud` every admin bearer must carry.
+    pub admin_audience: String,
     /// The sealed store's file path.
     pub store_path: String,
     /// The WSCD's keys file path.
@@ -88,7 +94,9 @@ impl HolderConfig {
             |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
         Self {
             listen_addr: env("HOLDER_LISTEN_ADDR", "0.0.0.0:8780"),
-            api_addr: env("HOLDER_API_ADDR", "0.0.0.0:8781"),
+            api_addr: env("HOLDER_API_ADDR", "127.0.0.1:8781"),
+            admin_auth_key: env("HOLDER_ADMIN_AUTH_KEY", ""),
+            admin_audience: env("HOLDER_ADMIN_AUDIENCE", admin_auth::DEFAULT_ADMIN_AUDIENCE),
             store_path: env("HOLDER_STORE_PATH", "/data/holder/store.json"),
             wscd_path: env("HOLDER_WSCD_PATH", "/data/holder/wscd-keys.json"),
             pdp_url: env("HOLDER_PDP_URL", ""),
@@ -268,7 +276,21 @@ impl Holder {
             host,
         ));
 
+        let auth = Arc::new(
+            match admin_auth::AdminAuth::new(&config.admin_auth_key, &config.admin_audience) {
+                Ok(auth) => auth,
+                Err(error) => {
+                    // No usable admin key: boot with the admin API disabled
+                    // (every request refused) rather than failing to assemble, so
+                    // a deployment that only needs the public WMP surface is not
+                    // bricked. The empty key set is itself the security guarantee.
+                    eprintln!("headless-holder: the admin API is DISABLED ({error}); set HOLDER_ADMIN_AUTH_KEY (>= 32 bytes) to enable it");
+                    admin_auth::AdminAuth::disabled(&config.admin_audience)
+                }
+            },
+        );
         let api = api::Api {
+            auth,
             server: server.clone(),
             store: store.clone(),
             wscd,

@@ -249,7 +249,7 @@ impl EngineServer {
         // The host bridge: the engine's asks as child flows over the peer,
         // their completions routed back through the same registry the
         // dispatch uses. The remote host carries it from here on.
-        let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone());
+        let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone(), store.clone());
         remote_host.set_bridge(bridge);
 
         // The flow families register on THE runtime the handler
@@ -395,6 +395,15 @@ impl EngineServer {
             participant_credential: crate::participant::from_config(&config),
             config,
         }
+    }
+
+    /// Configures the trust anchors for certificate-backed DPoP identities.
+    /// With no anchors (the default), that authentication mode refuses every
+    /// proof; bearer tokens and token-bound JWK proofs are unaffected.
+    #[must_use]
+    pub fn with_dpop_anchors(mut self, anchors: Vec<wmp_core::anchor::Anchor>) -> Self {
+        self.dpop = self.dpop.with_anchors(anchors);
+        self
     }
 
     /// Sets the participant's signing credential (issue #100): the

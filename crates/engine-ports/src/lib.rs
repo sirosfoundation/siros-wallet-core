@@ -736,6 +736,10 @@ pub struct DpopProofResult {
 pub struct ConsentParams {
     /// The flow the consent request belongs to.
     pub flow_id: String,
+    /// The verifier whose trust evaluation succeeded, including its immutable
+    /// client id, scheme and PDP trust context. Consent is per verifier, not
+    /// merely per flow (OpenID4VP 1.0 §5.2).
+    pub verifier: VerifierInfo,
     /// What the verifier is asking for, in displayable form.
     pub purpose: String,
     /// The claims the verifier requests.

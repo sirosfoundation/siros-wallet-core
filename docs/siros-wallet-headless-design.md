@@ -170,6 +170,15 @@ A business deployment runs: flow-core (orchestration, embedded issuer/verifier)
 single-organization per process in v1 (open question 11.7); a multi-tenant
 variant is a later decision, not a refactor.
 
+The public WMP listener and the administrative listener are separate routers.
+The admin listener defaults to `127.0.0.1:8781` and holder startup requires a
+base64url `HOLDER_ADMIN_AUTH_KEY` of at least 32 bytes. Every admin operation
+requires an HS256 bearer token with the configured `HOLDER_ADMIN_AUDIENCE`, an
+expiry no more than five minutes ahead, and the appropriate `read`, `write`,
+`sign`, `join`, or `present` scope. Relay joins accept only HTTPS public
+addresses in the configured relay origin; another origin is refused before a
+request or relay bearer can be sent.
+
 ## 4. The consent seam: the Host port, policy-driven
 
 The engine core already routes **every** decision and every key operation

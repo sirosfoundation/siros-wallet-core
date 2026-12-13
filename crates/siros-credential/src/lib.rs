@@ -53,3 +53,13 @@ pub use resolve::ClaimSource;
 pub use tree::{ClaimTree, TreeError};
 pub use usable::{UsableCredential, Validity};
 pub use value::{Array, Elements, Members, Object, TypedValue};
+
+/// The ISO/IEC 18013-5 `docType` of a nym_auth attestation.
+pub const NYM_AUTH_MDOC_DOCTYPE: &str = "eu.europa.ec.eudi.nym_auth.1";
+/// The schema identifier of the nym_auth `bbs_cd` attestation.
+pub const NYM_AUTH_BBS_SCHEMA_ID: &str = "eu.europa.ec.eudi.nym_auth.bbs.1";
+/// The credential types whose registration projection is restricted by K1.
+pub const NYM_AUTH_ATTESTATION_TYPES: [&str; 2] = [NYM_AUTH_MDOC_DOCTYPE, NYM_AUTH_BBS_SCHEMA_ID];
+/// The nym_auth attributes a registration projection must never carry (K1,
+/// R-G6, and the nym_auth rulebook's undisclosable-attribute table).
+pub const NYM_AUTH_UNDISCLOSABLE: [&str; 4] = ["ssc", "psc", "secret_seed", "birth_date"];

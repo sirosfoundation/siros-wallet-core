@@ -200,13 +200,7 @@ impl Host for HeadlessHost {
         // The policy decides — AuthZEN to the PDP, fail-closed on any
         // error or refusal (the design §5: SPOCP rules where a human
         // wallet asks its user).
-        self.policy
-            .decide_disclosure(
-                params.flow_id.as_str(),
-                params.purpose.as_str(),
-                &params.requested_claims,
-            )
-            .await
+        self.policy.decide_disclosure(&params).await
     }
 
     async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {

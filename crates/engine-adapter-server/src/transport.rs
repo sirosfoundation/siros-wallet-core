@@ -303,8 +303,8 @@ async fn get_wmp_ws(
     // The principal from the upgrade request's credential, as §3.4
     // allows ("authentication MAY be performed at the HTTP level before
     // the upgrade"). A credential that fails its own verification
-    // answers 401 before the upgrade (wmp-transport §4.3.1); without
-    // one the engine's session methods refuse with -31002.
+    // answers 401 before the upgrade (wmp-transport §4.3.1); a missing
+    // credential is refused too because the channel exposes session events.
     //
     // The upgrade is the session bootstrap: a DPoP proof on it is
     // verified in the session-create form (wmp-core §4.4.8's PR #46
@@ -321,7 +321,21 @@ async fn get_wmp_ws(
         true,
     ) {
         Credential::Authenticated(principal) => Some(principal),
-        Credential::Anonymous => None,
+        // Unlike the request/response POST's anonymous dispatch, the
+        // bidirectional binding can expose retained session events. It is
+        // therefore authenticated before the upgrade (wmp-transport §3.4
+        // with §4.3.1), never merely left for per-method refusals.
+        Credential::Anonymous => {
+            return unauthorized_response(
+                None,
+                serde_json::json!({
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "authentication required",
+                    }
+                }),
+            );
+        }
         // The jti replay cache could not be consulted (wmp-core
         // §4.4.8): 503, the proof never accepted unchecked.
         Credential::Unavailable => {
@@ -368,10 +382,36 @@ type OutboxStreams = tokio_stream::StreamMap<
 /// (§3.2: one JSON-RPC message per frame; §1: all transports carry the
 /// same JSON-RPC 2.0 messages). Nothing to do for an id no frame names,
 /// or a session the connection already carries.
-fn carry_session(server: &Arc<EngineServer>, streams: &mut OutboxStreams, session: Option<&str>) {
+fn carry_session(
+    server: &Arc<EngineServer>,
+    ctx: &RequestContext,
+    streams: &mut OutboxStreams,
+    session: Option<&str>,
+) {
     let Some(session) = session else { return };
     if session.is_empty() || streams.contains_key(session) {
         return;
+    }
+    // Session identifiers route messages; they are not credentials. Check
+    // ownership BEFORE creating the outbox log/subscription, including a
+    // migration started by a frame that dispatch will subsequently refuse.
+    let Some(principal) = ctx
+        .principal
+        .as_ref()
+        .filter(|principal| principal.is_authenticated())
+    else {
+        return;
+    };
+    match wmp_core::session::owned_session(&*server.store, principal, session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return,
+        Err(_) => {
+            eprintln!(
+                "engine-server: the session store cannot authorize the WebSocket subscription; \
+                 session {session} was not carried"
+            );
+            return;
+        }
     }
     // A poisoned log cannot subscribe (issue #237): the connection
     // stays and the undelivered session is named in the log — the
@@ -442,7 +482,7 @@ async fn ws_loop(
                         // the dispatch: a notification the handling itself
                         // emits is already carried, not missed.
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.as_str()) {
-                            carry_session(&server, &mut streams, session_of_params(&value));
+                            carry_session(&server, &ctx, &mut streams, session_of_params(&value));
                         }
 
                         let response = server
@@ -459,7 +499,7 @@ async fn ws_loop(
                             if let Ok(value) =
                                 serde_json::from_slice::<serde_json::Value>(&bytes)
                             {
-                                carry_session(&server, &mut streams, session_of_result(&value));
+                                carry_session(&server, &ctx, &mut streams, session_of_result(&value));
                             }
                             let reply = String::from_utf8_lossy(&bytes).into_owned();
                             if socket.send(Message::Text(reply.into())).await.is_err() {

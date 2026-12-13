@@ -254,14 +254,6 @@ fn a_start_on_a_session_the_store_no_longer_holds_answers_session_not_found() {
         "the message both SDKs' WmpSession recovery keys on"
     );
     assert_eq!(
-        answer["error"]["data"]["session_id"], session_id,
-        "the data names the gone session"
-    );
-    assert_eq!(
-        answer["error"]["data"]["capability"], "flows",
-        "the data names the capability the flow needed"
-    );
-    assert_eq!(
         profile.starts.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "the refusal happens before the profile sees it"

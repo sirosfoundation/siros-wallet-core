@@ -29,12 +29,11 @@ base64 = "0.23"
 # validity window (RFC 5280 §4.2.1.6/§6.1.3 g) read from the x5c DER —
 # the same parser engine-core reads the SAN entries with (issue #129).
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
-# The §8.2.2 anchor rule (spec #77): the x5c chain's per-link signature
-# verification under the issuer's key — ECDSA over the DER-encoded
-# TBS certificate, the same families the proof verifier itself serves
-# (§5.4a's registry-limited posture).
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
-p384 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
+# RFC 5280 path validation for certificate-backed DPoP identities. webpki
+# enforces issuer chaining, CA/basicConstraints, path lengths and critical
+# extensions; the verifier additionally checks key usage and anchor scope.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = "1.16"
 # The DPoP ath claim's digest (#297, RFC 9449 §4.2): the SHA-256 of the
 # access token's ASCII.
 sha2 = "0.10.9"
@@ -47,7 +46,7 @@ ureq = { version = "2", features = ["json"] }
 kryptering = { version = "0.7", default-features = false, features = [
     "rustcrypto",
 ], optional = true }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"], default-features = false }
 parking_lot = "0.12"
 async-trait = "0.1"
 thiserror = { workspace = true }
@@ -75,6 +74,10 @@ rcgen = "0.14"
 tokio = { version = "1", features = ["test-util", "macros"] }
 
 [features]
+# Integration-test-only loopback fixtures. Never enable in a deployed build:
+# together with the explicit dev bearer mode this permits local issuer/PDP
+# fixtures while the default HTTP client still refuses every private address.
+test-utils = []
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment
 # backs the event log with a shared store - a Valkey server (the
 # RESP-compatible open source store) via fred. The memory log stays the

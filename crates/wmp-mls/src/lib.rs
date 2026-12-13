@@ -72,8 +72,84 @@ use wmp_core::error::RpcError;
 use wmp_core::handler::HandlerError;
 use wmp_core::mls::{
     KeyPackage as WmpKeyPackage, MlsProvider, CIPHER_SUITE_P256_AES128_GCM,
-    CIPHER_SUITE_X25519_AES128_GCM,
+    CIPHER_SUITE_X25519_AES128_GCM, CREDENTIAL_TYPE_BASIC, CREDENTIAL_TYPE_X509,
 };
+
+/// The credential and identifier policy a group creator declared (wmp-mls
+/// §2.2). It lives beside the MLS group so every later add and incoming commit
+/// is checked against the same policy, never against a fresh hard-coded default.
+#[derive(Clone)]
+struct GroupPolicy {
+    credential_types: Vec<CredentialType>,
+    identity_schemes: Vec<String>,
+    restricted: bool,
+}
+
+impl GroupPolicy {
+    fn unrestricted() -> Self {
+        Self {
+            credential_types: vec![CredentialType::Basic, CredentialType::X509],
+            identity_schemes: supported_identity_schemes()
+                .iter()
+                .map(|scheme| (*scheme).to_owned())
+                .collect(),
+            restricted: false,
+        }
+    }
+
+    fn parse(
+        credential_types: &[String],
+        identity_schemes: &[String],
+    ) -> Result<Self, HandlerError> {
+        let restricted = !credential_types.is_empty() || !identity_schemes.is_empty();
+        let mut parsed_types = Vec::new();
+        for name in credential_types {
+            let credential_type = match name.as_str() {
+                CREDENTIAL_TYPE_BASIC => CredentialType::Basic,
+                CREDENTIAL_TYPE_X509 => CredentialType::X509,
+                _ => return Err(policy_error("unknown accepted credential type")),
+            };
+            if !parsed_types.contains(&credential_type) {
+                parsed_types.push(credential_type);
+            }
+        }
+        if parsed_types.is_empty() {
+            parsed_types = vec![CredentialType::Basic, CredentialType::X509];
+        }
+        let mut parsed_schemes = Vec::new();
+        for scheme in identity_schemes {
+            if !supported_identity_schemes().contains(&scheme.as_str()) {
+                return Err(policy_error("unknown accepted identity scheme"));
+            }
+            if !parsed_schemes.contains(scheme) {
+                parsed_schemes.push(scheme.clone());
+            }
+        }
+        if parsed_schemes.is_empty() {
+            parsed_schemes = GroupPolicy::unrestricted().identity_schemes;
+        }
+        Ok(Self {
+            credential_types: parsed_types,
+            identity_schemes: parsed_schemes,
+            restricted,
+        })
+    }
+
+    fn accepts_type(&self, credential_type: CredentialType) -> bool {
+        self.credential_types.contains(&credential_type)
+    }
+
+    fn accepts_scheme(&self, scheme: &str) -> bool {
+        self.identity_schemes
+            .iter()
+            .any(|accepted| accepted == scheme)
+    }
+}
+
+struct GroupState {
+    group: MlsGroup,
+    policy: GroupPolicy,
+}
 
 /// The OpenMLS-backed provider: **one WMP member's** MLS cryptography. The
 /// member's identity is its WMP identifier string; its key store holds
@@ -93,7 +169,7 @@ pub struct OpenMlsProvider {
     /// the MLS credential type appropriate for their scheme"). Absent = the
     /// basic credential (the `did`/`opaque` schemes).
     certificate_chain: Vec<Vec<u8>>,
-    groups: Mutex<BTreeMap<String, MlsGroup>>,
+    groups: Mutex<BTreeMap<String, GroupState>>,
 }
 
 /// A staged join (issue #127): a Welcome processed — its key material
@@ -326,8 +402,231 @@ impl OpenMlsProvider {
         let group_id = base64url(group.group_id().as_slice());
         // A poisoned map answers -32603 (#296), never the state a
         // panic left.
-        self.locked_groups()?.insert(group_id.clone(), group);
+        self.locked_groups()?.insert(
+            group_id.clone(),
+            GroupState {
+                group,
+                // A Welcome carries no WMP identity-scheme list. Callers that
+                // receive one out of band must install it explicitly before
+                // using a restricted add; absent policy stays legacy-compatible
+                // but never weakens a policy already stored at creation.
+                policy: GroupPolicy::unrestricted(),
+            },
+        );
         Ok((group_id, epoch))
+    }
+
+    /// Creates a group under its declared wmp-mls §2.2 policy. Empty lists
+    /// retain the legacy all-supported policy; a non-empty list is normative
+    /// and is enforced on the creator and every subsequent add.
+    pub fn create_group_with_policy(
+        &self,
+        cipher_suite: i64,
+        group_id: &str,
+        participants: &[String],
+        accepted_credential_types: &[String],
+        accepted_identity_schemes: &[String],
+    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
+        let policy = GroupPolicy::parse(accepted_credential_types, accepted_identity_schemes)?;
+        let suite = Self::suite(cipher_suite)?;
+        let named = if group_id.is_empty() {
+            None
+        } else {
+            Some(decode_base64url(group_id)?)
+        };
+        if let Some(bytes) = &named {
+            let canonical = base64url(bytes);
+            if self.locked_groups()?.contains_key(&canonical) {
+                return Err(group_exists(&canonical));
+            }
+        }
+        let credential = self.credential()?;
+        if policy.restricted {
+            validate_participant_credential(&policy, &credential.credential, Some(&self.identity))?;
+        }
+        let group = MlsGroup::builder()
+            .ciphersuite(suite)
+            .with_group_id(match &named {
+                Some(bytes) => GroupId::from_slice(bytes),
+                None => GroupId::random(self.crypto.rand()),
+            })
+            .use_ratchet_tree_extension(true)
+            // RFC 9420 valn0104 plus wmp-mls §2.2: advertise exactly the
+            // credential types this group accepts, not both unconditionally.
+            .with_capabilities(Capabilities::new(
+                None,
+                Some(&[
+                    Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+                    Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256,
+                ]),
+                None,
+                None,
+                Some(&policy.credential_types),
+            ))
+            .build(&self.crypto, &self.signer, credential)
+            .map_err(|e| mls_error(&e.to_string()))?;
+        if !participants.is_empty() {
+            return Err(not_implemented(
+                "participant packages in create (use add_member)",
+            ));
+        }
+        let group_id = base64url(group.group_id().as_slice());
+        let mut groups = self.locked_groups()?;
+        if groups.contains_key(&group_id) {
+            return Err(group_exists(&group_id));
+        }
+        groups.insert(group_id.clone(), GroupState { group, policy });
+        Ok((group_id, BTreeMap::new()))
+    }
+
+    /// Installs the policy received out of band when this member joined by a
+    /// Welcome. WMP's Welcome envelope has no identity-scheme field, so a
+    /// joiner needs the group.create policy through the session; installing it
+    /// is atomic with respect to subsequent group operations and refuses when
+    /// an existing member already violates it.
+    pub fn install_group_policy(
+        &self,
+        group_id: &str,
+        accepted_credential_types: &[String],
+        accepted_identity_schemes: &[String],
+    ) -> Result<(), HandlerError> {
+        let policy = GroupPolicy::parse(accepted_credential_types, accepted_identity_schemes)?;
+        let mut groups = self.locked_groups()?;
+        let Some(state) = groups.get_mut(group_id) else {
+            return Err(no_group(group_id));
+        };
+        if policy.restricted {
+            for member in state.group.members() {
+                validate_participant_credential(&policy, &member.credential, None)?;
+            }
+        }
+        state.policy = policy;
+        Ok(())
+    }
+
+    /// Stages an add for an explicitly authorized WMP participant. The actual
+    /// KeyPackage credential must implement wmp-mls §2.2's binding for that
+    /// participant and satisfy the group's persisted policy before OpenMLS
+    /// creates or merges any commit.
+    pub fn add_member_for_participant(
+        &self,
+        group_id: &str,
+        participant: &str,
+        key_package: &str,
+    ) -> Result<(String, String), HandlerError> {
+        self.add_member_inner(group_id, key_package, Some(participant))
+    }
+
+    /// Processes a `group.add` commit only when it adds exactly one member,
+    /// whose actual staged credential is bound to `params.participant`.
+    /// Inspection happens after OpenMLS validation but before merge.
+    pub fn process_add_commit(
+        &self,
+        group_id: &str,
+        commit: &str,
+        participant: &str,
+    ) -> Result<i64, HandlerError> {
+        self.process_commit_inner(group_id, commit, Some(participant))
+    }
+
+    fn add_member_inner(
+        &self,
+        group_id: &str,
+        key_package: &str,
+        participant: Option<&str>,
+    ) -> Result<(String, String), HandlerError> {
+        let mut groups = self.locked_groups()?;
+        let Some(state) = groups.get_mut(group_id) else {
+            return Err(no_group(group_id));
+        };
+        let bytes = decode_base64url(key_package)?;
+        let package_in =
+            KeyPackageIn::tls_deserialize_exact(&bytes).map_err(|e| mls_error(&e.to_string()))?;
+        let package = package_in
+            .validate(
+                self.crypto.crypto(),
+                openmls::versions::ProtocolVersion::default(),
+            )
+            .map_err(|e| mls_error(&e.to_string()))?;
+        validate_participant_credential(
+            &state.policy,
+            package.leaf_node().credential(),
+            participant,
+        )?;
+        let (commit, welcome, _info) = state
+            .group
+            .add_members(&self.crypto, &self.signer, &[package])
+            .map_err(|e| mls_error(&e.to_string()))?;
+        state
+            .group
+            .merge_pending_commit(&self.crypto)
+            .map_err(|e| mls_error(&e.to_string()))?;
+        let commit_bytes = commit.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
+        let welcome_bytes = welcome.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
+        Ok((base64url(&commit_bytes), base64url(&welcome_bytes)))
+    }
+
+    fn process_commit_inner(
+        &self,
+        group_id: &str,
+        commit: &str,
+        participant: Option<&str>,
+    ) -> Result<i64, HandlerError> {
+        let mut groups = self.locked_groups()?;
+        let Some(state) = groups.get_mut(group_id) else {
+            return Err(no_group(group_id));
+        };
+        let bytes = decode_base64url(commit)?;
+        let message =
+            MlsMessageIn::tls_deserialize_exact(&bytes).map_err(|e| mls_error(&e.to_string()))?;
+        let protocol_message = message
+            .try_into_protocol_message()
+            .map_err(|e| mls_error(&e.to_string()))?;
+        let processed = state
+            .group
+            .process_message(&self.crypto, protocol_message)
+            .map_err(|e| mls_error(&e.to_string()))?;
+        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
+            return Err(mls_error("the message is not an MLS commit"));
+        };
+        let mut adds = staged.add_proposals();
+        if participant.is_some() {
+            let Some(add) = adds.next() else {
+                return Err(mls_error("a group.add commit adds no participant"));
+            };
+            if adds.next().is_some() || staged.remove_proposals().next().is_some() {
+                return Err(mls_error(
+                    "a group.add commit must add exactly one participant and remove none",
+                ));
+            }
+            validate_participant_credential(
+                &state.policy,
+                add.add_proposal().key_package().leaf_node().credential(),
+                participant,
+            )?;
+        } else {
+            for add in adds.by_ref() {
+                // A non-group.add commit has no authorized participant string
+                // to bind to. Restricted groups therefore refuse adds here;
+                // group.add is the only path that can prove that binding.
+                if state.policy.restricted {
+                    return Err(mls_error(
+                        "an add outside group.add has no authorized participant binding",
+                    ));
+                }
+                validate_participant_credential(
+                    &state.policy,
+                    add.add_proposal().key_package().leaf_node().credential(),
+                    None,
+                )?;
+            }
+        }
+        drop(adds);
+        state
+            .group
+            .merge_staged_commit(&self.crypto, *staged)
+            .map_err(|e| mls_error(&e.to_string()))?;
+        Ok(Self::epoch(&state.group))
     }
 }
 
@@ -531,7 +830,13 @@ impl MlsProvider for OpenMlsProvider {
         if groups.contains_key(&group_id) {
             return Err(group_exists(&group_id));
         }
-        groups.insert(group_id.clone(), group);
+        groups.insert(
+            group_id.clone(),
+            GroupState {
+                group,
+                policy: GroupPolicy::unrestricted(),
+            },
+        );
         Ok((group_id, BTreeMap::new()))
     }
 
@@ -541,10 +846,10 @@ impl MlsProvider for OpenMlsProvider {
     /// join used to answer the greatest id in a map).
     fn group_epoch(&self, group_id: &str) -> Result<i64, HandlerError> {
         let groups = self.locked_groups()?;
-        let Some(group) = groups.get(group_id) else {
+        let Some(state) = groups.get(group_id) else {
             return Err(no_group(group_id));
         };
-        Ok(Self::epoch(group))
+        Ok(Self::epoch(&state.group))
     }
 
     /// Joins by processing a Welcome (spec §3.2): the member's own key
@@ -597,47 +902,28 @@ impl MlsProvider for OpenMlsProvider {
         group_id: &str,
         key_package: &str,
     ) -> Result<(String, String), HandlerError> {
-        let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
-            return Err(no_group(group_id));
-        };
-        let bytes = decode_base64url(key_package)?;
-        let package_in =
-            KeyPackageIn::tls_deserialize_exact(&bytes).map_err(|e| mls_error(&e.to_string()))?;
-        let package = package_in
-            .validate(
-                self.crypto.crypto(),
-                openmls::versions::ProtocolVersion::default(),
-            )
-            .map_err(|e| mls_error(&e.to_string()))?;
-        let (commit, welcome, _info) = group
-            .add_members(&self.crypto, &self.signer, &[package])
-            .map_err(|e| mls_error(&e.to_string()))?;
-        // The staged commit merges now (the member set grew).
-        group
-            .merge_pending_commit(&self.crypto)
-            .map_err(|e| mls_error(&e.to_string()))?;
-        let commit_bytes = commit.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
-        let welcome_bytes = welcome.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
-        Ok((base64url(&commit_bytes), base64url(&welcome_bytes)))
+        self.add_member_inner(group_id, key_package, None)
     }
 
     /// Removes a member (spec §3.4): the commit.
     fn remove_member(&self, group_id: &str, participant: &str) -> Result<String, HandlerError> {
         let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
+        let Some(state) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
         let wanted = BasicCredential::new(participant.as_bytes().to_vec());
-        let index = group
+        let index = state
+            .group
             .members()
             .find(|m| m.credential.serialized_content() == wanted.identity())
             .map(|m| m.index)
             .ok_or_else(|| mls_error("the participant is not a member"))?;
-        let (commit, _welcome, _info) = group
+        let (commit, _welcome, _info) = state
+            .group
             .remove_members(&self.crypto, &self.signer, &[index])
             .map_err(|e| mls_error(&e.to_string()))?;
-        group
+        state
+            .group
             .merge_pending_commit(&self.crypto)
             .map_err(|e| mls_error(&e.to_string()))?;
         let bytes = commit.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
@@ -651,37 +937,21 @@ impl MlsProvider for OpenMlsProvider {
     /// round-trip test: a member processed a removal commit and its
     /// epoch stayed put).
     fn process_commit(&self, group_id: &str, commit: &str) -> Result<i64, HandlerError> {
-        let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
-            return Err(no_group(group_id));
-        };
-        let bytes = decode_base64url(commit)?;
-        let message =
-            MlsMessageIn::tls_deserialize_exact(&bytes).map_err(|e| mls_error(&e.to_string()))?;
-        let protocol_message = message
-            .try_into_protocol_message()
-            .map_err(|e| mls_error(&e.to_string()))?;
-        let processed = group
-            .process_message(&self.crypto, protocol_message)
-            .map_err(|e| mls_error(&e.to_string()))?;
-        if let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() {
-            group
-                .merge_staged_commit(&self.crypto, *staged)
-                .map_err(|e| mls_error(&e.to_string()))?;
-        }
-        Ok(Self::epoch(group))
+        self.process_commit_inner(group_id, commit, None)
     }
 
     /// A self-update commit (spec §3.5): the new leaf's commit, merged.
     fn self_update(&self, group_id: &str) -> Result<String, HandlerError> {
         let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
+        let Some(state) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
-        let bundle = group
+        let bundle = state
+            .group
             .self_update(&self.crypto, &self.signer, LeafNodeParameters::default())
             .map_err(|e| mls_error(&e.to_string()))?;
-        group
+        state
+            .group
             .merge_pending_commit(&self.crypto)
             .map_err(|e| mls_error(&e.to_string()))?;
         let bytes = bundle
@@ -695,13 +965,14 @@ impl MlsProvider for OpenMlsProvider {
     /// epoch it was encrypted under.
     fn encrypt(&self, group_id: &str, plaintext: &[u8]) -> Result<(String, i64), HandlerError> {
         let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
+        let Some(state) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
-        let message = group
+        let message = state
+            .group
             .create_message(&self.crypto, &self.signer, plaintext)
             .map_err(|e| mls_error(&e.to_string()))?;
-        let epoch = Self::epoch(group);
+        let epoch = Self::epoch(&state.group);
         let bytes = message.to_bytes().map_err(|e| mls_error(&e.to_string()))?;
         Ok((base64url(&bytes), epoch))
     }
@@ -714,10 +985,11 @@ impl MlsProvider for OpenMlsProvider {
     fn export_group_info(&self, group_id: &str) -> Result<String, HandlerError> {
         use openmls_traits::OpenMlsProvider as _;
         let groups = self.locked_groups()?;
-        let Some(group) = groups.get(group_id) else {
+        let Some(state) = groups.get(group_id) else {
             return Err(no_group(group_id));
         };
-        let info = group
+        let info = state
+            .group
             .export_group_info(self.crypto.crypto(), &self.signer, true)
             .map_err(|e| mls_error(&e.to_string()))?;
         let bytes = info
@@ -731,7 +1003,7 @@ impl MlsProvider for OpenMlsProvider {
     /// own ciphertexts do not decrypt; the recipient's provider answers).
     fn decrypt(&self, group_id: &str, ciphertext: &str) -> Result<(Vec<u8>, i64), HandlerError> {
         let mut groups = self.locked_groups()?;
-        let Some(group) = groups.get_mut(group_id) else {
+        let Some(state) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
         let bytes = decode_base64url(ciphertext)?;
@@ -740,16 +1012,238 @@ impl MlsProvider for OpenMlsProvider {
         let protocol_message = message
             .try_into_protocol_message()
             .map_err(|e| mls_error(&e.to_string()))?;
-        let processed: ProcessedMessage = group
+        let processed: ProcessedMessage = state
+            .group
             .process_message(&self.crypto, protocol_message)
             .map_err(|e| mls_error(&e.to_string()))?;
-        let epoch = Self::epoch(group);
+        let epoch = Self::epoch(&state.group);
         let plaintext = match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(message) => message.into_bytes(),
             _ => return Err(mls_error("the message is not an application message")),
         };
         Ok((plaintext, epoch))
     }
+}
+
+// ─── Group credential policy (wmp-mls §2.2) ────────────────────────────────
+
+fn supported_identity_schemes() -> &'static [&'static str] {
+    // wmp-mls §2.2 plus the ebCore profile's X.509-only scheme.
+    &["did", "x509", "uri", "mdoc", "opaque", "ebcore"]
+}
+
+fn policy_error(reason: &str) -> HandlerError {
+    RpcError::new(
+        wmp_core::error::ERR_INVALID_PARAMS,
+        Some(serde_json::json!({ "reason": reason })),
+    )
+    .into()
+}
+
+fn participant_scheme(participant: &str) -> &str {
+    if participant.starts_with("did:") {
+        "did"
+    } else if participant.starts_with("x509:") {
+        "x509"
+    } else if participant.starts_with("https://") {
+        "uri"
+    } else if participant.starts_with("mdoc:") {
+        "mdoc"
+    } else if participant.starts_with("ebcore:") {
+        "ebcore"
+    } else {
+        // Bare identifiers and opaque:* are session-scoped opaque strings.
+        "opaque"
+    }
+}
+
+fn scheme_accepts_credential(scheme: &str, credential_type: CredentialType) -> bool {
+    match scheme {
+        "did" => matches!(
+            credential_type,
+            CredentialType::Basic | CredentialType::X509
+        ),
+        "x509" | "mdoc" | "ebcore" => credential_type == CredentialType::X509,
+        "uri" | "opaque" => credential_type == CredentialType::Basic,
+        _ => false,
+    }
+}
+
+fn policy_allows_participant(
+    policy: &GroupPolicy,
+    participant: &str,
+    credential_type: CredentialType,
+) -> bool {
+    let scheme = participant_scheme(participant);
+    policy.accepts_scheme(scheme) && scheme_accepts_credential(scheme, credential_type)
+}
+
+/// Enforces both halves of wmp-mls §2.2: the group's accepted type/scheme
+/// policy and the credential-to-participant binding. A Basic credential binds
+/// by exact identity bytes. X.509 binds by SAN DNS/URI, including a DID carried
+/// in SAN URI; an unrecognized form fails closed rather than being accepted as
+/// an arbitrary certificate.
+fn validate_participant_credential(
+    policy: &GroupPolicy,
+    credential: &Credential,
+    participant: Option<&str>,
+) -> Result<(), HandlerError> {
+    let credential_type = credential.credential_type();
+    if !policy.accepts_type(credential_type) {
+        return Err(mls_error(
+            "the credential type is not accepted by the group",
+        ));
+    }
+    let Some(participant) = participant else {
+        if !policy.restricted {
+            return Ok(());
+        }
+        return match credential_type {
+            CredentialType::Basic => {
+                let identity = std::str::from_utf8(credential.serialized_content())
+                    .map_err(|_| mls_error("a Basic credential identity is not UTF-8"))?;
+                if policy_allows_participant(policy, identity, credential_type) {
+                    Ok(())
+                } else {
+                    Err(mls_error("the participant identity scheme is not accepted"))
+                }
+            }
+            CredentialType::X509 => {
+                let identifiers = certificate_identifiers(credential.serialized_content())?;
+                if identifiers
+                    .iter()
+                    .any(|id| policy_allows_participant(policy, id, credential_type))
+                {
+                    Ok(())
+                } else {
+                    Err(mls_error("the certificate identity scheme is not accepted"))
+                }
+            }
+            _ => Err(mls_error("unsupported MLS credential type")),
+        };
+    };
+    if !policy_allows_participant(policy, participant, credential_type) {
+        return Err(mls_error(
+            "the participant identity scheme or credential type is not accepted",
+        ));
+    }
+    let bound = match credential_type {
+        CredentialType::Basic => credential.serialized_content() == participant.as_bytes(),
+        CredentialType::X509 => certificate_matches(credential.serialized_content(), participant)?,
+        _ => false,
+    };
+    if !bound {
+        return Err(mls_error(
+            "the added credential does not bind the authorized participant",
+        ));
+    }
+    Ok(())
+}
+
+/// The WMP identifiers a leaf certificate's SAN can authenticate (wmp-mls
+/// §2.2). Only the leaf is identity-bearing; later chain certificates are not
+/// alternate participant identities.
+fn certificate_identifiers(credential_content: &[u8]) -> Result<Vec<String>, HandlerError> {
+    let leaf = leaf_certificate(credential_content)?;
+    let mut identifiers = Vec::new();
+    for uri in &leaf.uris {
+        identifiers.push(uri.clone());
+        identifiers.push(format!("x509:san:uri:{uri}"));
+    }
+    for dns in &leaf.dns_names {
+        identifiers.push(format!("x509:san:dns:{dns}"));
+    }
+    Ok(identifiers)
+}
+
+fn certificate_matches(credential_content: &[u8], participant: &str) -> Result<bool, HandlerError> {
+    let leaf = leaf_certificate(credential_content)?;
+    if let Some(expected) = participant.strip_prefix("x509:san:dns:") {
+        return Ok(leaf
+            .dns_names
+            .iter()
+            .any(|dns| dns.eq_ignore_ascii_case(expected)));
+    }
+    if let Some(expected) = participant.strip_prefix("x509:san:uri:") {
+        return Ok(leaf.uris.iter().any(|uri| uri == expected));
+    }
+    // DID and ebCore identifiers ride SAN URI (wmp-mls §2.2 and the ebCore
+    // profile). Other opaque/DN forms have no unambiguous mapping here and
+    // therefore refuse rather than guessing.
+    Ok(leaf.uris.iter().any(|uri| uri == participant))
+}
+
+struct LeafIdentifiers {
+    dns_names: Vec<String>,
+    uris: Vec<String>,
+}
+
+fn leaf_certificate(credential_content: &[u8]) -> Result<LeafIdentifiers, HandlerError> {
+    use x509_cert::der::Decode as _;
+
+    let (certificate_len, prefix_len) = decode_mls_varint(credential_content)?;
+    let end = prefix_len
+        .checked_add(certificate_len)
+        .ok_or_else(|| mls_error("the X.509 credential length overflows"))?;
+    let der = credential_content
+        .get(prefix_len..end)
+        .ok_or_else(|| mls_error("the X.509 credential truncates its leaf certificate"))?;
+    let certificate = x509_cert::Certificate::from_der(der)
+        .map_err(|_| mls_error("the X.509 credential's leaf certificate is malformed"))?;
+    let san: Option<x509_cert::ext::pkix::SubjectAltName> = certificate
+        .tbs_certificate
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .ok()
+        .flatten()
+        .map(|(_, san)| san);
+    let mut leaf = LeafIdentifiers {
+        dns_names: Vec::new(),
+        uris: Vec::new(),
+    };
+    if let Some(san) = san {
+        for name in &san.0 {
+            match name {
+                x509_cert::ext::pkix::name::GeneralName::DnsName(dns) => {
+                    leaf.dns_names.push(dns.to_string());
+                }
+                x509_cert::ext::pkix::name::GeneralName::UniformResourceIdentifier(uri) => {
+                    leaf.uris.push(uri.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(leaf)
+}
+
+/// Reads one minimally encoded RFC 9420 §2.1.2 variable-length integer.
+fn decode_mls_varint(bytes: &[u8]) -> Result<(usize, usize), HandlerError> {
+    let first = *bytes
+        .first()
+        .ok_or_else(|| mls_error("the X.509 credential is empty"))?;
+    let length_bytes = match first >> 6 {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        _ => return Err(mls_error("invalid MLS variable-length integer")),
+    };
+    let encoded = bytes
+        .get(..length_bytes)
+        .ok_or_else(|| mls_error("truncated MLS variable-length integer"))?;
+    let mut value = usize::from(first & 0x3f);
+    for byte in encoded.iter().skip(1) {
+        value = (value << 8) | usize::from(*byte);
+    }
+    let minimal = match length_bytes {
+        1 => value < 64,
+        2 => (64..=16_383).contains(&value),
+        4 => value >= 16_384,
+        _ => false,
+    };
+    if !minimal {
+        return Err(mls_error("non-minimal MLS variable-length integer"));
+    }
+    Ok((value, length_bytes))
 }
 
 // ─── The signer (the certificate's key import) ─────────────────────────────
@@ -825,10 +1319,11 @@ impl OpenMlsProvider {
     /// member of the group is the ratchet tree's truth, never a guess.
     fn group_members(&self, group_id: &str) -> Result<Vec<String>, HandlerError> {
         let groups = self.locked_groups()?;
-        let Some(group) = groups.get(group_id) else {
+        let Some(state) = groups.get(group_id) else {
             return Err(no_group(group_id));
         };
-        Ok(group
+        Ok(state
+            .group
             .members()
             .map(|member| {
                 String::from_utf8_lossy(member.credential.serialized_content()).to_string()
@@ -840,7 +1335,7 @@ impl OpenMlsProvider {
     /// (#296), never the state a panic left.
     fn locked_groups(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, MlsGroup>>, HandlerError> {
+    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, GroupState>>, HandlerError> {
         let Ok(groups) = self.groups.lock() else {
             return Err(poisoned());
         };

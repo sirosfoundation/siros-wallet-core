@@ -47,10 +47,11 @@
 
 use std::collections::BTreeMap;
 
+use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::error::RpcError;
 use wmp_core::error::{
     ERR_CAPABILITY_NOT_SUPPORTED, ERR_GROUP_NOT_FOUND, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS,
-    ERR_MLS_ERROR,
+    ERR_MLS_ERROR, ERR_SESSION_NOT_FOUND,
 };
 use wmp_core::handler::HandlerError;
 use wmp_core::mls::MlsProvider as _;
@@ -185,7 +186,7 @@ impl MlsHandler for EngineMlsHandler {
     /// answered.
     fn group_create(
         &self,
-        _ctx: &wmp_core::context::RequestContext,
+        ctx: &RequestContext,
         params: &GroupCreateParams,
     ) -> Result<GroupCreateResult, HandlerError> {
         // The create naming participants is the add flow's shape (their
@@ -225,7 +226,7 @@ impl MlsHandler for EngineMlsHandler {
             )
             .into());
         }
-        let session = params.wmp.session_id.clone();
+        let session = request_session_id(ctx, &params.wmp.session_id)?;
         {
             let records = self.locked_records()?;
             // The overwrite refusal (#291: a second create for a group
@@ -245,9 +246,13 @@ impl MlsHandler for EngineMlsHandler {
         // The real mint: the provider mints the group UNDER the
         // caller-named id (RFC 9420 §11: the creator chooses the
         // opaque GroupId), answering its canonical base64url.
-        let (group_id, _welcomes) =
-            self.provider
-                .create_group(params.cipher_suite, &params.group_id, &[])?;
+        let (group_id, _welcomes) = self.provider.create_group_with_policy(
+            params.cipher_suite,
+            &params.group_id,
+            &[],
+            &params.accepted_credential_types,
+            &params.accepted_identity_schemes,
+        )?;
         let epoch = 0;
         let mut records = self.locked_records()?;
         records.insert((session, group_id.clone()), epoch);
@@ -267,7 +272,7 @@ impl MlsHandler for EngineMlsHandler {
     /// the map, from any session).
     fn group_join(
         &self,
-        _ctx: &wmp_core::context::RequestContext,
+        ctx: &RequestContext,
         params: &GroupJoinParams,
     ) -> Result<GroupJoinResult, HandlerError> {
         if !params.welcome_processed {
@@ -289,12 +294,10 @@ impl MlsHandler for EngineMlsHandler {
             .into());
         }
         // The live epoch of the named group — never a stored guess.
+        let session = request_session_id(ctx, &params.wmp.session_id)?;
         let epoch = self.provider.group_epoch(&params.group_id)?;
         let mut records = self.locked_records()?;
-        records.insert(
-            (params.wmp.session_id.clone(), params.group_id.clone()),
-            epoch,
-        );
+        records.insert((session, params.group_id.clone()), epoch);
         Ok(GroupJoinResult {
             wmp: params.wmp.clone(),
             group_id: params.group_id.clone(),
@@ -311,11 +314,25 @@ impl MlsHandler for EngineMlsHandler {
     /// them, not this handler.
     fn group_add(
         &self,
-        _ctx: &wmp_core::context::RequestContext,
+        ctx: &RequestContext,
         params: &GroupAddParams,
     ) -> Result<GroupAddResult, HandlerError> {
-        let group = self.the_sessions_group(&params.wmp.session_id)?;
-        let epoch = self.advance(&params.wmp.session_id, &group, &params.commit)?;
+        let session = request_session_id(ctx, &params.wmp.session_id)?;
+        let group = self.the_sessions_group(&session)?;
+        if params.commit.is_empty() {
+            return Err(RpcError::new(
+                ERR_INVALID_PARAMS,
+                Some(serde_json::json!({ "reason": "the commit is required" })),
+            )
+            .into());
+        }
+        // OpenMLS validates and stages first; the provider then compares the
+        // commit's actual added credential with this authorized participant
+        // and the group's persisted §2.2 policy BEFORE merging it.
+        let epoch =
+            self.provider
+                .process_add_commit(&group, &params.commit, &params.participant)?;
+        self.locked_records()?.insert((session, group), epoch);
         Ok(GroupAddResult {
             wmp: params.wmp.clone(),
             epoch,
@@ -328,11 +345,12 @@ impl MlsHandler for EngineMlsHandler {
     /// success/epoch 0 without reading it).
     fn group_remove(
         &self,
-        _ctx: &wmp_core::context::RequestContext,
+        ctx: &RequestContext,
         params: &GroupRemoveParams,
     ) -> Result<GroupRemoveResult, HandlerError> {
-        let group = self.the_sessions_group(&params.wmp.session_id)?;
-        let epoch = self.advance(&params.wmp.session_id, &group, &params.commit)?;
+        let session = request_session_id(ctx, &params.wmp.session_id)?;
+        let group = self.the_sessions_group(&session)?;
+        let epoch = self.advance(&session, &group, &params.commit)?;
         Ok(GroupRemoveResult {
             wmp: params.wmp.clone(),
             epoch,
@@ -347,8 +365,11 @@ impl MlsHandler for EngineMlsHandler {
     /// deliberate; the desync surfaces at the next group operation,
     /// whose commit refuses on the stale epoch (#291: the update used
     /// to ignore the commit entirely).
-    fn group_update(&self, _ctx: &wmp_core::context::RequestContext, params: &GroupUpdateParams) {
-        let Ok(group) = self.the_sessions_group(&params.wmp.session_id) else {
+    fn group_update(&self, ctx: &RequestContext, params: &GroupUpdateParams) {
+        let Ok(session) = request_session_id(ctx, &params.wmp.session_id) else {
+            return;
+        };
+        let Ok(group) = self.the_sessions_group(&session) else {
             return;
         };
         if params.commit.is_empty() {
@@ -357,7 +378,7 @@ impl MlsHandler for EngineMlsHandler {
         // The deliberate drop: a notification has no reply channel, so
         // the failure has nowhere to go but the next operation's
         // refusal (see the method's doc).
-        let _ = self.advance(&params.wmp.session_id, &group, &params.commit);
+        let _ = self.advance(&session, &group, &params.commit);
     }
 
     /// `wmp.message.fetch` (wmp-mls §5.4): the fetch's answer source is
@@ -408,6 +429,23 @@ impl wmp_core::mls::GroupDirectory for EngineMlsHandler {
             .map(|members| members.iter().any(|member| member == participant))
             .unwrap_or(false)
     }
+}
+
+/// Uses the peer-resolved owned session for every externally reachable MLS
+/// mutation. The envelope string is only a fallback for an explicitly trusted
+/// in-process drive; it is never an authorization decision (wmp-core §8.7.1).
+fn request_session_id(ctx: &RequestContext, envelope: &str) -> Result<String, HandlerError> {
+    if ctx.session_access == SessionAccess::TrustedInProcess {
+        return Ok(envelope.to_owned());
+    }
+    let session = ctx
+        .session
+        .as_ref()
+        .ok_or_else(|| HandlerError::Rpc(RpcError::code(ERR_SESSION_NOT_FOUND)))?;
+    if session.id != envelope {
+        return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
+    }
+    Ok(session.id.clone())
 }
 
 /// A poisoned lock answers `-32603` (wmp-core §3.8's internal error;

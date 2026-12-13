@@ -6,6 +6,23 @@ use std::sync::Arc;
 use crate::principal::Principal;
 use crate::session::Session;
 
+/// Whether the dispatch arrived through an external transport or through an
+/// explicitly trusted in-process caller.
+///
+/// External dispatches always resolve an authenticated, owned session before
+/// entering a profile or the flow registry (wmp-core §8.7.1). The in-process
+/// variant is a deliberate witness for embedders that drive a peer without a
+/// transport; it is never inferred from a missing principal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionAccess {
+    /// A transport-originated dispatch that must pass session ownership.
+    #[default]
+    External,
+    /// A deliberate in-process dispatch for which the embedder, not WMP's
+    /// transport authentication, establishes the session context.
+    TrustedInProcess,
+}
+
 /// The handle the peer gives a profile's start-flow: the generation of the
 /// route and the functions that end exactly that route — go-wmp's
 /// `flowRoute`, carried there by `context.Context`.
@@ -48,6 +65,9 @@ pub struct RequestContext {
     /// The authenticated principal the transport or embedding application
     /// established — never taken from client-supplied WMP parameters.
     pub principal: Option<Principal>,
+    /// The dispatch's session-authentication posture. The default requires an
+    /// authenticated principal that owns every externally named session.
+    pub session_access: SessionAccess,
     /// The generation of the flow a message is dispatched for; `None` when
     /// the dispatch names none (go-wmp's `withFlowGen`).
     pub flow_gen: Option<u64>,

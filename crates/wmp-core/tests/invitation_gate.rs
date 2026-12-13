@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use wmp_core::context::RequestContext;
+use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::handler::HandlerError;
 use wmp_core::invitation::{new_invitation, Invitation, InvitationStore, MemoryInvitationStore};
 use wmp_core::invitation_gate::{ChallengeVerifier, InvitationGate, InvitationGateConfig};
@@ -71,6 +71,19 @@ fn invitation(nonce: &str, session_id: Option<&str>) -> Invitation {
 /// One request through the peer, answering the parsed response (or
 /// `None` for a notification).
 fn request(peer: &Arc<Peer>, ctx: &RequestContext, body: Value) -> Option<Value> {
+    // This harness drives the invitation middleware as a trusted in-process
+    // caller when no transport principal exists; external ownership is tested
+    // separately in security_dispatch.rs.
+    let trusted;
+    let ctx = if ctx.principal.is_none() {
+        trusted = RequestContext {
+            session_access: SessionAccess::TrustedInProcess,
+            ..ctx.clone()
+        };
+        &trusted
+    } else {
+        ctx
+    };
     let response = peer
         .handle_request_sync(ctx, &serde_json::to_vec(&body).expect("serializes"))
         .expect("the peer answers")

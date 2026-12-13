@@ -38,6 +38,7 @@ test-fixtures = [
 
 [dependencies]
 siros-codec = { workspace = true }
+siros-credential = { workspace = true }
 siros-display = { workspace = true, default-features = false }
 siros-dcql = { workspace = true }
 siros-oid4vp = { workspace = true }
@@ -46,6 +47,7 @@ siros-mdoc = { workspace = true, optional = true }
 siros-trust = { workspace = true, optional = true }
 serde_json = { workspace = true }
 sha2 = { version = "0.10.9", features = ["oid"] }
+subtle = "2.6"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "alloc", "pkcs8"], optional = true }
 thiserror = { workspace = true }
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"], optional = true }

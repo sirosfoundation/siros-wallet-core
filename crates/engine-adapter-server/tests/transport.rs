@@ -23,12 +23,16 @@ fn test_server() -> Arc<EngineServer> {
 }
 
 async fn post_wmp(server: &Arc<EngineServer>, body: &str) -> (StatusCode, Vec<u8>) {
+    post_wmp_as(server, "test-token", body).await
+}
+
+async fn post_wmp_as(server: &Arc<EngineServer>, token: &str, body: &str) -> (StatusCode, Vec<u8>) {
     let app = engine_adapter_server::transport::router(server.clone());
     let request = Request::builder()
         .method("POST")
         .uri("/wmp")
         .header("content-type", "application/json")
-        .header("authorization", "Bearer test-token")
+        .header("authorization", format!("Bearer {token}"))
         .body(Body::from(body.to_owned()))
         .expect("build request");
     let response = app.oneshot(request).await.expect("serve");
@@ -600,6 +604,7 @@ async fn serve_once(document: &'static str) -> String {
 }
 
 async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec<u8>) {
+    let session = create_session(server).await;
     post_wmp(
         server,
         &serde_json::json!({
@@ -610,7 +615,7 @@ async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec
                 // Core 3.2's no-session rule (spec #80): a resolve names
                 // its session on the binding. The vctm resolver never
                 // reads it — the routing rule demands it.
-                "wmp": { "version": "0.1", "session_id": "ses-resolve" },
+                "wmp": { "version": "0.1", "session_id": session },
                 "type": "vctm",
                 "uri": uri,
             }
@@ -670,6 +675,31 @@ async fn a_vctm_resolution_of_an_empty_uri_answers_32602() {
             .pointer("/error/code")
             .and_then(serde_json::Value::as_i64),
         Some(-32602)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vctm_resolution_requires_the_session_owner() {
+    let server = test_server();
+    let session = create_session(&server).await;
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "foreign-resolve",
+        "method": "wmp.resolve",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session },
+            "type": "vctm",
+            "uri": "http://127.0.0.1/private-metadata"
+        }
+    })
+    .to_string();
+    let (status, body) = post_wmp_as(&server, "foreign-principal", &body).await;
+    assert_eq!(status, StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&serde_json::json!(-31000)),
+        "a routing identifier grants no fetch authority: {response}"
     );
 }
 
@@ -820,7 +850,7 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let mut seen = String::new();
 
     // The flow start stays in flight until the flow's ask is answered.
-    let start = tokio::spawn({
+    let mut start = tokio::spawn({
         let server = server.clone();
         let body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -841,6 +871,27 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
     let child = child_start
         .pointer("/params/flow_id")
         .expect("the child start names its flow");
+
+    // A different authenticated principal knows the routing identifiers but
+    // must not resolve the victim's pending host operation (wmp-core §8.7.1).
+    let forged = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "wmp.flow.complete",
+        "params": {
+            "wmp": { "session_id": session, "version": "0.1" },
+            "flow_id": child,
+            "result": { "signature": [9, 9, 9, 9] },
+        }
+    })
+    .to_string();
+    let (status, _) = post_wmp_as(&server, "foreign-principal", &forged).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut start)
+            .await
+            .is_err(),
+        "the foreign completion did not resolve the owner's ask"
+    );
 
     // The client's completion: the answer the wallet signed, posted back
     // through the same POST /wmp route the dispatch serves.
@@ -908,7 +959,10 @@ async fn an_ask_that_times_out_cancels_the_child() {
     // The ask, with nobody answering it. The Host port's shortest bound is
     // 10 s, so this ask runs on a bridge over the server's peer with its own
     // bound.
-    let bridge = engine_adapter_server::host_bridge::WmpHostBridge::new(server.peer.clone());
+    let bridge = engine_adapter_server::host_bridge::WmpHostBridge::new(
+        server.peer.clone(),
+        server.store.clone(),
+    );
     let ask_session = session.clone();
     let ask = tokio::spawn(async move {
         let ctx = wmp_core::context::RequestContext::default();
@@ -1016,25 +1070,18 @@ async fn post_flow_start(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_anonymous_flow_start_refuses_with_31002() {
+async fn an_anonymous_flow_start_refuses_as_an_unowned_session() {
     let server = test_server();
-    // No Authorization header at all: the anonymous principal (None,
-    // not an empty bearer). The standalone engine requires a token for
-    // engine flows (#319's anonymous refusal), so the flow start
-    // refuses with -31002 before the capability gate fires.
+    // No Authorization header at all. The dispatch boundary resolves no
+    // owned session for an anonymous caller and uses the same refusal as an
+    // unknown session, before flow execution or capability side effects.
     let (status, body) = post_flow_start(&server, None, "oid4vci").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body.pointer("/error/code")
             .and_then(serde_json::Value::as_i64),
-        Some(-31002),
-        "an unauthenticated flow start refuses: {body}"
-    );
-    assert!(
-        body.pointer("/error/data/reason")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|r| r.contains("authenticated principal")),
-        "the reason names the requirement: {body}"
+        Some(-31000),
+        "an unauthenticated session-scoped flow start refuses: {body}"
     );
 }
 

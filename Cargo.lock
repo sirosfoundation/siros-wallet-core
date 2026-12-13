@@ -1531,12 +1531,12 @@ dependencies = [
  "futures-util",
  "jose-rs",
  "kryptering",
- "p256 0.14.0",
- "p384 0.14.0",
  "parking_lot",
  "rcgen",
  "reqwest",
  "rustc-hash",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5199,6 +5199,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "siros-codec",
+ "siros-credential",
  "siros-dcql",
  "siros-display",
  "siros-mdoc",
@@ -5206,6 +5207,7 @@ dependencies = [
  "siros-trust",
  "siros-zkp-catalogues",
  "siros-zkp-req",
+ "subtle",
  "thiserror 2.0.21",
  "x509-cert",
  "zeroize",
@@ -6573,6 +6575,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "wmp-core",
+ "x509-cert",
 ]
 
 [[package]]
