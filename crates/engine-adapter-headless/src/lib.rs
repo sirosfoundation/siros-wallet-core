@@ -276,10 +276,20 @@ impl Holder {
             host,
         ));
 
-        let auth = Arc::new(admin_auth::AdminAuth::new(
+        let auth = Arc::new(match admin_auth::AdminAuth::new(
             &config.admin_auth_key,
             &config.admin_audience,
-        )?);
+        ) {
+            Ok(auth) => auth,
+            Err(error) => {
+                // No usable admin key: boot with the admin API disabled
+                // (every request refused) rather than failing to assemble, so
+                // a deployment that only needs the public WMP surface is not
+                // bricked. The empty key set is itself the security guarantee.
+                eprintln!("headless-holder: the admin API is DISABLED ({error}); set HOLDER_ADMIN_AUTH_KEY (>= 32 bytes) to enable it");
+                admin_auth::AdminAuth::disabled(&config.admin_audience)
+            }
+        });
         let api = api::Api {
             auth,
             server: server.clone(),

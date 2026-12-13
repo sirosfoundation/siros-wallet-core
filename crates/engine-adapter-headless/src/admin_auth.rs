@@ -65,6 +65,22 @@ impl AdminAuth {
         })
     }
 
+    /// A disabled admin API: an empty key set, so every token verification
+    /// fails and every administrative request is refused (fail closed). Used
+    /// when no admin key is provisioned — the holder still boots and serves
+    /// its public WMP surface, but the admin API cannot be used until a key
+    /// is configured. This is deliberately NOT a boot failure: a deployment
+    /// that only needs the public surface must not be bricked by a missing
+    /// admin key, and an empty key set is itself the security guarantee.
+    pub fn disabled(audience: &str) -> Self {
+        let keys = jose_rs::jwk::JwkSet::from_json(r#"{"keys":[]}"#)
+            .expect("an empty JWK set parses");
+        Self {
+            keys,
+            audience: audience.to_owned(),
+        }
+    }
+
     /// RFC 6750 bearer authentication plus RFC 7519 `aud`/`exp` and OAuth
     /// scope authorization. A token may hold several scopes, but each admin
     /// route names exactly one required capability.
