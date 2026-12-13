@@ -77,17 +77,60 @@ fn flow_complete_results_lose_the_renewal_relay() {
 }
 
 #[test]
-fn other_methods_pass_through_unchanged() {
-    let outbox = Outbox::new();
-    let body = message(
+fn every_event_recursively_loses_oauth_and_pkce_secrets() {
+    for method in [
         "wmp.flow.progress",
-        "ses-1",
-        serde_json::json!({
-            "refresh_token": "rt-rides-a-progress-payload-too",
-        }),
-    );
-    let event = outbox.write(&body).expect("the log writes");
-    assert_eq!(event.data, body, "only flow.complete is redacted");
+        "wmp.flow.complete",
+        "wmp.flow.action",
+        "wmp.flow.error",
+    ] {
+        let outbox = Outbox::new();
+        let event = outbox
+            .write(&message(
+                method,
+                "ses-1",
+                serde_json::json!({
+                    "grants": {
+                        "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                            "pre-authorized_code": "preauth-secret",
+                            "tx_code": "transaction-secret"
+                        }
+                    },
+                    "nested": [{"code_verifier": "pkce-secret"}],
+                    "authorization_response": {"code": "response-secret", "state": "state"},
+                    "refresh_token": "refresh-secret",
+                    "dpop_jwk": {"kty": "EC", "d": "private"},
+                    "dpop_key_id": "key-id",
+                    "error": {"code": -32603, "message": "non-secret code stays"},
+                    "credential_configuration_ids": ["pid"]
+                }),
+            ))
+            .expect("the log writes");
+        let logged: serde_json::Value =
+            serde_json::from_slice(&event.data).expect("the event is JSON");
+        let text = serde_json::to_string(&logged).expect("logged JSON serializes");
+        for secret in [
+            "preauth-secret",
+            "transaction-secret",
+            "pkce-secret",
+            "response-secret",
+            "refresh-secret",
+            "private",
+            "key-id",
+        ] {
+            assert!(!text.contains(secret), "{method} retained {secret}: {text}");
+        }
+        assert_eq!(
+            logged.pointer("/params/result/error/code"),
+            Some(&serde_json::json!(-32603)),
+            "redaction does not remove non-OAuth error codes"
+        );
+        assert_eq!(
+            logged.pointer("/params/result/credential_configuration_ids"),
+            Some(&serde_json::json!(["pid"])),
+            "non-secret progress remains useful"
+        );
+    }
 }
 
 #[test]

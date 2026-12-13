@@ -9,10 +9,11 @@
 //! the log no longer retains answers `410 Gone` (the client must resume the
 //! session).
 //!
-//! **The redaction (go-wmp's replay redaction, #163):** the log withholds
-//! `refresh_token`, `dpop_jwk` and `dpop_key_id` from `wmp.flow.complete`
-//! results — the renewal relay the client needs on its own side of the
-//! boundary never rides a replayable event stream.
+//! **The redaction (go-wmp's replay redaction, #163):** before retention,
+//! every event recursively loses bearer/DPoP renewal material and OAuth
+//! grants, PKCE verifiers, transaction codes and authorization response
+//! codes. Progress events are replayable too, so redaction is not limited
+//! to three top-level `wmp.flow.complete` members.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -362,28 +363,62 @@ fn session_of(message: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// The redaction: `wmp.flow.complete` results lose `refresh_token`,
-/// `dpop_jwk` and `dpop_key_id` before the log keeps them (go-wmp's
-/// replay redaction). Other messages pass through unchanged.
+/// Recursively removes secrets before any event is retained or broadcast.
+/// OID4VCI progress carries grant and PKCE objects, not just completion
+/// results, so the filter applies to every method and every nesting depth.
 fn redact(message: &[u8]) -> Vec<u8> {
-    const WITHHELD: [&str; 3] = ["refresh_token", "dpop_jwk", "dpop_key_id"];
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(message) else {
         return message.to_vec();
     };
-    let method = value.get("method").and_then(|m| m.as_str());
-    if method != Some("wmp.flow.complete") {
-        return message.to_vec();
-    }
-    let Some(result) = value
-        .pointer_mut("/params/result")
-        .and_then(|r| r.as_object_mut())
-    else {
-        return message.to_vec();
-    };
-    for member in WITHHELD {
-        result.remove(member);
-    }
+    redact_value(&mut value, None);
     serde_json::to_vec(&value).unwrap_or_else(|_| message.to_vec())
+}
+
+/// Secret member names from OAuth/OID4VCI grant, token, PKCE and user-code
+/// structures. Withholding the whole member emits only non-secret progress.
+fn redact_value(value: &mut serde_json::Value, parent: Option<&str>) {
+    const WITHHELD: [&str; 13] = [
+        "refresh_token",
+        "dpop_jwk",
+        "dpop_key_id",
+        "pre-authorized_code",
+        "pre_authorized_code",
+        "code_verifier",
+        "tx_code",
+        "transaction_code",
+        "transaction_codes",
+        "authorization_code",
+        "authorization_response_code",
+        "access_token",
+        "state",
+    ];
+    match value {
+        serde_json::Value::Object(object) => {
+            let is_authorization_response = object.contains_key("state")
+                || matches!(
+                    parent,
+                    Some("authorization_response" | "authorizationResponse")
+                );
+            for member in WITHHELD {
+                object.remove(member);
+            }
+            // OAuth's authorization response uses the generic member name
+            // `code` (RFC 6749 §4.1.2). Remove it only in that context, not
+            // JSON-RPC error codes or non-secret diagnostic codes.
+            if is_authorization_response {
+                object.remove("code");
+            }
+            for (key, child) in object.iter_mut() {
+                redact_value(child, Some(key));
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_value(item, parent);
+            }
+        }
+        _ => {}
+    }
 }
 
 // ─── The shared-outbox trait over the memory log (issue #65) ──────────────
