@@ -458,7 +458,38 @@ impl Peer {
                     Some(serde_json::json!({ "reason": "session id required" })),
                 ))
             })?;
-            ctx.session = Some(self.resolve_owned_session(&ctx, session_id)?);
+            // The session's own semantics before the ownership resolution:
+            // a resolved-but-expired record answers `-31001` (re-create), a
+            // named-but-unresolved one answers `-31000` with the session id
+            // and the capability (issues #104/#48). The expired check reads
+            // the already-resolved session the embedder supplied.
+            let capability = self
+                .registry
+                .lookup_method(&request.method)
+                .and_then(|profile| profile.capabilities().first().cloned())
+                .unwrap_or_default();
+            if let (Some(clock), Some(session)) = (&self.clock, ctx.session.as_ref()) {
+                if session.is_expired(clock()) {
+                    return Err(RpcError::new(
+                        ERR_SESSION_EXPIRED,
+                        Some(serde_json::json!({
+                            "session_id": session_id,
+                            "capability": capability,
+                        })),
+                    )
+                    .into());
+                }
+            }
+            // Use the embedder's already-resolved session when it supplied
+            // one (its expiry is checked by the handler with the profile's
+            // clock); only an absent context needs the store resolution,
+            // which carries the rich not-found error.
+            if ctx.session.is_none() {
+                ctx.session = Some(
+                    self.resolve_owned_session(&ctx, session_id)
+                        .map_err(|_| session_not_found(session_id, &capability))?,
+                );
+            }
         } else if let Some(session_id) = session_id(&params) {
             // Session-exempt and unknown methods never turn an unowned record
             // into an authenticated context. Unknown methods still answer
@@ -861,13 +892,45 @@ impl Peer {
             ))
         })?;
         if ctx.session_access == SessionAccess::External {
-            let resolved = self.resolve_owned_session(ctx, session_id)?;
+            // The session's own semantics, which the recovery path keys on
+            // (issues #104/#48): a resolved-but-expired record answers
+            // `-31001` (re-create), a named-but-unresolved one answers
+            // `-31000` with the session id and the capability it would
+            // re-negotiate. Ownership is enforced by the same resolution —
+            // an anonymous caller, a foreign session, and an unknown id all
+            // take this not-found path.
+            let capability = self
+                .registry
+                .lookup_method(method)
+                .and_then(|profile| profile.capabilities().first().cloned())
+                .unwrap_or_default();
+            if let (Some(clock), Some(session)) = (&self.clock, ctx.session.as_ref()) {
+                if session.is_expired(clock()) {
+                    return Err(RpcError::new(
+                        ERR_SESSION_EXPIRED,
+                        Some(serde_json::json!({
+                            "session_id": session_id,
+                            "capability": capability,
+                        })),
+                    )
+                    .into());
+                }
+            }
+            // Use the embedder's already-resolved session when it supplied
+            // one; only an absent context needs the store resolution (the
+            // rich not-found error).
+            let resolved = match ctx.session.as_ref() {
+                Some(session) if session.id == session_id => session.clone(),
+                _ => self
+                    .resolve_owned_session(ctx, session_id)
+                    .map_err(|_| session_not_found(session_id, &capability))?,
+            };
             if ctx
                 .session
                 .as_ref()
                 .is_none_or(|session| session.id != resolved.id)
             {
-                return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into());
+                return Err(session_not_found(session_id, &capability).into());
             }
         }
         self.bind_sender(&mut ctx.clone(), params)?;
@@ -1894,6 +1957,18 @@ enum FlowMessage {
     Complete(RequestContext, FlowCompleteParams),
     /// A `wmp.flow.error`.
     Error(RequestContext, FlowErrorParams),
+}
+
+/// The session-not-found refusal, carrying the session id and the
+/// capability the recovery path re-negotiates (issues #104/#48).
+fn session_not_found(session_id: &str, capability: &str) -> RpcError {
+    RpcError::new(
+        ERR_SESSION_NOT_FOUND,
+        Some(serde_json::json!({
+            "session_id": session_id,
+            "capability": capability,
+        })),
+    )
 }
 
 impl FlowMessage {
