@@ -197,6 +197,31 @@ fn the_same_jti_is_a_replay() {
     );
 }
 
+/// A full cache of live proofs fails closed instead of evicting an entry:
+/// after the refused insertion, the first `jti` is still remembered and its
+/// replay is refused (RFC 9449 §11.1's replay defence).
+#[test]
+fn a_full_replay_cache_refuses_insertion_without_forgetting_live_entries() {
+    let cache = engine_adapter_server::dpop::MemoryJtiCache::default();
+    for index in 0..4096 {
+        assert_eq!(
+            cache.seen(&format!("live-{index}"), 60),
+            Ok(false),
+            "the cache accepts each fresh jti below its cap"
+        );
+    }
+    assert_eq!(
+        cache.seen("one-proof-too-many", 60),
+        Err(ProofError::CacheUnavailable),
+        "pressure answers as cache unavailability (HTTP 503)"
+    );
+    assert_eq!(
+        cache.seen("live-0", 60),
+        Ok(true),
+        "the refused insertion did not make the oldest proof replayable"
+    );
+}
+
 /// A cache that cannot be consulted refuses the REQUEST (wmp-core
 /// §4.4.8: "a receiver whose cache is unavailable refuses the request
 /// with HTTP 503 and does not accept the proof unchecked") — the error

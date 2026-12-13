@@ -66,12 +66,10 @@ const JTI_RETENTION_SECS: i64 = 2 * CLOCK_SKEW_SECS;
 
 /// The replay cache's hard bound (RFC 9449 §11.1's defence is the time
 /// window; the cache is the sharper single-use check on top): past
-/// this many entries the expired are evicted first and, if nothing has
-/// expired, the oldest remembered entry gives way — a cache an
-/// attacker cannot grow without bound, and a steady honest load cannot
-/// outlive: 4096 proofs inside a 60-second window is ~68 DPoP requests
-/// per second sustained before eviction starts dropping the *expired*
-/// end, which changes nothing.
+/// this many entries the expired are evicted first. If every entry is
+/// still live, insertion fails closed with [`ProofError::CacheUnavailable`]
+/// (answered 503): evicting a live `jti` would make its proof replayable,
+/// which RFC 9449 §11.1 forbids.
 const REPLAY_CACHE_CAP: usize = 4096;
 
 /// The `x5c` chain-length bound a receiver must at least accept
@@ -466,27 +464,22 @@ impl wmp_core::proof::JtiCache for MemoryJtiCache {
         // window's both edges (wmp-core §4.4.8: "the `iat` window
         // bounds the cache"), counted back from the expiry the caller
         // passed.
-        let now = expires_at - JTI_RETENTION_SECS;
+        let now = expires_at
+            .checked_sub(JTI_RETENTION_SECS)
+            .ok_or(ProofError::TimestampInvalid)?;
         let mut seen = self.seen.lock();
-        if let Some(accepted) = seen.get(jti) {
-            if now - *accepted <= JTI_RETENTION_SECS {
-                return Ok(true);
-            }
+        // Expiry uses i128 so a crafted timestamp can never wrap the
+        // acceptance-window subtraction (RFC 9449 §4.3 step 11).
+        seen.retain(|_, accepted| {
+            (i128::from(now) - i128::from(*accepted)).abs() <= i128::from(JTI_RETENTION_SECS)
+        });
+        if seen.contains_key(jti) {
+            return Ok(true);
         }
         if seen.len() >= REPLAY_CACHE_CAP {
-            // Evict the expired first; if nothing expired, the oldest
-            // remembered entry gives way — the window, not the cache,
-            // is the replay defence.
-            seen.retain(|_, accepted| now - *accepted <= JTI_RETENTION_SECS);
-            if seen.len() >= REPLAY_CACHE_CAP {
-                if let Some(oldest) = seen
-                    .iter()
-                    .min_by_key(|(_, accepted)| **accepted)
-                    .map(|(key, _)| key.clone())
-                {
-                    seen.remove(&oldest);
-                }
-            }
+            // Every retained entry is live. Refuse this request rather than
+            // evicting one and making its already-accepted proof replayable.
+            return Err(ProofError::CacheUnavailable);
         }
         seen.insert(jti.to_owned(), now);
         Ok(false)
