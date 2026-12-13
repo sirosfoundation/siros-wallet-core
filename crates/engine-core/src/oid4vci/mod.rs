@@ -276,7 +276,12 @@ impl FlowHandler for Oid4vciFlow {
             &issuer_metadata,
             &offer.credential_configuration_ids,
         )
-        .await;
+        .await
+        .map_err(|err| {
+            HandlerError::Rpc(flow_error(format!(
+                "the issuer entitlement evaluation failed: {err}"
+            )))
+        })?;
         if !entitlement.allowed {
             return Err(HandlerError::Rpc(entitlement::not_entitled_data(
                 &offer.credential_issuer,
@@ -1064,7 +1069,8 @@ async fn resume_authorization_code(
         &issuer_metadata,
         &offer.credential_configuration_ids,
     )
-    .await;
+    .await
+    .map_err(|err| flow_error(format!("the issuer entitlement evaluation failed: {err}")))?;
     if !entitlement.allowed {
         return Err(HandlerError::Rpc(entitlement::not_entitled_data(
             &offer.credential_issuer,

@@ -163,6 +163,7 @@ type Recorded = Arc<Mutex<Option<EntitlementRequest>>>;
 /// the trait's default (`NotImplemented`).
 struct ScriptedPdp {
     answer: Option<EntitlementDecision>,
+    failure: Option<PdpError>,
     recorded: Recorded,
 }
 
@@ -199,11 +200,24 @@ impl ScriptedPdp {
         Self::new(None)
     }
 
+    fn failing(error: PdpError) -> (Arc<Self>, Recorded) {
+        let recorded: Recorded = Arc::new(Mutex::new(None));
+        (
+            Arc::new(Self {
+                answer: None,
+                failure: Some(error),
+                recorded: recorded.clone(),
+            }),
+            recorded,
+        )
+    }
+
     fn new(answer: Option<EntitlementDecision>) -> (Arc<Self>, Recorded) {
         let recorded: Recorded = Arc::new(Mutex::new(None));
         (
             Arc::new(Self {
                 answer,
+                failure: None,
                 recorded: recorded.clone(),
             }),
             recorded,
@@ -236,6 +250,13 @@ impl Pdp for ScriptedPdp {
         request: EntitlementRequest,
     ) -> Result<EntitlementDecision, PdpError> {
         *self.recorded.lock().expect("lock") = Some(request);
+        if let Some(error) = &self.failure {
+            return match error {
+                PdpError::Unreachable => Err(PdpError::Unreachable),
+                PdpError::Error(detail) => Err(PdpError::Error(detail.clone())),
+                PdpError::NotImplemented => Err(PdpError::NotImplemented),
+            };
+        }
         match self.answer.clone() {
             Some(decision) => Ok(decision),
             None => Err(PdpError::NotImplemented),
@@ -465,7 +486,8 @@ async fn the_evaluator_receives_the_document_and_the_offers() {
         &metadata,
         &["edu_mdoc".to_owned(), "degree_sdjwt".to_owned()],
     )
-    .await;
+    .await
+    .expect("the entitlement evaluator answered");
     assert!(decision.allowed, "the scripted answer allows");
 
     let recorded = recorded
@@ -530,7 +552,8 @@ async fn the_findings_ride_the_additive_trust_evaluated_progress() {
         &metadata,
         &["edu_mdoc".to_owned()],
     )
-    .await;
+    .await
+    .expect("the entitlement evaluator answered");
     assert!(decision.allowed);
 
     let progresses = trust_evaluated_progresses(&transport);
@@ -575,7 +598,8 @@ async fn an_unimplemented_check_leaves_the_flow_unevaluated() {
         &metadata,
         &["edu_mdoc".to_owned()],
     )
-    .await;
+    .await
+    .expect("the entitlement evaluator answered");
 
     // Not evaluated, and allowed: "not checked" never reads as
     // "checked and fine", and never refuses the flow.
@@ -588,6 +612,34 @@ async fn an_unimplemented_check_leaves_the_flow_unevaluated() {
         trust_evaluated_progresses(&transport).is_empty(),
         "no findings, no progress"
     );
+}
+
+/// ARF 6.6.2.3's grace covers only an unimplemented operation. A configured
+/// evaluator that is unreachable or answers an error fails closed instead of
+/// manufacturing the grace period's `allowed: true` decision.
+#[tokio::test]
+async fn an_entitlement_transport_or_evaluator_error_fails_closed() {
+    let metadata = resolved_metadata().await;
+    for error in [
+        PdpError::Unreachable,
+        PdpError::Error("malformed evaluation".to_owned()),
+    ] {
+        let (pdp, _recorded) = ScriptedPdp::failing(error);
+        let (ctx, transport) = test_context(pdp);
+        let refusal = check_entitlement(
+            &ctx,
+            "https://issuer.example",
+            &metadata,
+            &["edu_mdoc".to_owned()],
+        )
+        .await
+        .expect_err("an evaluator failure must not become an allow");
+        assert!(matches!(
+            refusal,
+            PdpError::Unreachable | PdpError::Error(_)
+        ));
+        assert!(trust_evaluated_progresses(&transport).is_empty());
+    }
 }
 
 /// The refusal's data is the bounded decision: the caps of the relay

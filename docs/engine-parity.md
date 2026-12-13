@@ -397,7 +397,9 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    warn/fail/off mode parsed with warn as the default, the twelve
    finding codes, the decision with its bounded relay form, the
    not-evaluated answer, `Pdp::evaluate_entitlement` with a
-   `NotImplemented` default); the call site in `oid4vci/entitlement.rs`
+   `NotImplemented` default — only that explicit answer uses the ARF grace;
+   transport and evaluator errors fail closed); the call site in
+   `oid4vci/entitlement.rs`
    (the request: the raw document — `issuer_info` rides it unmodelled,
    ETSI TS 119 472-3 — the signing key material as the trust decision
    received it, the offers with the type each format counts, the Go
