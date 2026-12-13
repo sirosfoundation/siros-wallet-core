@@ -322,20 +322,27 @@ async fn read_body_bounded(
     response: reqwest::Response,
     max_response_bytes: usize,
 ) -> Result<Vec<u8>, HttpError> {
+    use futures_util::StreamExt as _;
     if response
         .content_length()
         .is_some_and(|length| length > max_response_bytes as u64)
     {
         return Err(HttpError::Refused);
     }
-    let body = response
-        .bytes()
-        .await
-        .map_err(|err| HttpError::Transport(err.to_string()))?;
-    if body.len() > max_response_bytes {
-        return Err(HttpError::Refused);
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| HttpError::Transport(err.to_string()))?;
+        let next_len = body
+            .len()
+            .checked_add(chunk.len())
+            .ok_or(HttpError::Refused)?;
+        if next_len > max_response_bytes {
+            return Err(HttpError::Refused);
+        }
+        body.extend_from_slice(&chunk);
     }
-    Ok(body.to_vec())
+    Ok(body)
 }
 
 // ─── Clock: the system clock ──────────────────────────────────────────────

@@ -91,3 +91,47 @@ async fn zero_redirects_are_enforced() {
     assert_eq!(response.status, 302);
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no redirect hop ran");
 }
+
+/// A server that keeps streaming after the first chunk cannot force the
+/// client to buffer until EOF: crossing the byte budget refuses and drops the
+/// response immediately.
+#[cfg(feature = "test-utils")]
+#[tokio::test(flavor = "multi_thread")]
+async fn response_streaming_stops_at_the_declared_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer).await;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\r\n";
+        if socket.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        if socket.write_all(&[b'x'; 128]).await.is_err() {
+            return;
+        }
+        // An unbounded bytes().await would wait for this EOF. The bounded
+        // reader has already refused and closed the socket before it arrives.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let _ = socket.write_all(&[b'y'; 128]).await;
+    });
+
+    let client = ServerHttpClient::new(&Config {
+        allow_plaintext: true,
+        dev_no_as_trust_raw_bearer: true,
+        ..Config::default()
+    });
+    let mut request = request(&format!("http://{address}/stream"), RedirectPolicy::None);
+    request.max_response_bytes = 16;
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), client.send(request))
+        .await
+        .expect("the cap refuses before the remote EOF");
+    assert!(matches!(outcome, Err(HttpError::Refused)), "{outcome:?}");
+}
