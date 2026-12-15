@@ -14,7 +14,7 @@ pub enum SignatureAlgorithm {
     Es384,
     /// Ed25519 (COSE -8): an OKP key on the `crv` `Ed25519` signs Ed25519 (RFC 9053, Section 2).
     Ed25519,
-    /// Ed448 (COSE -12): an OKP key on the `crv` `Ed448` signs Ed448 (RFC 9053, Section 2).
+    /// Ed448 (COSE -53): an OKP key on the `crv` `Ed448` signs Ed448 (RFC 9864, Section 2.2).
     Ed448,
     /// `ML-DSA-44` (COSE -48): an AKP key on `ML-DSA-44` (RFC 9964, Section 8.1.1.1).
     MlDsa44,
@@ -61,14 +61,18 @@ impl SignatureAlgorithm {
         Self::ALL.into_iter().find(|a| a.jose_name() == name)
     }
 
-    /// The COSE algorithm value (RFC 9053, Section 2.1; RFC 9964, Section 8.1.1).
+    /// The COSE algorithm value (RFC 9053, Section 2.1; RFC 9864, Section 2.2 for Ed448;
+    /// RFC 9964, Section 8.1.1). Ed25519 carries EdDSA's -8, the one COSE value RFC 9053
+    /// registers for it; Ed448 carries the fully-specified -53, because -8 is EdDSA on any
+    /// curve the key names, and RFC 9053's -12 is direct+HKDF-AES-128 (Section 4.1), no
+    /// signature algorithm.
     #[must_use]
     pub const fn cose_value(self) -> i64 {
         match self {
             Self::Es256 => -7,
             Self::Es384 => -35,
             Self::Ed25519 => -8,
-            Self::Ed448 => -12,
+            Self::Ed448 => -53,
             Self::MlDsa44 => -48,
             Self::MlDsa65 => -49,
             Self::MlDsa87 => -50,
