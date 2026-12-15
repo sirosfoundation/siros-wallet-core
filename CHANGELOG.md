@@ -3,6 +3,13 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **`review_request`: the whole reading of a request, as a code and a position (`siros-zkp-req`)**: the chain a caller outside Rust cannot run step by step — DCQL's parse, then `ZkpReqQuery::parse`, then `ZkpFormats::from_client_metadata` — answered as one value: the options in the Verifier's order, or the first rule the request breaks with the `item` or `option` it names. It adds no rule and judges nothing new; it is the verdict the request vectors were already written in, which is why `tests/request_vectors.rs` now runs *through* it — the 49 cases pin what every caller of it sees, where before they pinned a chain inlined in the harness. The typed path stays the Rust way in: a planner needs the parsed query, not a code.
+- **`reviewZkpReqRequest` on the wasm surface (`proving/siros-zkp-req-wasm`)**: the same review for a JavaScript host, which has no DCQL and no `zkp_req` of its own. It is the step *before* a credential is in hand, and the one a credential matcher needs alone: no credential, no seed, no key, and a refusal is an ordinary answer rather than a throw, because a matcher asks about requests it will often decline. An input that is no JSON reads as `null`, which the review answers for.
+
 ## [0.8.0] — 2026-12-02
 
 ### Added
