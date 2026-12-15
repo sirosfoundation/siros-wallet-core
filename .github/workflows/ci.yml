@@ -406,12 +406,22 @@ jobs:
       # request, not the round.
       - name: Build the headless holder image
         run: docker build -f Dockerfile.headless -t sirosfoundation/headless-holder:ci .
+      # The holder's admin listener binds loopback only (dc3c8918,
+      # documented in docs/siros-wallet-headless-design.md), so a
+      # published port cannot reach it — the docker proxy dials the
+      # container's bridge address, never its 127.0.0.1 (issue #400).
+      # The probe joins the host's network namespace instead: the
+      # holder binds its own loopback there, and the runner curls what
+      # an operator's netns-sharing sidecar would — the admin surface
+      # on 127.0.0.1:8781 and the WMP surface on 127.0.0.1:8780 (which
+      # binds 0.0.0.0, so its loopback answers too).
       - name: The holder serves its health probes
         run: |
-          docker run -d --name holder-probe -p 18781:8781 sirosfoundation/headless-holder:ci
+          docker run -d --name holder-probe --network host sirosfoundation/headless-holder:ci
           for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18781/healthz > /dev/null 2>&1; then
-              echo "the holder answers its health probe"
+            if curl -fsS http://127.0.0.1:8781/healthz > /dev/null 2>&1 \
+              && curl -fsS http://127.0.0.1:8780/healthz > /dev/null 2>&1; then
+              echo "the holder answers its health probes"
               docker rm -f holder-probe
               exit 0
             fi
