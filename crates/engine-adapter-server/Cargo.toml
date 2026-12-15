@@ -100,3 +100,11 @@ workspace = true
 [[test]]
 name = "mls_e2e"
 required-features = ["mls"]
+
+# The Valkey stores' suite (issue #390): the `valkey` feature gates the
+# `valkey_stores` module the tests' signatures name, so a build without
+# the feature skips the suite instead of failing to resolve the module —
+# the same `required-features` shape as `mls_e2e` above.
+[[test]]
+name = "valkey_stores"
+required-features = ["valkey"]
