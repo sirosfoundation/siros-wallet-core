@@ -1,7 +1,9 @@
 //! The JWS algorithm of the wallet's keys, negotiated from what the peer advertises (#272):
 //! the OpenID4VCI proof from the configuration's `proof_signing_alg_values_supported`
 //! (OpenID4VCI 1.0, Appendix F.1), the DPoP proof from the authorization server's
-//! `dpop_signing_alg_values_supported` (RFC 9449, Section 5.1).
+//! `dpop_signing_alg_values_supported` (RFC 9449, Section 5.1), the client-attestation
+//! PoP from the authorization server's `client_attestation_pop_signing_alg_values_supported`
+//! (draft-ietf-oauth-attestation-based-client-auth, Section 5.1).
 //!
 //! The wallet's preference orders the candidates: the flow start's `key_algorithms`, ES256
 //! then ES384 by default (hardware-backed P-256 keys first). The first preferred algorithm
@@ -90,6 +92,20 @@ impl KeyAlgorithm {
     }
 }
 
+/// The names the peer's advertised member carries, as published (the string
+/// members of its array; an absent member or a non-array publishes nothing).
+fn advertised_names(advertised: Option<&Value>) -> Vec<String> {
+    advertised
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Why no key algorithm was agreed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyAlgorithmError {
@@ -170,6 +186,8 @@ impl KeyPreference {
         member: &'static str,
         advertised: Option<&Value>,
     ) -> Result<KeyAlgorithm, KeyAlgorithmError> {
+        // An absent member constrains nothing (RFC 9449 §5.1: a server that
+        // publishes no list takes the client's own choice).
         let Some(advertised) = advertised else {
             return self.0.first().copied().ok_or(KeyAlgorithmError::NoCommon {
                 member,
@@ -177,24 +195,36 @@ impl KeyPreference {
                 preference: Vec::new(),
             });
         };
-        let names: Vec<String> = advertised
-            .as_array()
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|n| n.as_str().map(str::to_owned))
-                    .collect()
+        self.intersection(Some(advertised))
+            .first()
+            .copied()
+            .ok_or_else(|| KeyAlgorithmError::NoCommon {
+                member,
+                advertised: advertised_names(Some(advertised)),
+                preference: self.0.iter().map(|a| a.jose_name()).collect(),
             })
-            .unwrap_or_default();
+    }
+
+    /// The algorithms the peer's advertised member names that the
+    /// preference shares, the preference's order (most preferred first)
+    /// — **empty when the member is absent**: nothing is constrained,
+    /// the legacy ask, and the host signs with whatever its device key
+    /// is (issue #404). Possibly empty with a present member too,
+    /// when the peer accepts none of the wallet's algorithms (the
+    /// caller that needs one algorithm refuses first, through
+    /// [`KeyPreference::negotiate`]).
+    ///
+    /// The client-held asks carry this list: a host whose device key
+    /// matches none of it refuses, and a returned proof whose
+    /// `alg`/`jwk` match none of it is not forwarded.
+    #[must_use]
+    pub fn intersection(&self, advertised: Option<&Value>) -> Vec<KeyAlgorithm> {
+        let names = advertised_names(advertised);
         self.0
             .iter()
             .copied()
-            .find(|a| names.iter().any(|n| n == a.jose_name()))
-            .ok_or_else(|| KeyAlgorithmError::NoCommon {
-                member,
-                advertised: names,
-                preference: self.0.iter().map(|a| a.jose_name()).collect(),
-            })
+            .filter(|a| names.iter().any(|n| n == a.jose_name()))
+            .collect()
     }
 
     /// The DPoP algorithm for the authorization server `metadata`: from its
@@ -211,6 +241,35 @@ impl KeyPreference {
         self.negotiate(
             "dpop_signing_alg_values_supported",
             metadata.dpop_signing_alg_values_supported.as_ref(),
+        )
+    }
+
+    /// The DPoP algorithms the client-held asks carry for the authorization
+    /// server `metadata` (issue #404): every algorithm its
+    /// `dpop_signing_alg_values_supported` (RFC 9449, Section 5.1) and the
+    /// preference share, most preferred first — **empty when the server
+    /// publishes no list** (unconstrained: the legacy ask, the host's
+    /// device key signs as before).
+    #[must_use]
+    pub fn dpop_algorithms(&self, metadata: &super::types::AsMetadata) -> Vec<KeyAlgorithm> {
+        self.intersection(metadata.dpop_signing_alg_values_supported.as_ref())
+    }
+
+    /// The client-attestation PoP algorithms the attestation asks carry for
+    /// the authorization server `metadata` (issue #404): every algorithm its
+    /// `client_attestation_pop_signing_alg_values_supported`
+    /// (draft-ietf-oauth-attestation-based-client-auth, Section 5.1) and
+    /// the preference share, most preferred first — empty when the server
+    /// publishes no list (unconstrained, as above).
+    #[must_use]
+    pub fn attestation_pop_algorithms(
+        &self,
+        metadata: &super::types::AsMetadata,
+    ) -> Vec<KeyAlgorithm> {
+        self.intersection(
+            metadata
+                .client_attestation_pop_signing_alg_values_supported
+                .as_ref(),
         )
     }
 

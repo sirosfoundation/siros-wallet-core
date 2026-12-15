@@ -95,6 +95,10 @@ pub struct TokenExchangeContext<'a> {
     /// The flow's DPoP key, when there is one (the engine-held legacy
     /// mode).
     pub dpop: Option<&'a super::dpop::DpopKey>,
+    /// The wallet's key algorithms, most preferred first (#272): the
+    /// DPoP and client-attestation PoP algorithms are negotiated from
+    /// the AS metadata at the exchange.
+    pub key_preference: &'a super::key_algorithm::KeyPreference,
     /// The Rng port (the DPoP proof's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
     /// The Clock port's now (the DPoP proof's `iat`).
@@ -197,12 +201,21 @@ async fn token_exchange_loop(
     if token_endpoint.is_empty() {
         return Err(TokenError::NoTokenEndpoint);
     }
+    // The negotiated algorithms (issue #404), computed once for the
+    // whole loop: the DPoP algorithms the client-held proof may use
+    // (RFC 9449 §5.1) and the client-attestation PoP algorithms
+    // (`client_attestation_pop_signing_alg_values_supported`).
+    let dpop_algorithms = exchange.key_preference.dpop_algorithms(as_metadata);
+    let attestation_algorithms = exchange
+        .key_preference
+        .attestation_pop_algorithms(as_metadata);
     let mut attestation = super::attestation::request_client_attestation(
         host,
         exchange.flow_id,
         &as_metadata.issuer,
         exchange.client_id,
         "",
+        &attestation_algorithms,
     )
     .await;
     let mut dpop_nonce: Option<String> = None;
@@ -245,7 +258,11 @@ async fn token_exchange_loop(
         headers.extend(super::attestation::attestation_headers(
             attestation.as_ref(),
         ));
-        if let Some(proof) = super::dpop::proof_for(
+        // The token request's proof — the flow's FIRST (RFC 9449 §4.2:
+        // this is the proof that establishes the DPoP binding): the
+        // client-held proof the host signed when it matches the
+        // negotiated algorithms, else the engine-held key's.
+        if let Some(proof) = super::dpop::token_proof_for(
             host,
             exchange.dpop,
             super::dpop::ProofRequest {
@@ -255,6 +272,7 @@ async fn token_exchange_loop(
                 htu: &token_endpoint,
                 access_token: None,
                 nonce: dpop_nonce.as_deref(),
+                algorithms: &dpop_algorithms,
                 rng: exchange.rng,
                 now_unix: exchange.now_unix,
             },
@@ -312,6 +330,7 @@ async fn token_exchange_loop(
                     &as_metadata.issuer,
                     exchange.client_id,
                     &challenge,
+                    &attestation_algorithms,
                 )
                 .await;
                 continue;

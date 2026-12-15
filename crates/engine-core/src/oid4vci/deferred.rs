@@ -29,6 +29,13 @@ pub enum DeferredError {
     /// The polling timed out (the credential never arrived).
     #[error("oid4vci: deferred credential timed out after {0} attempts")]
     Timeout(usize),
+    /// The client-held DPoP proof matches none of the algorithms
+    /// negotiated with the authorization server (RFC 9449 §5.1): the
+    /// token is DPoP-bound to the key that proved the token request
+    /// (§4.3), so a re-keyed proof is a flow error, never a fallback
+    /// (issue #404).
+    #[error("oid4vci: the deferred credential's DPoP proof: {0}")]
+    Proof(String),
 }
 
 /// Polls the deferred credential endpoint until the credential is ready
@@ -143,7 +150,12 @@ pub async fn poll_deferred_credential(
             ];
             if dpop_bound {
                 if let Some(dpop) = dpop {
-                    if let Some(proof) = super::dpop::proof_for(
+                    // A resource request's proof (RFC 9449 §4.3): a
+                    // client-held proof that matches none of the
+                    // negotiated algorithms (RFC 9449 §5.1) is a flow
+                    // error — the token is bound to one key, never
+                    // re-keyed mid-flow (issue #404).
+                    let proof = super::dpop::resource_proof_for(
                         host,
                         Some(dpop.key),
                         super::dpop::ProofRequest {
@@ -153,12 +165,14 @@ pub async fn poll_deferred_credential(
                             htu: &deferred_endpoint,
                             access_token: Some(&token.access_token),
                             nonce: dpop_nonce.as_deref(),
+                            algorithms: dpop.algorithms,
                             rng: dpop.rng,
                             now_unix: dpop.now_unix,
                         },
                     )
                     .await
-                    {
+                    .map_err(|err| DeferredError::Proof(err.to_string()))?;
+                    if let Some(proof) = proof {
                         headers.push(("DPoP".to_owned(), proof));
                     }
                 }
@@ -318,7 +332,13 @@ pub async fn send_notification(
                 format!("DPoP {}", token.access_token),
             ));
             if let Some(dpop) = dpop {
-                if let Some(proof) = super::dpop::proof_for(
+                // A resource request's proof (RFC 9449 §4.3): a
+                // client-held proof that matches none of the negotiated
+                // algorithms (RFC 9449 §5.1) must not reach the issuer —
+                // the token is bound to one key, never re-keyed
+                // mid-flow (issue #404). The notification is best
+                // effort: the send ends, the flow does not fail.
+                match super::dpop::resource_proof_for(
                     host,
                     Some(dpop.key),
                     super::dpop::ProofRequest {
@@ -328,13 +348,19 @@ pub async fn send_notification(
                         htu: &endpoint,
                         access_token: Some(&token.access_token),
                         nonce: dpop_nonce.as_deref(),
+                        algorithms: dpop.algorithms,
                         rng: dpop.rng,
                         now_unix: dpop.now_unix,
                     },
                 )
                 .await
                 {
-                    headers.push(("DPoP".to_owned(), proof));
+                    Ok(Some(proof)) => headers.push(("DPoP".to_owned(), proof)),
+                    // Neither side produced a proof: the send goes
+                    // without the DPoP header, and an issuer that
+                    // requires it rejects on its own.
+                    Ok(None) => {}
+                    Err(_) => return Ok(()),
                 }
             }
         }

@@ -311,6 +311,12 @@ pub struct AsMetadata {
     /// when the document does not declare the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dpop_signing_alg_values_supported: Option<serde_json::Value>,
+    /// The JWS algorithms the AS accepts for the client-attestation PoP
+    /// (`client_attestation_pop_signing_alg_values_supported`,
+    /// draft-ietf-oauth-attestation-based-client-auth, Section 5.1), as
+    /// published. `None` when the document does not declare the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_attestation_pop_signing_alg_values_supported: Option<serde_json::Value>,
     /// Whether the AS requires the RFC 9207 `iss` parameter on the
     /// authorization response (`authorization_response_iss_parameter_supported`).
     /// `Some(true)`: a response without a matching `iss` is refused before

@@ -349,6 +349,9 @@ fn context(notification_id: &str, token_type: &str) -> NotificationContext {
         None,
         Some("device-key-1".to_owned()),
         None,
+        // Unconstrained (RFC 9449 §5.1: the fixture publishes no list):
+        // the client-held proof passes as signed.
+        Vec::new(),
         Some(notification_id.to_owned()),
         String::new(),
     )

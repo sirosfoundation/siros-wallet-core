@@ -96,7 +96,10 @@ pub enum CredentialError {
     #[error("oid4vci: key proofs failed: {0}")]
     Proofs(String),
     /// No proof algorithm was agreed with the issuer, or the host's key is of another
-    /// algorithm than the one agreed (#272).
+    /// algorithm than the one agreed (#272); or the host's client-held DPoP proof
+    /// matches none of the algorithms negotiated with the authorization server
+    /// (RFC 9449 §5.1) after the token bound the flow to one key (§4.3) — the
+    /// credential request is refused, never re-keyed mid-flow (#404).
     #[error("oid4vci: the proof algorithm: {0}")]
     ProofAlgorithm(String),
     /// The proof key's JWK has no RFC 7638 thumbprint: a key type whose required members no
@@ -155,6 +158,14 @@ pub struct ResourceDpop<'a> {
     pub key_id: Option<&'a str>,
     /// The flow's DPoP key — the same key that proved the token request.
     pub key: &'a super::dpop::DpopKey,
+    /// The negotiated algorithms (RFC 9449 §5.1) the client-held proof
+    /// may use — the intersection of the AS's
+    /// `dpop_signing_alg_values_supported` and the wallet's preference,
+    /// most preferred first; empty when the AS publishes no list
+    /// (unconstrained, issue #404). A host proof that matches none of
+    /// them is a flow error: the token is already bound to the key that
+    /// proved the token request.
+    pub algorithms: &'a [super::key_algorithm::KeyAlgorithm],
     /// The Rng port (the proof's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
     /// The Clock port's now (the proof's `iat`).
@@ -500,7 +511,13 @@ pub async fn request_credential(
         ];
         if dpop_token {
             if let Some(dpop) = dpop {
-                if let Some(proof) = super::dpop::proof_for(
+                // A resource request's proof (RFC 9449 §4.3): the token
+                // is DPoP-bound to the key that proved the token request,
+                // so a client-held proof that matches none of the
+                // negotiated algorithms is a flow error — never a
+                // silent switch to the engine-held key, which would
+                // break the binding (issue #404).
+                let proof = super::dpop::resource_proof_for(
                     host,
                     Some(dpop.key),
                     super::dpop::ProofRequest {
@@ -510,12 +527,14 @@ pub async fn request_credential(
                         htu: &credential_endpoint,
                         access_token: Some(&token.access_token),
                         nonce: dpop_nonce.as_deref(),
+                        algorithms: dpop.algorithms,
                         rng: dpop.rng,
                         now_unix: dpop.now_unix,
                     },
                 )
                 .await
-                {
+                .map_err(|err| CredentialError::ProofAlgorithm(err.to_string()))?;
+                if let Some(proof) = proof {
                     headers.push(("DPoP".to_owned(), proof));
                 }
             }

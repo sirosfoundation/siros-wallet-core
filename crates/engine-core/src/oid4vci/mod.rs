@@ -395,6 +395,15 @@ impl FlowHandler for Oid4vciFlow {
             .map_err(|err| flow_error(err.to_string()))?;
         let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&offer_params)
             .map_err(|err| flow_error(err.to_string()))?;
+        // The DPoP algorithms the client-held asks carry (issue #404): the
+        // intersection of the AS's `dpop_signing_alg_values_supported`
+        // (RFC 9449, Section 5.1) and the wallet's preference, most
+        // preferred first — empty when the AS publishes no list
+        // (unconstrained: the host signs with its device key, as
+        // before). The token request's proof falls back to the
+        // engine-held key when the host's does not match; a resource
+        // request's is a flow error.
+        let dpop_algorithms = key_preference.dpop_algorithms(&as_metadata);
         let dpop_key = if renewal_token.is_some() {
             offer_params
                 .get("dpop_jwk")
@@ -456,6 +465,7 @@ impl FlowHandler for Oid4vciFlow {
                     client_key_kid: client_key_kid.as_deref(),
                     client_key_alg,
                     dpop: dpop_key.as_ref(),
+                    key_preference: &key_preference,
                     rng: ctx.rng().as_ref(),
                     now_unix: ctx.clock().now_unix(),
                 },
@@ -485,6 +495,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &dpop_algorithms,
             )
             .await?;
 
@@ -517,6 +528,7 @@ impl FlowHandler for Oid4vciFlow {
                     client_key_kid: client_key_kid.as_deref(),
                     client_key_alg,
                     dpop: dpop_key.as_ref(),
+                    key_preference: &key_preference,
                     rng: ctx.rng().as_ref(),
                     now_unix: ctx.clock().now_unix(),
                 },
@@ -546,6 +558,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
                 &key_preference,
+                &dpop_algorithms,
             )
             .await?;
 
@@ -564,6 +577,7 @@ impl FlowHandler for Oid4vciFlow {
                     issuer_metadata: &issuer_metadata,
                     configuration_ids: &configuration_ids,
                     dpop_key_id: dpop_key_id.as_deref(),
+                    key_preference: &key_preference,
                 },
             )
             .await?;
@@ -752,6 +766,10 @@ struct CodeGrantStart<'a> {
     issuer_metadata: &'a types::IssuerMetadata,
     configuration_ids: &'a [String],
     dpop_key_id: Option<&'a str>,
+    /// The wallet's key algorithms, most preferred first (#272): the
+    /// client-attestation PoP algorithms are negotiated from the AS
+    /// metadata at the PAR push (issue #404).
+    key_preference: &'a key_algorithm::KeyPreference,
 }
 
 /// Builds the authorization request for the authorization_code grant:
@@ -876,6 +894,7 @@ async fn start_authorization_code(
                 client_id: &client_id,
                 client_key_kid: client_key_kid.as_deref(),
                 client_key_alg,
+                key_preference: start.key_preference,
                 rng: ctx.rng().as_ref(),
                 now_unix: ctx.clock().now_unix(),
             },
@@ -1142,6 +1161,10 @@ async fn resume_authorization_code(
         .map_err(|err| flow_error(err.to_string()))?;
     let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&stash.offer_params)
         .map_err(|err| flow_error(err.to_string()))?;
+    // The DPoP algorithms the client-held asks carry (issue #404, RFC
+    // 9449, Section 5.1): the same intersection the flow start would
+    // have computed against the re-resolved AS metadata.
+    let dpop_algorithms = key_preference.dpop_algorithms(&as_metadata);
     let dpop_key = dpop::DpopKey::generate(
         key_preference
             .dpop_algorithm(&as_metadata)
@@ -1186,6 +1209,7 @@ async fn resume_authorization_code(
             code_verifier: &stash.code_verifier,
             resource: stash.resource.as_deref(),
             dpop: dpop_key.as_ref(),
+            key_preference: &key_preference,
             rng: ctx.rng().as_ref(),
             now_unix: ctx.clock().now_unix(),
         },
@@ -1244,6 +1268,7 @@ async fn resume_authorization_code(
         stash.dpop_key_id.as_deref(),
         None,
         &key_preference,
+        &dpop_algorithms,
     )
     .await?;
 
@@ -1337,6 +1362,13 @@ struct DeliverParams<'a> {
     /// The wallet's key algorithms, most preferred first: the proof's algorithm is the first
     /// the configuration accepts.
     key_preference: &'a key_algorithm::KeyPreference,
+    /// The DPoP algorithms the client-held asks carry (issue #404): the
+    /// intersection of the AS's `dpop_signing_alg_values_supported`
+    /// (RFC 9449, Section 5.1) and the wallet's `key_preference`, most
+    /// preferred first. A host proof that matches none of them falls back
+    /// to the engine-held key at the token request, and is a flow error
+    /// after it — the token is bound to one key (§4.3).
+    dpop_algorithms: &'a [key_algorithm::KeyAlgorithm],
     /// The credential configuration's secret delivery (Credential
     /// Auxiliary Data v0.1), when it advertised one: the to_issuer
     /// entries ride the proof, the to_wallet entries ride the
@@ -1394,6 +1426,7 @@ async fn issue_the_set(
     dpop_key_id: Option<&str>,
     reissuance_kid: Option<&str>,
     key_preference: &key_algorithm::KeyPreference,
+    dpop_algorithms: &[key_algorithm::KeyAlgorithm],
 ) -> Result<(Vec<IssuedCredential>, Vec<IssuanceFailure>), HandlerError> {
     let mut issued: Vec<IssuedCredential> = Vec::new();
     let mut failures: Vec<IssuanceFailure> = Vec::new();
@@ -1540,6 +1573,7 @@ async fn issue_the_set(
                 dpop_key_id,
                 reissuance_kid: (position == 0).then_some(reissuance_kid).flatten(),
                 key_preference,
+                dpop_algorithms,
             },
         )
         .await;
@@ -1564,6 +1598,7 @@ async fn issue_the_set(
             &response,
             dpop_key,
             dpop_key_id,
+            dpop_algorithms,
         );
 
         issued.push(IssuedCredential {
@@ -1819,6 +1854,11 @@ async fn request_and_deliver(
             flow_id: ctx.flow_id.as_str(),
             key_id: deliver.dpop_key_id,
             key,
+            // The negotiated DPoP algorithms (issue #404): the
+            // client-held proof the credential request asks for must
+            // match them — the token is bound to the key that proved
+            // the token request (RFC 9449 §4.3).
+            algorithms: deliver.dpop_algorithms,
             rng: ctx.rng().as_ref(),
             now_unix: ctx.clock().now_unix(),
             // The DPoP nonce captured from the token response (RFC 9449

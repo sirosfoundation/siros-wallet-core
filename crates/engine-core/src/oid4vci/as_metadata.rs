@@ -97,6 +97,7 @@ pub async fn discover_as_metadata(
         ],
         authorization_response_iss_supported: None,
         dpop_signing_alg_values_supported: None,
+        client_attestation_pop_signing_alg_values_supported: None,
     };
     Ok(metadata)
 }

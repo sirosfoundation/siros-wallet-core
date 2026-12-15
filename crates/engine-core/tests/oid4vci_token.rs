@@ -6,6 +6,12 @@ use engine_ports::{HostError, SignParams, SignResult};
 /// The token response limit stated on `exchange_pre_authorized_code`.
 const TOKEN_LIMIT: usize = 1024 * 1024;
 
+/// The wallet's default key preference (ES256 then ES384) as a
+/// borrowable static: the exchange context carries it (#272's
+/// threading, #404's negotiation).
+static PREFERENCE: std::sync::LazyLock<engine_core::oid4vci::key_algorithm::KeyPreference> =
+    std::sync::LazyLock::new(engine_core::oid4vci::key_algorithm::KeyPreference::default);
+
 struct FakeHttp {
     status: u16,
     body: Vec<u8>,
@@ -79,6 +85,7 @@ fn plain_exchange() -> TokenExchangeContext<'static> {
         client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
         client_id: "client-1",
         dpop: None,
+        key_preference: &PREFERENCE,
         rng: &FAKE_RNG,
         now_unix: 1_000,
     }
@@ -97,6 +104,7 @@ fn test_as() -> AsMetadata {
         grant_types: Vec::new(),
         authorization_response_iss_supported: None,
         dpop_signing_alg_values_supported: None,
+        client_attestation_pop_signing_alg_values_supported: None,
     }
 }
 
@@ -257,6 +265,7 @@ async fn the_pre_auth_exchange_carries_dpop_and_retries_the_nonce() {
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             client_id: "client-1",
             dpop: Some(&key),
+            key_preference: &PREFERENCE,
             rng: &FakeRng,
             now_unix: 1_000,
         },
@@ -288,6 +297,9 @@ async fn the_pre_auth_exchange_carries_dpop_and_retries_the_nonce() {
 /// target design (go-wallet-backend#317).
 struct ClientHeldDpopHost {
     tx_code: String,
+    /// The proof the device key signs: a stand-in string for the
+    /// legacy shape, a real `dpop+jwt` for the algorithm tests.
+    answer: String,
     proofs: std::sync::Mutex<Vec<engine_ports::DpopProofParams>>,
 }
 
@@ -322,7 +334,7 @@ impl Host for ClientHeldDpopHost {
     ) -> Result<engine_ports::DpopProofResult, HostError> {
         self.proofs.lock().map(|mut p| p.push(params)).ok();
         Ok(engine_ports::DpopProofResult {
-            proof: "client-held-proof".to_owned(),
+            proof: self.answer.clone(),
         })
     }
 }
@@ -333,6 +345,7 @@ async fn the_client_held_dpop_proof_is_preferred() {
     // engine never needs its own.
     let host = ClientHeldDpopHost {
         tx_code: String::new(),
+        answer: "client-held-proof".to_owned(),
         proofs: std::sync::Mutex::new(Vec::new()),
     };
     let http = SequencedHttp::new(vec![engine_ports::HttpResponse {
@@ -353,6 +366,7 @@ async fn the_client_held_dpop_proof_is_preferred() {
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             client_id: "client-1",
             dpop: None, // no engine-held fallback
+            key_preference: &PREFERENCE,
             rng: &FakeRng,
             now_unix: 1_000,
         },
@@ -372,4 +386,171 @@ async fn the_client_held_dpop_proof_is_preferred() {
         .find(|(n, _)| n == "DPoP")
         .map(|(_, v)| v.clone());
     assert_eq!(dpop.as_deref(), Some("client-held-proof"));
+}
+
+/// A real proof the "device" signs: the engine-held key builder stands
+/// in for the device's key (a real `dpop+jwt` carrying the `jwk` header,
+/// RFC 9449 §4.2's shape).
+fn device_proof(algorithm: engine_core::oid4vci::key_algorithm::KeyAlgorithm) -> String {
+    engine_core::oid4vci::dpop::DpopKey::generate(algorithm)
+        .expect("keygen")
+        .proof(
+            &FakeRng,
+            "POST",
+            "https://as.example/token",
+            None,
+            None,
+            1_000,
+        )
+        .expect("proof")
+}
+
+fn decode_b64(s: &str) -> Vec<u8> {
+    fn value(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for &b in bytes {
+        if let Some(v) = value(b) {
+            buffer = (buffer << 6) | v as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push(((buffer >> bits) & 0xff) as u8);
+            }
+        }
+    }
+    out
+}
+
+/// An AS that lists only ES384 with a host holding a P-256 key: the
+/// token request is proofed by the ENGINE-HELD key on the negotiated
+/// curve (RFC 9449 §5.1 — the AS's list — and §4.2 — the proof's `alg`
+/// and `jwk`): the host's P-256 proof matches none of the advertised
+/// algorithms, so the flow takes the engine-held P-384 fallback rather
+/// than sending a proof the AS would reject (issue #404).
+#[tokio::test]
+async fn an_es384_server_gets_the_engine_held_es384_key_from_a_p256_host() {
+    // The host holds a P-256 device key: its proof is ES256.
+    let answer = device_proof(engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256);
+    let host = ClientHeldDpopHost {
+        tx_code: String::new(),
+        answer,
+        proofs: std::sync::Mutex::new(Vec::new()),
+    };
+    // The engine-held fallback, on the curve the AS's list negotiates.
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384,
+    )
+    .expect("keygen");
+    let http = SequencedHttp::new(vec![engine_ports::HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"{"access_token":"at-1","token_type":"DPoP"}"#.to_vec(),
+    }]);
+    let mut as_metadata = test_as();
+    as_metadata.dpop_signing_alg_values_supported = Some(serde_json::json!(["ES384"]));
+    let token = exchange_pre_authorized_code(
+        &http,
+        &host,
+        &as_metadata,
+        "pre-auth-1",
+        false,
+        &TokenExchangeContext {
+            flow_id: "flow-1",
+            dpop_key_id: None,
+            client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            client_id: "client-1",
+            dpop: Some(&key),
+            key_preference: &PREFERENCE,
+            rng: &FakeRng,
+            now_unix: 1_000,
+        },
+    )
+    .await
+    .expect("exchange");
+    assert_eq!(token.token_type, "DPoP");
+
+    // The ask carried the negotiated list (RFC 9449 §5.1): the host
+    // was asked with exactly [ES384].
+    let proofs = host.proofs.lock().expect("lock");
+    assert_eq!(proofs.len(), 1);
+    assert_eq!(proofs[0].algorithms, ["ES384"]);
+
+    // The sent proof is the engine-held key's: alg ES384, a P-384 jwk —
+    // not the host's ES256/P-256 proof.
+    let seen = http.seen.lock().expect("lock");
+    let dpop = seen[0]
+        .headers
+        .iter()
+        .find(|(n, _)| n == "DPoP")
+        .map(|(_, v)| v.clone())
+        .expect("a DPoP header");
+    let header: serde_json::Value =
+        serde_json::from_slice(&decode_b64(dpop.split('.').next().expect("header")))
+            .expect("header");
+    assert_eq!(header["alg"], "ES384");
+    assert_eq!(header["jwk"]["crv"], "P-384");
+    assert_ne!(dpop, host.answer);
+}
+
+/// An AS whose list names the host's proof: the client-held proof is
+/// forwarded verbatim — the engine never re-signs what the device
+/// signed (issue #404).
+#[tokio::test]
+async fn a_matching_client_held_proof_is_forwarded() {
+    let answer = device_proof(engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256);
+    let host = ClientHeldDpopHost {
+        tx_code: String::new(),
+        answer: answer.clone(),
+        proofs: std::sync::Mutex::new(Vec::new()),
+    };
+    let http = SequencedHttp::new(vec![engine_ports::HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"{"access_token":"at-1","token_type":"DPoP"}"#.to_vec(),
+    }]);
+    let mut as_metadata = test_as();
+    // The AS lists the host's algorithm.
+    as_metadata.dpop_signing_alg_values_supported = Some(serde_json::json!(["ES256", "ES384"]));
+    let token = exchange_pre_authorized_code(
+        &http,
+        &host,
+        &as_metadata,
+        "pre-auth-1",
+        false,
+        &TokenExchangeContext {
+            flow_id: "flow-1",
+            dpop_key_id: None,
+            client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            client_id: "client-1",
+            dpop: None, // no engine-held fallback: the host's proof is it
+            key_preference: &PREFERENCE,
+            rng: &FakeRng,
+            now_unix: 1_000,
+        },
+    )
+    .await
+    .expect("exchange");
+    assert_eq!(token.token_type, "DPoP");
+
+    let seen = http.seen.lock().expect("lock");
+    let dpop = seen[0]
+        .headers
+        .iter()
+        .find(|(n, _)| n == "DPoP")
+        .map(|(_, v)| v.clone());
+    assert_eq!(dpop.as_deref(), Some(answer.as_str()));
 }

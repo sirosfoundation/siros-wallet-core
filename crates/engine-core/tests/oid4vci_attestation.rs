@@ -83,7 +83,7 @@ async fn an_answering_host_supplies_the_pair() {
         challenges: std::sync::Mutex::new(Vec::new()),
     };
     let attestation =
-        request_client_attestation(&host, "flow-1", "https://as.example", "client-1", "")
+        request_client_attestation(&host, "flow-1", "https://as.example", "client-1", "", &[])
             .await
             .expect("attestation");
     assert_eq!(attestation.wia, "wia-jwt");
@@ -93,7 +93,7 @@ async fn an_answering_host_supplies_the_pair() {
 #[tokio::test]
 async fn a_refusing_host_proceeds_without_attestation() {
     assert!(
-        request_client_attestation(&RefusingHost, "f", "https://as.example", "c", "")
+        request_client_attestation(&RefusingHost, "f", "https://as.example", "c", "", &[])
             .await
             .is_none()
     );
@@ -126,7 +126,7 @@ async fn a_refusing_host_proceeds_without_attestation() {
         fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
     }
     assert!(
-        request_client_attestation(&OldHost, "f", "https://as.example", "c", "")
+        request_client_attestation(&OldHost, "f", "https://as.example", "c", "", &[])
             .await
             .is_none()
     );
@@ -181,10 +181,226 @@ async fn the_headers_come_as_a_pair_or_not_at_all() {
         }
     }
     assert!(
-        request_client_attestation(&HalfHost, "f", "https://as.example", "c", "")
+        request_client_attestation(&HalfHost, "f", "https://as.example", "c", "", &[])
             .await
             .is_none()
     );
+}
+
+// ─── the PoP's algorithm (issue #404) ─────────────────────────────
+
+/// A host whose attestation answer carries the PoP the test built.
+struct PopHost {
+    pop: String,
+    /// The asks it received.
+    asks: std::sync::Mutex<Vec<AttestationParams>>,
+}
+
+#[async_trait::async_trait]
+impl engine_ports::Host for PopHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult { signature: vec![] })
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<engine_ports::MatchResult, HostError> {
+        Err(HostError::Cannot("no match".to_owned()))
+    }
+    async fn request_consent(
+        &self,
+        _p: engine_ports::ConsentParams,
+    ) -> Result<engine_ports::ConsentResult, HostError> {
+        Err(HostError::Cannot("no consent".to_owned()))
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Err(HostError::Cannot("no tx code".to_owned()))
+    }
+    async fn open_authorization(&self, _f: &str, _u: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+    async fn request_attestation(
+        &self,
+        params: AttestationParams,
+    ) -> Result<AttestationResult, HostError> {
+        self.asks.lock().expect("lock").push(params);
+        Ok(AttestationResult {
+            wia: "wia-jwt".to_owned(),
+            pop: self.pop.clone(),
+        })
+    }
+}
+
+/// A PoP-shaped JWT whose header carries `alg` (and no `jwk` — the
+/// WIA's `cnf` names the key, draft-ietf-oauth-attestation-based-client-
+/// auth §3.1, so the PoP check reads the `alg` alone).
+fn pop_with_alg(alg: &str) -> String {
+    let header = base64_url(
+        format!("{{\"alg\":\"{alg}\",\"typ\":\"oauth-client-attestation-pop+jwt\"}}").as_bytes(),
+    );
+    format!("{header}.e30.e30")
+}
+
+fn base64_url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(n >> 18 & 0x3f) as usize] as char);
+        out.push(ALPHABET[(n >> 12 & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[(n >> 6 & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(n & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// The negotiated PoP algorithms ride the ask
+/// (`client_attestation_pop_signing_alg_values_supported`,
+/// draft-ietf-oauth-attestation-based-client-auth §5.1 — issue #404):
+/// an AS publishing ES384 only sends the host exactly [ES384].
+#[tokio::test]
+async fn the_negotiated_pop_algorithms_ride_the_attestation_ask() {
+    let host = PopHost {
+        pop: pop_with_alg("ES384"),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    // The AS publishes ES384 only.
+    let algorithms = [engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384];
+    let _ = request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "",
+        &algorithms,
+    )
+    .await
+    .expect("the PoP matches");
+    let asks = host.asks.lock().expect("lock");
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].algorithms, ["ES384"]);
+}
+
+/// A PoP whose `alg` names none of the algorithms the AS publishes
+/// (`client_attestation_pop_signing_alg_values_supported`) drops the
+/// whole pair — never a PoP the AS would reject the request over
+/// (issue #404).
+#[tokio::test]
+async fn a_pop_of_another_algorithm_drops_the_attestation() {
+    let host = PopHost {
+        pop: pop_with_alg("ES256"),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    // The AS publishes ES384 only.
+    let algorithms = [engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384];
+    assert!(request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "challenge-1",
+        &algorithms,
+    )
+    .await
+    .is_none());
+
+    // An empty list constrains nothing (a legacy ask): the PoP passes.
+    let algorithms = [];
+    let attestation = request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "challenge-1",
+        &algorithms,
+    )
+    .await
+    .expect("the pair passes unconstrained");
+    assert_eq!(attestation.wia, "wia-jwt");
+    assert_eq!(attestation.pop, pop_with_alg("ES256"));
+}
+
+/// A PoP whose `alg` names one of the published algorithms keeps the
+/// pair (issue #404) — the `jwk` header member is the PoP's optional
+/// (the WIA's `cnf` names the key), so the `alg` alone matches.
+#[tokio::test]
+async fn a_matching_pop_keeps_the_attestation() {
+    let host = PopHost {
+        pop: pop_with_alg("ES256"),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    // The AS publishes both; the preference's order carries.
+    let algorithms = [
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384,
+    ];
+    let attestation = request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "challenge-1",
+        &algorithms,
+    )
+    .await
+    .expect("the pair passes");
+    assert_eq!(attestation.wia, "wia-jwt");
+    assert_eq!(attestation.pop, pop_with_alg("ES256"));
+
+    // A PoP carrying a jwk of the matching curve passes too: RFC 7518
+    // §6.2.1.1 — P-256 is ES256's curve.
+    let pop = format!(
+        "{}.e30.e30",
+        base64_url(
+            br#"{"alg":"ES256","typ":"oauth-client-attestation-pop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}"#
+        )
+    );
+    let host = PopHost {
+        pop: pop.clone(),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    let attestation = request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "challenge-1",
+        &algorithms,
+    )
+    .await
+    .expect("the pair passes");
+    assert_eq!(attestation.pop, pop);
+
+    // A jwk of ANOTHER curve under a matching alg mismatches: the
+    // header would misname the key.
+    let pop = format!(
+        "{}.e30.e30",
+        base64_url(
+            br#"{"alg":"ES384","typ":"oauth-client-attestation-pop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}"#
+        )
+    );
+    let host = PopHost {
+        pop,
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    assert!(request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "challenge-1",
+        &algorithms,
+    )
+    .await
+    .is_none());
 }
 
 // ─── the challenge rejection and resolution ──────────────────────
@@ -306,6 +522,7 @@ async fn the_challenge_resolution_prefers_the_header_then_the_endpoint() {
         grant_types: Vec::new(),
         authorization_response_iss_supported: None,
         dpop_signing_alg_values_supported: None,
+        client_attestation_pop_signing_alg_values_supported: None,
     };
 
     // The response header wins without touching the endpoint.

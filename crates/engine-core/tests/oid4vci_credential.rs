@@ -814,6 +814,9 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
             flow_id: "flow-1",
             key_id: None,
             key: &key,
+            // Unconstrained (RFC 9449 §5.1: these tests run no published
+            // list): the client-held proof passes as signed.
+            algorithms: &[],
             rng: &TestRng,
             now_unix: 1_000,
             dpop_nonce: None,
@@ -850,6 +853,138 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
     assert_eq!(claims["ath"], engine_core::oid4vci::dpop::ath_of("at-dpop"));
     assert_eq!(claims["htm"], "POST");
     assert_eq!(claims["htu"], "https://issuer.example/credential");
+}
+
+/// A host whose device key answers the DPoP ask with a proof the test
+/// built — the client-held mode (go-wallet-backend#317's shape).
+struct ProvingHost {
+    /// The proof to answer with.
+    answer: String,
+    /// The asks it received.
+    asks: std::sync::Mutex<Vec<engine_ports::DpopProofParams>>,
+}
+
+#[async_trait::async_trait]
+impl Host for ProvingHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult {
+            signature: vec![0xde, 0xad, 0xbe, 0xef],
+        })
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<engine_ports::MatchResult, HostError> {
+        Err(HostError::Cannot("no match in the test".to_owned()))
+    }
+    async fn request_consent(
+        &self,
+        _p: engine_ports::ConsentParams,
+    ) -> Result<engine_ports::ConsentResult, HostError> {
+        Err(HostError::Cannot("no consent in the test".to_owned()))
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Ok("1234".to_owned())
+    }
+    async fn open_authorization(&self, _f: &str, _u: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+    async fn request_dpop_proof(
+        &self,
+        params: engine_ports::DpopProofParams,
+    ) -> Result<engine_ports::DpopProofResult, HostError> {
+        self.asks.lock().expect("lock").push(params);
+        Ok(engine_ports::DpopProofResult {
+            proof: self.answer.clone(),
+        })
+    }
+}
+
+/// A resource request — every proof AFTER the token — refuses a host
+/// proof that matches none of the algorithms negotiated with the AS
+/// (RFC 9449 §5.1): the DPoP-bound token is bound to the key that
+/// proofed the token request (§4.3), so a key change here breaks the
+/// binding — a flow error, never a silent switch to the engine-held
+/// key, and never a request sent for the issuer to reject (issue #404).
+#[tokio::test]
+async fn a_mismatching_client_held_proof_after_the_token_fails_the_credential_request() {
+    // The host holds a P-256 device key: its proof is ES256.
+    let answer = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen")
+    .proof(
+        &TestRng,
+        "POST",
+        "https://issuer.example/credential",
+        Some("at-dpop"),
+        None,
+        1_000,
+    )
+    .expect("proof");
+    let host = ProvingHost {
+        answer,
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    // The flow's engine-held key exists — the refusal must NOT take it
+    // (that would re-key the DPoP binding mid-flow).
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen");
+    let token = TokenResponse {
+        access_token: "at-dpop".to_owned(),
+        token_type: "DPoP".to_owned(),
+        ..test_token()
+    };
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"jwt-1"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let aux = CredentialRequestAux {
+        auxiliary_data_to_issuer: &[],
+        auxiliary_data_to_wallet: &[],
+        encryption: None,
+        reissuance_kid: None,
+        key_preference: None,
+        now_unix: 1_000,
+        // The AS advertised ES384 only (RFC 9449 §5.1): the host's
+        // P-256 proof matches none of the negotiated algorithms.
+        dpop: Some(ResourceDpop {
+            flow_id: "flow-1",
+            key_id: None,
+            key: &key,
+            algorithms: &[engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384],
+            rng: &TestRng,
+            now_unix: 1_000,
+            dpop_nonce: None,
+        }),
+    };
+    let refusal = request_credential(
+        &http,
+        &host,
+        &test_metadata(),
+        &token,
+        "X",
+        "flow-1",
+        Some(&aux),
+        None,
+    )
+    .await;
+    // The credential request refuses — never a request sent for the
+    // issuer to reject over a proof the AS would refuse.
+    assert!(matches!(refusal, Err(CredentialError::ProofAlgorithm(_))));
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "nothing was sent: the proof never reached the issuer"
+    );
+    // The ask carried the negotiated list (RFC 9449 §5.1).
+    let asks = host.asks.lock().expect("lock");
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].algorithms, ["ES384"]);
 }
 
 #[tokio::test]
@@ -914,6 +1049,9 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
             flow_id: "flow-1",
             key_id: None,
             key: &key,
+            // Unconstrained (RFC 9449 §5.1: these tests run no published
+            // list): the client-held proof passes as signed.
+            algorithms: &[],
             rng: &TestRng,
             now_unix: 1_000,
             dpop_nonce: None,
@@ -1191,6 +1329,9 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
             flow_id: "flow-1",
             key_id: None,
             key: &key,
+            // Unconstrained (RFC 9449 §5.1: these tests run no published
+            // list): the client-held proof passes as signed.
+            algorithms: &[],
             rng: &TestRng,
             now_unix: 1_000,
             dpop_nonce: None,

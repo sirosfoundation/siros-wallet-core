@@ -290,7 +290,7 @@ pub fn ath_of(access_token: &str) -> String {
     base64url(&digest)
 }
 
-/// One DPoP proof request: everything `proof_for` needs.
+/// One DPoP proof request: everything the resolvers need.
 pub struct ProofRequest<'a> {
     /// The flow the proof belongs to.
     pub flow_id: &'a str,
@@ -305,28 +305,63 @@ pub struct ProofRequest<'a> {
     pub access_token: Option<&'a str>,
     /// The server-provided DPoP nonce, when one was demanded.
     pub nonce: Option<&'a str>,
+    /// The negotiated algorithms (RFC 9449 §5.1): the intersection of
+    /// the AS's `dpop_signing_alg_values_supported` and the wallet's
+    /// preference, most preferred first. **Empty: unconstrained** — the
+    /// legacy ask, an AS that publishes no list: the host's proof passes
+    /// as signed. [`KeyPreference::dpop_algorithms`] builds it (#404).
+    pub algorithms: &'a [KeyAlgorithm],
     /// The Rng port (the engine-held proof's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
     /// The Clock port's now (the engine-held proof's `iat`).
     pub now_unix: i64,
 }
 
-/// Resolves one DPoP proof for an outbound request: the client-held
-/// proof the host signed (the target design, go-wallet-backend#317 —
-/// the device's key signs whole proofs on demand), else the
-/// engine-held key's proof (the legacy fallback). `None` when neither
-/// side can produce one — the request goes without the `DPoP` header,
-/// and an AS that requires DPoP rejects on its own.
-///
-/// The host ask is best-effort by the same rule as the attestation: a
-/// refusal is a fallback, not a failure.
-pub async fn proof_for(
-    host: &dyn Host,
-    fallback: Option<&DpopKey>,
-    request: ProofRequest<'_>,
-) -> Option<String> {
-    // The client-held proof first.
-    if let Ok(result) = host
+/// Why a DPoP proof could not be resolved.
+#[derive(Debug, thiserror::Error)]
+pub enum ProofError {
+    /// The host's proof matches none of the negotiated algorithms
+    /// (RFC 9449 §5.1), and the flow's DPoP binding is already
+    /// established — the access token is bound to the key that proofed
+    /// the token request (RFC 9449 §4.3), so no other key can proof
+    /// the resource requests: a flow error, never a silent switch to
+    /// the engine-held key.
+    #[error(
+        "oid4vci: the host's DPoP proof (alg {}, crv {}) matches none of the negotiated algorithms {:?}",
+        alg,
+        crv,
+        algorithms
+    )]
+    Mismatch {
+        /// The proof's own `alg`, as its header carried it.
+        alg: String,
+        /// The proof's `jwk.crv`, when the header carried one.
+        crv: String,
+        /// The negotiated algorithms, as the ask carried them.
+        algorithms: Vec<String>,
+    },
+}
+
+/// The host's answer, resolved against the negotiated algorithms.
+enum HostProof {
+    /// The client-held proof the host signed — checked.
+    Proof(String),
+    /// No client-held proof: the host refused or answered empty — the
+    /// engine-held fallback's turn.
+    None,
+    /// The proof matches none of the negotiated algorithms (RFC 9449
+    /// §5.1): its `alg`/`jwk` for the refusal.
+    Mismatch { alg: String, crv: String },
+}
+
+/// Asks the host for the client-held proof and resolves it against the
+/// request's negotiated `algorithms` (RFC 9449 §5.1): an empty list
+/// constrains nothing (the legacy ask), a proof whose `alg`/`jwk` match
+/// one of them passes, anything else is [`HostProof::Mismatch`] — the
+/// caller decides between the fallback (the flow's first proof) and the
+/// flow error (every later one, RFC 9449 §4.3).
+async fn host_proof(host: &dyn Host, request: &ProofRequest<'_>) -> HostProof {
+    let Ok(result) = host
         .request_dpop_proof(engine_ports::DpopProofParams {
             flow_id: request.flow_id.to_owned(),
             key_id: request.key_id.map(str::to_owned),
@@ -334,25 +369,193 @@ pub async fn proof_for(
             htu: request.htu.to_owned(),
             access_token: request.access_token.unwrap_or_default().to_owned(),
             nonce: request.nonce.unwrap_or_default().to_owned(),
+            algorithms: request
+                .algorithms
+                .iter()
+                .map(|a| a.jose_name().to_owned())
+                .collect(),
         })
         .await
-    {
-        if !result.proof.is_empty() {
-            return Some(result.proof);
+    else {
+        return HostProof::None;
+    };
+    if result.proof.is_empty() {
+        return HostProof::None;
+    }
+    // The DPoP proof carries its key in the `jwk` header member (RFC
+    // 9449 §4.2 mandates it), so the check requires it.
+    match check_proof(&result.proof, request.algorithms, true) {
+        // Empty: unconstrained — the host signs with its device key, as
+        // before (#404's legacy shape).
+        Ok(()) => HostProof::Proof(result.proof),
+        Err((alg, crv)) => HostProof::Mismatch { alg, crv },
+    }
+}
+
+/// The engine-held fallback's proof: the ephemeral key the flow carries,
+/// signed in-process. `None` when there is no fallback or its signing
+/// refused.
+fn engine_proof(fallback: Option<&DpopKey>, request: &ProofRequest<'_>) -> Option<String> {
+    fallback?
+        .proof(
+            request.rng,
+            request.htm,
+            request.htu,
+            request.access_token,
+            request.nonce,
+            request.now_unix,
+        )
+        .ok()
+}
+
+/// Resolves the DPoP proof for the flow's TOKEN request — its FIRST
+/// proof (RFC 9449 §4.2): the PAR push carries none, so the token
+/// request's is the proof that establishes the DPoP binding. The
+/// client-held proof the host signed, when its `alg`/`jwk` match the
+/// negotiated algorithms (RFC 9449 §5.1), else the engine-held key's —
+/// nothing is bound yet, so a host key that can sign none of the
+/// advertised algorithms simply gives way to one that can (the natural
+/// refusal of a host that checks the list included). `None` when
+/// neither side can produce one — the request goes without the `DPoP`
+/// header, and an AS that requires DPoP rejects on its own.
+pub async fn token_proof_for(
+    host: &dyn Host,
+    fallback: Option<&DpopKey>,
+    request: ProofRequest<'_>,
+) -> Option<String> {
+    match host_proof(host, &request).await {
+        HostProof::Proof(proof) => Some(proof),
+        // The refusal and the mismatch both fall back: the host key
+        // cannot be the flow's key (the binding is not established).
+        HostProof::None | HostProof::Mismatch { .. } => engine_proof(fallback, &request),
+    }
+}
+
+/// Resolves the DPoP proof for a RESOURCE request — every proof after the
+/// token (RFC 9449 §4.3): the access token is DPoP-bound to the key that
+/// proofed the token request, so the client-held proof the host signed
+/// must match the same negotiated algorithms as that first proof — a
+/// mismatch is [`ProofError::Mismatch`], a flow error, never a silent
+/// switch to the engine-held key, which would break the binding
+/// (RFC 9449 §4.3: the token validates under exactly the key bound at
+/// issuance). The host's refusal still falls back: the token may be
+/// bound to the engine-held key (the host refused the token request
+/// too), and then only that key can proof the resource request.
+/// `Ok(None)`: neither side produced a proof — the request goes
+/// without the `DPoP` header, as before.
+///
+/// # Errors
+///
+/// [`ProofError`] — the host's proof matches none of the negotiated
+/// algorithms, and the binding is already established.
+pub async fn resource_proof_for(
+    host: &dyn Host,
+    fallback: Option<&DpopKey>,
+    request: ProofRequest<'_>,
+) -> Result<Option<String>, ProofError> {
+    match host_proof(host, &request).await {
+        HostProof::Proof(proof) => Ok(Some(proof)),
+        HostProof::None => Ok(engine_proof(fallback, &request)),
+        HostProof::Mismatch { alg, crv } => Err(ProofError::Mismatch {
+            alg,
+            crv,
+            algorithms: request
+                .algorithms
+                .iter()
+                .map(|a| a.jose_name().to_owned())
+                .collect(),
+        }),
+    }
+}
+
+/// Checks a host-signed proof against `algorithms` (RFC 9449 §5.1 — the
+/// algorithms the AS advertised it accepts): the protected header's `alg`
+/// must name one of them, and its `jwk` must be a key that algorithm
+/// signs with — an EC key on the algorithm's curve (RFC 7518 §6.2.1.1:
+/// P-256 for ES256, P-384 for ES384). `Err` carries the proof's own
+/// `alg` and `jwk.crv` for the refusal. An empty `algorithms` constrains
+/// nothing (the legacy ask — `Ok`).
+///
+/// `jwk_required` — RFC 9449 §4.2 mandates the `jwk` header member for a
+/// DPoP proof, so the client-held DPoP proof without one is a mismatch;
+/// the client-attestation PoP names its key through the WIA's `cnf`
+/// (draft-ietf-oauth-attestation-based-client-auth §3.1), so its absent
+/// `jwk` leaves the `alg` alone to match.
+pub(super) fn check_proof(
+    proof: &str,
+    algorithms: &[KeyAlgorithm],
+    jwk_required: bool,
+) -> Result<(), (String, String)> {
+    if algorithms.is_empty() {
+        return Ok(());
+    }
+    // The compact JWS's first segment (RFC 7515 §4): base64url JSON.
+    let mismatch = |alg: String, crv: String| Err((alg, crv));
+    let Some(segment) = proof.split('.').next() else {
+        return mismatch(String::new(), String::new());
+    };
+    let Some(bytes) = decode_base64url(segment) else {
+        return mismatch(String::new(), String::new());
+    };
+    let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return mismatch(String::new(), String::new());
+    };
+    // RFC 9449 §4.2: the `alg` header names the signing algorithm.
+    let alg = header
+        .get("alg")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let jwk = header.get("jwk").cloned();
+    let crv = jwk
+        .as_ref()
+        .and_then(|jwk| jwk.get("crv"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let Some(algorithm) = algorithms.iter().copied().find(|a| a.jose_name() == alg) else {
+        return mismatch(alg, crv);
+    };
+    // The jwk must be a key of that algorithm: an EC key on its curve —
+    // a P-256 jwk under an ES384 alg signs nothing the alg claims, and a
+    // DPoP proof without a jwk at all (RFC 9449 §4.2 mandates it) names
+    // no key the AS could bind.
+    match jwk.as_ref().map(KeyAlgorithm::of_jwk) {
+        Some(found) if found == Some(algorithm) => Ok(()),
+        None if !jwk_required => Ok(()),
+        _ => mismatch(alg, crv),
+    }
+}
+
+/// Minimal base64url decoding, padding tolerated (RFC 7515 §2:
+/// base64url, without padding).
+pub(super) fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
+    fn value(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
         }
     }
-
-    // The engine-held fallback.
-    let key = fallback?;
-    key.proof(
-        request.rng,
-        request.htm,
-        request.htu,
-        request.access_token,
-        request.nonce,
-        request.now_unix,
-    )
-    .ok()
+    let bytes: Vec<u8> = encoded.bytes().filter(|byte| *byte != b'=').collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let b0 = value(*chunk.first()?)?;
+        let b1 = value(*chunk.get(1)?)?;
+        out.push((b0 << 2) | (b1 >> 4));
+        if let Some(byte) = chunk.get(2) {
+            let b2 = value(*byte)?;
+            out.push((b1 << 4) | (b2 >> 2));
+            if let Some(byte) = chunk.get(3) {
+                let b3 = value(*byte)?;
+                out.push((b2 << 6) | b3);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// A monotonically increasing counter for the JTI.

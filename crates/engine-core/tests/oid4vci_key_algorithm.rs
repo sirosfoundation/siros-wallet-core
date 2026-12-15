@@ -307,10 +307,19 @@ fn the_preference_of_the_flow_start() {
 }
 
 fn as_metadata(dpop_algs: Option<Value>) -> AsMetadata {
+    as_metadata_with(dpop_algs, None)
+}
+
+/// The AS metadata with `dpop_signing_alg_values_supported` and
+/// `client_attestation_pop_signing_alg_values_supported` as given.
+fn as_metadata_with(dpop_algs: Option<Value>, attestation_algs: Option<Value>) -> AsMetadata {
     let mut document =
         json!({"issuer": "https://as.example", "token_endpoint": "https://as.example/token"});
     if let Some(algs) = dpop_algs {
         document["dpop_signing_alg_values_supported"] = algs;
+    }
+    if let Some(algs) = attestation_algs {
+        document["client_attestation_pop_signing_alg_values_supported"] = algs;
     }
     serde_json::from_value(document).unwrap()
 }
@@ -358,6 +367,70 @@ fn the_dpop_algorithm_follows_the_server() {
     // The renewal relay keeps the key's algorithm.
     let relayed = DpopKey::from_private_jwk_json(&key.private_jwk_json().unwrap()).unwrap();
     assert_eq!(relayed.algorithm(), KeyAlgorithm::Es384);
+}
+
+/// The lists the client-held asks carry (issue #404): the algorithms the
+/// AS's `dpop_signing_alg_values_supported` (RFC 9449, Section 5.1) and the
+/// wallet's preference share, most preferred first — the RFC 9449,
+/// Section 5.1 example metadata advertises `["PS256", "ES256"]`, so the
+/// ES256-first default wallet carries [ES256]; an ES384-only server gets
+/// [ES384]; a server advertising nothing carries **nothing** — nothing is
+/// constrained, the legacy ask. The preference's order wins over the
+/// server's: `["ES384", "ES256"]` still carries ES256 first.
+#[test]
+fn the_dpop_algorithm_list_follows_the_server() {
+    let preference = KeyPreference::default();
+    assert_eq!(
+        preference.dpop_algorithms(&as_metadata(Some(json!(["PS256", "ES256"])))),
+        [KeyAlgorithm::Es256]
+    );
+    assert_eq!(
+        preference.dpop_algorithms(&as_metadata(Some(json!(["ES384", "ES256"])))),
+        [KeyAlgorithm::Es256, KeyAlgorithm::Es384]
+    );
+    // A wallet that prefers ES384 keeps its order.
+    let es384_first = KeyPreference::of_params(&json!({"key_algorithms": ["ES384"]})).unwrap();
+    assert_eq!(
+        es384_first.dpop_algorithms(&as_metadata(Some(json!(["ES384", "ES256"])))),
+        [KeyAlgorithm::Es384]
+    );
+    assert_eq!(
+        preference.dpop_algorithms(&as_metadata(Some(json!(["ES384"])))),
+        [KeyAlgorithm::Es384]
+    );
+    // A server naming none of the wallet's algorithms: no list to ask
+    // with (the caller that needs one algorithm refused already).
+    assert!(preference
+        .dpop_algorithms(&as_metadata(Some(json!(["PS256"]))))
+        .is_empty());
+    // A server publishing no list constrains nothing: the legacy ask.
+    assert!(preference.dpop_algorithms(&as_metadata(None)).is_empty());
+}
+
+/// The client-attestation PoP list (issue #404): the same negotiation over
+/// the AS's `client_attestation_pop_signing_alg_values_supported`
+/// (draft-ietf-oauth-attestation-based-client-auth, Section 5.1).
+#[test]
+fn the_attestation_pop_algorithm_list_follows_the_server() {
+    let preference = KeyPreference::default();
+    assert_eq!(
+        preference.attestation_pop_algorithms(&as_metadata_with(None, Some(json!(["ES384"])))),
+        [KeyAlgorithm::Es384]
+    );
+    // The PoP member rides beside the DPoP member: each negotiates alone.
+    assert_eq!(
+        preference.attestation_pop_algorithms(&as_metadata_with(
+            Some(json!(["ES384"])),
+            Some(json!(["PS256", "ES256"]))
+        )),
+        [KeyAlgorithm::Es256]
+    );
+    assert!(
+        preference
+            .attestation_pop_algorithms(&as_metadata_with(None, None))
+            .is_empty(),
+        "a server publishing no list constrains nothing"
+    );
 }
 
 /// Randomness for the proof's `jti`.
