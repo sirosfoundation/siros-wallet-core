@@ -1524,6 +1524,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "cryptoki",
  "dashmap",
  "engine-core",
  "engine-ports",

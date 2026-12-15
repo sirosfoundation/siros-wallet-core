@@ -46,6 +46,13 @@ ureq = { version = "2", features = ["json"] }
 kryptering = { version = "0.7", default-features = false, features = [
     "rustcrypto",
 ], optional = true }
+# The PKCS#11 credential's key attributes (issue #100's #399 follow-up):
+# CKA_KEY_TYPE and CKA_EC_PARAMS are read straight off the token to derive
+# the signing algorithm from the key — the same cryptoki kryptering's own
+# session exposes, so the derivation and kryptering's mechanism validation
+# read the same bytes. Optional and off by default: it rides the `pkcs11`
+# feature, alone with kryptering.
+cryptoki = { version = "0.12.1", optional = true }
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"], default-features = false }
 parking_lot = "0.12"
 async-trait = "0.1"
@@ -90,7 +97,9 @@ mls = ["dep:wmp-mls"]
 # The PKCS#11 participant credential (issue #100): the signing key lives
 # on a token — CS-15 §8.4's WSCA/QSCD — and kryptering's Pkcs11Signer
 # signs through the same jose-rs JWS layer the software credential rides.
-pkcs11 = ["dep:kryptering", "kryptering/pkcs11"]
+# #399: the algorithm is DERIVED from the key (CKA_KEY_TYPE +
+# CKA_EC_PARAMS), so the cryptoki attribute read rides along.
+pkcs11 = ["dep:kryptering", "kryptering/pkcs11", "dep:cryptoki"]
 
 [lints]
 workspace = true
@@ -108,3 +117,11 @@ required-features = ["mls"]
 [[test]]
 name = "valkey_stores"
 required-features = ["valkey"]
+
+# The PKCS#11 credential's suite (#399): the `pkcs11` feature gates the
+# `Pkcs11ParticipantCredential` the tests' signatures name, so a build
+# without the feature skips the suite instead of failing to resolve the
+# type — the same `required-features` shape as `mls_e2e` above.
+[[test]]
+name = "pkcs11_participant"
+required-features = ["pkcs11"]
