@@ -128,6 +128,11 @@ impl ParticipantCredential for PemParticipantCredential {
 /// certificate chain still comes from the config's PEM: the `x5c` is
 /// public material, and kryptering's session exposes no certificate
 /// objects.
+///
+/// #399: the signing algorithm is DERIVED from the key itself
+/// (`CKA_KEY_TYPE` + `CKA_EC_PARAMS`, [`derive_algorithm`]) — the same
+/// set the software home derives from its PEM key's shape — and
+/// `ENGINE_PKCS11_ALG` cross-checks it at startup, never names it.
 #[cfg(feature = "pkcs11")]
 pub struct Pkcs11ParticipantCredential {
     chain: Vec<Vec<u8>>,
@@ -141,32 +146,93 @@ pub struct Pkcs11ParticipantCredential {
     _provider: kryptering::pkcs11::Pkcs11Provider,
 }
 
-/// The JOSE name and the kryptering algorithm together — the token's
-/// key is found by label, so the deployment names the algorithm
-/// (`ENGINE_PKCS11_ALG`).
+/// The DER-encoded `namedCurve` OIDs `CKA_EC_PARAMS` carries for the two
+/// curves this credential signs (PKCS#11 v2.40, §12.1: the DER-encoded
+/// `ECParameters`, RFC 5480, Section 2.1.1): `prime256v1`
+/// (1.2.840.10045.3.1.7) and `secp384r1` (1.3.132.0.34) — the same bytes
+/// kryptering's own curve check reads, so the derived algorithm is one its
+/// mechanism accepts.
 #[cfg(feature = "pkcs11")]
-fn token_algorithm(name: &str) -> Result<(&'static str, kryptering::SignatureAlgorithm), String> {
-    match name.trim() {
-        "ES256" => Ok((
-            "ES256",
-            kryptering::SignatureAlgorithm::Ecdsa(
-                kryptering::EcCurve::P256,
-                kryptering::HashAlgorithm::Sha256,
-            ),
-        )),
-        "ES384" => Ok((
-            "ES384",
-            kryptering::SignatureAlgorithm::Ecdsa(
-                kryptering::EcCurve::P384,
-                kryptering::HashAlgorithm::Sha384,
-            ),
-        )),
-        "RS256" => Ok((
+const OID_DER_P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+#[cfg(feature = "pkcs11")]
+const OID_DER_P384: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
+/// The JOSE name and the kryptering algorithm together, derived from the
+/// token key itself (#399): `CKA_KEY_TYPE` names the key's family and
+/// `CKA_EC_PARAMS` its curve (PKCS#11 v2.40, §12.1), so the algorithm is
+/// data the KEY carries, never a configuration value — the same truth the
+/// software home derives from the PEM key's shape. The set is the software
+/// path's exactly ([`PemParticipantCredential`]): P-256 → ES256,
+/// P-384 → ES384, RSA → RS256; every key the software path refuses (P-521,
+/// Edwards, ML-DSA — ML-DSA is further gated off by kryptering's
+/// `post-quantum` feature, which this build does not enable) the token path
+/// refuses too.
+#[cfg(feature = "pkcs11")]
+fn derive_algorithm(
+    session: &kryptering::pkcs11::Pkcs11Session,
+    label: &str,
+) -> Result<(&'static str, kryptering::SignatureAlgorithm), String> {
+    let handle = session
+        .find_private_key(label)
+        .map_err(|err| format!("the PKCS#11 key object {label:?} does not find: {err}"))?;
+    let inner = session.session();
+    let guard = inner
+        .lock()
+        .map_err(|err| format!("the PKCS#11 session lock is poisoned: {err}"))?;
+    use cryptoki::object::{Attribute, AttributeType, KeyType};
+    let attributes = guard
+        .get_attributes(handle, &[AttributeType::KeyType, AttributeType::EcParams])
+        .map_err(|err| {
+            format!("the PKCS#11 key object {label:?}'s attributes do not read: {err}")
+        })?;
+    drop(guard);
+    let mut key_type = None;
+    let mut ec_params = None;
+    for attribute in attributes {
+        match attribute {
+            Attribute::KeyType(key) => key_type = Some(key),
+            Attribute::EcParams(params) => ec_params = Some(params),
+            _ => {}
+        }
+    }
+    match key_type {
+        Some(KeyType::RSA) => Ok((
             "RS256",
             kryptering::SignatureAlgorithm::RsaPkcs1v15(kryptering::HashAlgorithm::Sha256),
         )),
-        other => Err(format!(
-            "the PKCS#11 algorithm {other:?} is not one of ES256, ES384, RS256"
+        Some(KeyType::EC) => {
+            let params = ec_params.as_deref().ok_or_else(|| {
+                format!("the PKCS#11 key object {label:?} carries no CKA_EC_PARAMS")
+            })?;
+            if params == OID_DER_P256 {
+                Ok((
+                    "ES256",
+                    kryptering::SignatureAlgorithm::Ecdsa(
+                        kryptering::EcCurve::P256,
+                        kryptering::HashAlgorithm::Sha256,
+                    ),
+                ))
+            } else if params == OID_DER_P384 {
+                Ok((
+                    "ES384",
+                    kryptering::SignatureAlgorithm::Ecdsa(
+                        kryptering::EcCurve::P384,
+                        kryptering::HashAlgorithm::Sha384,
+                    ),
+                ))
+            } else {
+                Err(format!(
+                    "the PKCS#11 key object {label:?} is on a curve this credential does not sign \
+                     (CKA_EC_PARAMS {params:02x?}): neither prime256v1 nor secp384r1"
+                ))
+            }
+        }
+        Some(other) => Err(format!(
+            "the PKCS#11 key object {label:?} is of a key type this credential does not sign: \
+             {other:?}"
+        )),
+        None => Err(format!(
+            "the PKCS#11 key object {label:?} carries no CKA_KEY_TYPE"
         )),
     }
 }
@@ -174,21 +240,28 @@ fn token_algorithm(name: &str) -> Result<(&'static str, kryptering::SignatureAlg
 #[cfg(feature = "pkcs11")]
 impl Pkcs11ParticipantCredential {
     /// Builds the credential from the token: the module, the slot (the
-    /// first slot with a token when unnamed), the login PIN, the
-    /// private key object's label, the signing algorithm, and the
-    /// chain PEM.
+    /// first slot with a token when unnamed), the login PIN, the private
+    /// key object's label, and the chain PEM — with the signing
+    /// algorithm **derived from the key** ([`derive_algorithm`], #399).
+    ///
+    /// `configured_alg` is `ENGINE_PKCS11_ALG`: the deployment's startup
+    /// cross-check, never the algorithm's source. When non-empty and
+    /// different from the key's own algorithm, the credential refuses at
+    /// construction — the engine's start line, where [`from_config`]'s
+    /// probe runs — so a deployment that misnames its key never signs a
+    /// document under the wrong name and never serves a signed form built
+    /// on it.
     pub fn new(
         module: &str,
         slot_id: Option<u64>,
         pin: &str,
         key_label: &str,
-        algorithm: &str,
+        configured_alg: &str,
         cert_pem: &str,
     ) -> Result<Self, String> {
         let chain = crate::well_known::certificate_chain_der(cert_pem).ok_or_else(|| {
             "the participant certificate PEM carries no parseable chain".to_owned()
         })?;
-        let (algorithm, signature_algorithm) = token_algorithm(algorithm)?;
         let library = std::path::Path::new(module);
         let provider = slot_id
             .map(|slot| {
@@ -202,6 +275,18 @@ impl Pkcs11ParticipantCredential {
         let session = provider
             .open_session(pin)
             .map_err(|err| format!("the PKCS#11 session does not open: {err}"))?;
+        let (algorithm, signature_algorithm) = derive_algorithm(&session, key_label)?;
+        // #399: the cross-check. `ENGINE_PKCS11_ALG` names the algorithm the
+        // deployment believes its key signs; a differing name is a
+        // misconfiguration, refused here — never a silent sign under the
+        // configured name.
+        let configured = configured_alg.trim();
+        if !configured.is_empty() && configured != algorithm {
+            return Err(format!(
+                "ENGINE_PKCS11_ALG names {configured:?} but the token key {key_label:?} is a key \
+                 that signs {algorithm} — the algorithm comes from the key"
+            ));
+        }
         let signer =
             kryptering::pkcs11::Pkcs11Signer::new(&session, key_label, signature_algorithm)
                 .map_err(|err| {

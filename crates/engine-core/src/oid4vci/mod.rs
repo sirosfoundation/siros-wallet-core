@@ -355,13 +355,12 @@ impl FlowHandler for Oid4vciFlow {
         // compliant way to request the credential.
         // #53: pre-selection, so only the issuer-level member (the Final
         // §12.2.4 shape) can be read here; a per-credential override is
-        // the selected configuration's, read in the issuance loop.
-        let negotiated_encryption = negotiated_encryption_for(&issuer_metadata, None);
-        if let (Some(config), None) = (
-            encryption_config_for(&issuer_metadata, None),
-            negotiated_encryption.as_ref(),
-        ) {
-            if config.required {
+        // the selected configuration's, read in the issuance loop. The
+        // probe negotiates the pair alone — no key is minted here (each
+        // configuration's request inside the loop generates its own fresh
+        // key on the wallet's curve).
+        if let Some(config) = encryption_config_for(&issuer_metadata, None) {
+            if config.required && encryption::negotiate_encryption(&config).is_none() {
                 return Err(flow_error(encryption::EncryptionError::NoOverlap.to_string()).into());
             }
         }
@@ -1210,12 +1209,9 @@ async fn resume_authorization_code(
     // negotiate their own fresh keys).
     // #53: pre-selection (the stash carries the ids; the configurations
     // are re-resolved per id inside the loop), so only the issuer-level
-    // member is read here.
-    if let (Some(config), None) = (
-        encryption_config_for(&issuer_metadata, None),
-        negotiated_encryption_for(&issuer_metadata, None).as_ref(),
-    ) {
-        if config.required {
+    // member is read here — the pair alone, no key minted.
+    if let Some(config) = encryption_config_for(&issuer_metadata, None) {
+        if config.required && encryption::negotiate_encryption(&config).is_none() {
             return Err(flow_error(
                 encryption::EncryptionError::NoOverlap.to_string(),
             ));
@@ -1309,13 +1305,18 @@ fn encryption_config_for(
     serde_json::from_value::<encryption::ResponseEncryptionConfig>(raw).ok()
 }
 
-/// The negotiated response encryption with a fresh ephemeral key.
-fn negotiated_encryption_for(
-    issuer_metadata: &types::IssuerMetadata,
-    configuration: Option<&serde_json::Value>,
-) -> Option<encryption::NegotiatedResponseEncryption> {
-    encryption_config_for(issuer_metadata, configuration)
-        .and_then(|config| encryption::negotiate_with_key(&config))
+/// The curve of the wallet's ephemeral response keys: the curve of its
+/// most-preferred key algorithm (the flow start's `key_algorithms`, #272)
+/// — ES384 first means the wallet's keys are P-384 keys, and the
+/// ES256-first default keeps P-256. The issuer's
+/// `credential_response_encryption` (OpenID4VCI 1.0 §12.2.4) names no
+/// curve: ECDH-ES agrees on any curve the offered key's JWK names, so the
+/// issuer reads the curve from the offer, never from its metadata.
+fn response_key_curve(preference: &key_algorithm::KeyPreference) -> &'static str {
+    preference
+        .algorithms()
+        .first()
+        .map_or("P-256", |algorithm| algorithm.jwk_crv())
 }
 
 /// The issuance tail every grant shares: the credential request with the
@@ -1397,6 +1398,10 @@ async fn issue_the_set(
     let mut issued: Vec<IssuedCredential> = Vec::new();
     let mut failures: Vec<IssuanceFailure> = Vec::new();
     let mut first_reason: Option<String> = None;
+    // The curve of every ephemeral response key this loop mints (#270:
+    // the wallet's curve, P-256 for the ES256-first default — read once,
+    // the wallet's preference does not change per configuration).
+    let response_key_curve = response_key_curve(key_preference);
 
     for (position, configuration_id) in configuration_ids.iter().enumerate() {
         let fail = |failures: &mut Vec<IssuanceFailure>,
@@ -1501,6 +1506,7 @@ async fn issue_the_set(
                         configuration_id,
                         &config,
                         encryption_required,
+                        response_key_curve,
                     )
                     .await
                 }

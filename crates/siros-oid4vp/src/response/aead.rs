@@ -8,6 +8,7 @@ use aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm, Nonce};
 use p256::ecdh::{EphemeralSecret, SharedSecret};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use rand_core::CryptoRngCore;
+use siros_codec::key::EcCurve;
 
 use super::{EncryptionFault, ResponseError};
 use crate::verified::{ContentEncryption, Encryption};
@@ -40,6 +41,34 @@ pub(super) fn agree(
         y: (*y).into(),
         shared,
     })
+}
+
+/// The curve of the ephemeral key an encrypted response encrypts under: the
+/// negotiated Verifier key's. The ECDH key agreement (RFC 7518, Section 4.6)
+/// runs on the one curve both keys are on, so the ephemeral key carries the
+/// negotiated key's curve — read from the key: the [`EcCurve`] whose
+/// coordinate length the key's encoded point carries (RFC 7518, Section
+/// 6.2.1.1), never a constant. Both envelopes name it: the JWE as the `epk`'s
+/// `crv` member (Section 4.7), the `COSE_Encrypt` as the ephemeral key's
+/// label -1 (RFC 9053, Section 13.1).
+///
+/// # Errors
+///
+/// [`ResponseError::EncryptionFailed`] with [`EncryptionFault::EphemeralKey`]
+/// for a key whose point names no curve this crate knows.
+pub(super) fn curve_of(encryption: &Encryption) -> Result<EcCurve, ResponseError> {
+    let point = encryption.key.to_encoded_point(false);
+    let (Some(x), Some(y)) = (point.x(), point.y()) else {
+        return Err(ResponseError::EncryptionFailed(
+            EncryptionFault::EphemeralKey,
+        ));
+    };
+    EcCurve::ALL
+        .into_iter()
+        .find(|curve| x.len() == curve.coordinate_length() && y.len() == curve.coordinate_length())
+        .ok_or(ResponseError::EncryptionFailed(
+            EncryptionFault::EphemeralKey,
+        ))
 }
 
 /// A content encryption key: as many bytes as its `enc` takes.

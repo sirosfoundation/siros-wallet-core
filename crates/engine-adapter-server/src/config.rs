@@ -125,9 +125,14 @@ pub struct Config {
     /// (`ENGINE_PKCS11_KEY_LABEL`).
     #[serde(default)]
     pub pkcs11_key_label: String,
-    /// The signing algorithm the token key uses (`ENGINE_PKCS11_ALG`):
-    /// `ES256` (the default), `ES384`, `RS256` — the token's key is
-    /// found by label, so the deployment names the algorithm.
+    /// The startup cross-check on the token key's algorithm
+    /// (`ENGINE_PKCS11_ALG`, issue #100): the algorithm comes from the
+    /// KEY — derived at startup from the token's `CKA_KEY_TYPE` and
+    /// `CKA_EC_PARAMS` (#399), the same way the software home derives it
+    /// from the PEM key's shape — so a non-empty value here that
+    /// DIFFERS from the key's own algorithm refuses the credential at
+    /// startup, never a silent sign under a wrong name. Empty (the
+    /// default) skips the check: the derivation stands alone.
     #[serde(default)]
     pub pkcs11_alg: String,
     /// The invitation TTL in seconds when a create carries none
@@ -195,7 +200,8 @@ impl Default for Config {
             pkcs11_slot_id: None,
             pkcs11_pin: String::new(),
             pkcs11_key_label: String::new(),
-            pkcs11_alg: "ES256".to_owned(),
+            // Empty: the cross-check is off; the algorithm comes from the key.
+            pkcs11_alg: String::new(),
             invitation_ttl_secs: 900,
             invitation_mint_limit: DEFAULT_INVITATION_MINT_LIMIT,
             persistence_path: String::new(),
