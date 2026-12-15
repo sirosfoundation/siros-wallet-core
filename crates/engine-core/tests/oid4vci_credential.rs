@@ -228,7 +228,8 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
     // shape-class as #53: the parse found the member where the draft
     // put it, not where the Final does). Both paths converge on the
     // fill now; this pins it for the encrypted path.
-    let key = engine_core::oid4vci::encryption::EphemeralResponseKey::generate().expect("keygen");
+    let key =
+        engine_core::oid4vci::encryption::EphemeralResponseKey::generate("P-256").expect("keygen");
     let public =
         serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone()).expect("public jwk");
     let mut recipient = public;
@@ -422,6 +423,8 @@ fn negotiated_encryption() -> engine_core::oid4vci::encryption::NegotiatedRespon
             enc_values: vec!["A256GCM".to_owned()],
             required: true,
         },
+        // The ES256-first wallet's curve: P-256, the flow's default.
+        "P-256",
     )
     .expect("negotiate")
 }
@@ -1396,6 +1399,8 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
         // The issuer's flag alone: no delivery advertisement in this
         // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
         true,
+        // The ES256-first wallet's curve: the flow's P-256 default.
+        "P-256",
     )
     .await
     .expect("negotiate");
@@ -1469,6 +1474,8 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
         // The issuer's flag alone: no delivery advertisement in this
         // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
         true,
+        // The ES256-first wallet's curve: the flow's P-256 default.
+        "P-256",
     )
     .await
     .expect("negotiate");

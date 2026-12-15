@@ -191,7 +191,7 @@ pub struct ResponseEncryptionRequest {
     pub alg: String,
     /// The negotiated content-encryption algorithm.
     pub enc: String,
-    /// The wallet's ephemeral public key (EC P-256) as a JWK.
+    /// The wallet's ephemeral public key as a JWK, on the curve the wallet chose.
     pub jwk: serde_json::Value,
 }
 
@@ -268,16 +268,18 @@ impl ResponseKey {
 }
 
 /// Negotiates and generates in one step: the alg/enc pair from the
-/// issuer's metadata, the ephemeral key for it. `None` when no pair
+/// issuer's metadata, the ephemeral key on `curve` for it
+/// ([`EphemeralResponseKey::generate`] names the curve's source). `None` when no pair
 /// overlaps (the caller decides whether that is fatal: it is when the
 /// issuer required encryption). The ENGINE-held form — the legacy
 /// hosts whose [engine_ports::Host::request_response_encryption_key]
 /// refuses.
 pub fn negotiate_with_key(
     config: &ResponseEncryptionConfig,
+    curve: &str,
 ) -> Option<NegotiatedResponseEncryption> {
     let negotiated = negotiate_encryption(config)?;
-    let key = EphemeralResponseKey::generate().ok()?;
+    let key = EphemeralResponseKey::generate(curve).ok()?;
     Some(NegotiatedResponseEncryption {
         negotiated,
         key: ResponseKey::Engine(Box::new(key)),
@@ -288,9 +290,11 @@ pub fn negotiate_with_key(
 /// Negotiates with the host's key (issue #59): the alg/enc pair from the
 /// issuer's metadata, the response key from the HOST — its
 /// [engine_ports::Host::request_response_encryption_key] answer's
-/// public JWK, client-held — falling back to the engine-held ephemeral
-/// pair when the host cannot answer (the legacy mode, so every existing
-/// host keeps working). `None` when no pair overlaps.
+/// public JWK, client-held, on whatever curve the host chose — falling
+/// back to the engine-held ephemeral pair on `curve` when the host cannot
+/// answer (the legacy mode, so every existing host keeps working; the
+/// host's own key answers to no curve the engine names). `None` when no
+/// pair overlaps.
 ///
 /// `required` is whether the client may decline the key (WMP OpenID4x
 /// §3.1.5.1, spec #32): the issuer's `encryption_required` flag OR the
@@ -303,6 +307,7 @@ pub async fn negotiate_with_host(
     configuration_id: &str,
     config: &ResponseEncryptionConfig,
     required: bool,
+    curve: &str,
 ) -> Option<NegotiatedResponseEncryption> {
     let negotiated = negotiate_encryption(config)?;
     let key = match host
@@ -321,8 +326,9 @@ pub async fn negotiate_with_host(
         Ok(answer) if !answer.public_jwk.is_null() => ResponseKey::Client {
             public_jwk: answer.public_jwk,
         },
-        // The legacy host: the engine-held ephemeral pair.
-        _ => ResponseKey::Engine(Box::new(EphemeralResponseKey::generate().ok()?)),
+        // The legacy host: the engine-held ephemeral pair on the
+        // wallet's curve.
+        _ => ResponseKey::Engine(Box::new(EphemeralResponseKey::generate(curve).ok()?)),
     };
     // Issue #72's diagnostics: which custody the response key took
     // (never the key material itself).
@@ -360,9 +366,23 @@ pub struct EphemeralResponseKey {
 }
 
 impl EphemeralResponseKey {
-    /// Generates a fresh P-256 key pair for one credential response.
-    pub fn generate() -> Result<Self, EncryptionError> {
-        let private_jwk = jose_rs::jwk::generate::generate_ec("P-256")
+    /// Generates a fresh key pair on `curve` for one credential response.
+    ///
+    /// The curve is the wallet's choice, carried as data: the issuer's
+    /// `credential_response_encryption` metadata (OpenID4VCI 1.0 §12.2.4) advertises
+    /// `alg_values_supported` and `enc_values_supported` and names no curve — an
+    /// ECDH-ES key agreement runs on any curve the offered key's JWK names, so the
+    /// issuer reads the curve from the offer, never from its metadata. The flow passes
+    /// the wallet's own key-algorithm preference (the flow start's `key_algorithms`,
+    /// #272): ES384 first means the wallet's keys are P-384 keys, and the ES256-first
+    /// default keeps P-256.
+    ///
+    /// # Errors
+    ///
+    /// [`EncryptionError::KeyGeneration`] when the JOSE layer generates no key on
+    /// `curve`.
+    pub fn generate(curve: &str) -> Result<Self, EncryptionError> {
+        let private_jwk = jose_rs::jwk::generate::generate_ec(curve)
             .map_err(|_| EncryptionError::KeyGeneration)?;
         let public = private_jwk.to_public_jwk();
         let public_json = public

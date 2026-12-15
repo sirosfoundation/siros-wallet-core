@@ -396,29 +396,36 @@ fn test_context_with_host(
     (ctx, http)
 }
 
-/// The flow start params: the offer by value, the pre-authorized grant.
-fn start_params() -> FlowStartParams {
+/// The flow start params: the offer by value, the pre-authorized grant —
+/// `key_algorithms` naming the wallet's key algorithms (#272) when the
+/// start carries them (absent: the ES256-then-ES384 default).
+fn start_params_of(key_algorithms: serde_json::Value) -> FlowStartParams {
+    let mut params = serde_json::json!({
+        "credential_issuer": "https://issuer.example",
+        "credential_configuration_ids": ["nym_auth.1"],
+        "grants": {
+            "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                "pre-authorized_code": "code-1"
+            }
+        },
+        "redirect_uri": "https://wallet.example/cb",
+        "client_id": "client-1"
+    });
+    if !key_algorithms.is_null() {
+        params["key_algorithms"] = key_algorithms;
+    }
     FlowStartParams {
         wmp: wmp_core::types::Metadata::default(),
         flow_id: "flow-1".to_owned(),
         flow_type: "oid4vci".to_owned(),
-        params: serde_json::value::RawValue::from_string(
-            serde_json::json!({
-                "credential_issuer": "https://issuer.example",
-                "credential_configuration_ids": ["nym_auth.1"],
-                "grants": {
-                    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
-                        "pre-authorized_code": "code-1"
-                    }
-                },
-                "redirect_uri": "https://wallet.example/cb",
-                "client_id": "client-1"
-            })
-            .to_string(),
-        )
-        .ok(),
+        params: serde_json::value::RawValue::from_string(params.to_string()).ok(),
         timeout: None,
     }
+}
+
+/// The flow start params without `key_algorithms`: the ES256-then-ES384 default.
+fn start_params() -> FlowStartParams {
+    start_params_of(serde_json::Value::Null)
 }
 
 /// The one credential request the flow made, parsed.
@@ -764,5 +771,48 @@ async fn the_key_ask_carries_the_combined_required_flag() {
             "{}: the key ask's required member",
             case.name
         );
+    }
+}
+
+// ─── #270: the offered key's curve ─────────────────────────────────────────
+
+/// The offered response key follows the wallet's curve: the curve of its
+/// most-preferred key algorithm (#272's `key_algorithms`) — P-384 for a
+/// wallet preferring ES384, P-256 for the ES256-first default. The issuer
+/// publishes no curve (OpenID4VCI 1.0 §12.2.4's
+/// `credential_response_encryption` carries `alg_values_supported` and
+/// `enc_values_supported` alone): ECDH-ES agrees on any curve the offered
+/// JWK names, so the issuer reads the curve from the offer — and the
+/// scripted issuer (jose-rs) encrypts to it, the engine-held pair
+/// decrypting the answer (the host refuses the key ask, so the pair is
+/// engine-held on this path).
+#[tokio::test]
+async fn the_offered_response_key_follows_the_wallets_curve() {
+    let encryption = serde_json::json!({
+        "alg_values_supported": ["ECDH-ES"],
+        "enc_values_supported": ["A256GCM"],
+        "encryption_required": true,
+    });
+    for (name, start, crv) in [
+        ("the ES256-first default", start_params(), "P-256"),
+        (
+            "an ES384-preferring wallet",
+            start_params_of(serde_json::json!(["ES384"])),
+            "P-384",
+        ),
+    ] {
+        let (ctx, http) = test_context(issuer_metadata(Some(encryption.clone())));
+        let flow = Oid4vciFlow;
+        flow.start_flow(&ctx, &start)
+            .await
+            .expect("the flow completes");
+        let request = the_credential_request(&http);
+        let offered = request
+            .get("credential_response_encryption")
+            .expect("the issuer requires the offer")
+            .get("jwk")
+            .expect("the offer carries the wallet's public JWK");
+        assert_eq!(offered["kty"], "EC", "{name}");
+        assert_eq!(offered["crv"], crv, "{name}: the wallet's curve");
     }
 }

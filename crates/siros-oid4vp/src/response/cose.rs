@@ -84,10 +84,16 @@ pub(super) fn encrypt(
     .encode();
     let iv = aead::iv(rng);
     let sealed = aead::seal(encryption.enc, &cek, iv, &aad, plaintext)?;
-    // RFC 9053, Section 7.1.1: an EC2 key (1: 2) on P-256 (-1: 1) with x (-2) and y (-3).
+    // RFC 9052, Section 7.1.1: an EC2 key (1: 2) on the ephemeral key's
+    // curve — label -1, the curve's COSE `crv` (Section 13.1: 1 for P-256,
+    // 2 for P-384), read from the negotiated key (RFC 7518, Section 4.6),
+    // never a constant — with x (-2) and y (-3).
+    let curve = aead::curve_of(encryption)?;
+    let crv = u64::try_from(curve.cose_crv())
+        .map_err(|_| ResponseError::EncryptionFailed(EncryptionFault::EphemeralKey))?;
     let ephemeral = Cbor::Map(vec![
         (Cbor::Unsigned(1), Cbor::Unsigned(2)),
-        (Cbor::Negative(0), Cbor::Unsigned(1)),
+        (Cbor::Negative(0), Cbor::Unsigned(crv)),
         (Cbor::Negative(1), Cbor::Bytes(agreement.x.to_vec())),
         (Cbor::Negative(2), Cbor::Bytes(agreement.y.to_vec())),
     ]);

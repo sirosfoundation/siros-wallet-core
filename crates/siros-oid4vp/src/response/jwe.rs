@@ -50,9 +50,12 @@ pub(super) fn encrypt(
     let agreement = aead::agree(encryption, rng)?;
     let z: &[u8] = agreement.shared.raw_secret_bytes();
     let cek = concat_kdf(z, encryption.enc, &[], &[])?;
+    // The ephemeral key's curve, read from the negotiated key (RFC 7518,
+    // Section 4.6), names its JWK `crv` (Section 6.2.1.1) — never a constant.
+    let curve = aead::curve_of(encryption)?;
     let mut epk = Map::new();
     epk.insert("kty".into(), "EC".into());
-    epk.insert("crv".into(), "P-256".into());
+    epk.insert("crv".into(), curve.jwk_crv().into());
     epk.insert(
         "x".into(),
         String::from(base64url::encode(&agreement.x)).into(),
