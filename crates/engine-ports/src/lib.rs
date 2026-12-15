@@ -720,6 +720,16 @@ pub struct DpopProofParams {
     /// The server-provided DPoP nonce, when one was demanded.
     #[serde(default)]
     pub nonce: String,
+    /// The JWS algorithms the proof may use (RFC 9449 §5.1): the
+    /// intersection of the authorization server's
+    /// `dpop_signing_alg_values_supported` and the wallet's preference,
+    /// most preferred first. **Empty: unconstrained** — a host that
+    /// predates the field, or an AS that publishes no list; the host
+    /// signs with whatever its device key is, as before. A host whose
+    /// device key matches none of them refuses (an empty proof), and
+    /// the engine falls back to its own key on the negotiated curve.
+    #[serde(default)]
+    pub algorithms: Vec<String>,
 }
 
 /// The DPoP proof answer.
@@ -770,6 +780,14 @@ pub struct AttestationParams {
     /// one (`use_attestation_challenge`).
     #[serde(default)]
     pub challenge: String,
+    /// The JWS algorithms the PoP may use: the intersection of the
+    /// authorization server's
+    /// `client_attestation_pop_signing_alg_values_supported`
+    /// (draft-ietf-oauth-attestation-based-client-auth §5.1) and the
+    /// wallet's preference, most preferred first. **Empty: unconstrained**
+    /// — a host that predates the field, or an AS that publishes no list.
+    #[serde(default)]
+    pub algorithms: Vec<String>,
 }
 
 /// The attestation answer: the WIA and the client-signed PoP.

@@ -123,7 +123,11 @@ pub async fn fetch_nonce(
     for attempt in 0..2 {
         let mut headers = vec![("accept".to_owned(), "application/json".to_owned())];
         if let Some(dpop) = dpop {
-            if let Some(proof) = super::dpop::proof_for(
+            // A resource request's proof (RFC 9449 §4.3): a client-held
+            // proof that matches none of the negotiated algorithms
+            // (RFC 9449 §5.1) is a flow error — the token is bound to
+            // one key, never re-keyed mid-flow (issue #404).
+            let proof = super::dpop::resource_proof_for(
                 host,
                 Some(dpop.key),
                 super::dpop::ProofRequest {
@@ -133,13 +137,19 @@ pub async fn fetch_nonce(
                     htu: endpoint,
                     access_token: None,
                     nonce: dpop_nonce.as_deref(),
+                    algorithms: dpop.algorithms,
                     rng: dpop.rng,
                     now_unix: dpop.now_unix,
                 },
             )
-            .await
-            {
-                headers.push(("DPoP".to_owned(), proof));
+            .await;
+            match proof {
+                Ok(Some(proof)) => headers.push(("DPoP".to_owned(), proof)),
+                // Neither side produced a proof: the nonce fetch goes
+                // without the DPoP header, and an issuer that requires
+                // it rejects on its own.
+                Ok(None) => {}
+                Err(err) => return Err(NonceError::EndpointFailed(err.to_string())),
             }
         }
         let sent = http

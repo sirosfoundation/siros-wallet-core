@@ -226,6 +226,10 @@ pub struct ParPushSpec<'a> {
     /// The JWS algorithm of the registered client key (`client_key_alg` at the flow start;
     /// ES256 when absent): the assertion's `alg` follows the key.
     pub client_key_alg: super::key_algorithm::KeyAlgorithm,
+    /// The wallet's key algorithms, most preferred first (#272): the
+    /// client-attestation PoP algorithms are negotiated from the AS
+    /// metadata at the push (issue #404).
+    pub key_preference: &'a super::key_algorithm::KeyPreference,
     /// The Rng port (the assertion's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
     /// The Clock port's now (the assertion's `iat` and `exp`).
@@ -249,12 +253,18 @@ pub async fn push_authorization_request_with_attestation(
     spec: &ParPushSpec<'_>,
     params: &[(String, String)],
 ) -> Result<String, ParError> {
+    // The negotiated client-attestation PoP algorithms (issue #404): the
+    // intersection of the AS's
+    // `client_attestation_pop_signing_alg_values_supported` and the
+    // wallet's preference, most preferred first.
+    let attestation_algorithms = spec.key_preference.attestation_pop_algorithms(as_metadata);
     let mut attestation = super::attestation::request_client_attestation(
         host,
         spec.flow_id,
         &as_metadata.issuer,
         spec.client_id,
         "",
+        &attestation_algorithms,
     )
     .await;
 
@@ -284,6 +294,7 @@ pub async fn push_authorization_request_with_attestation(
                     client_key_alg: spec.client_key_alg,
                     client_id: spec.client_id,
                     dpop: None,
+                    key_preference: spec.key_preference,
                     rng: spec.rng,
                     now_unix: spec.now_unix,
                 },
@@ -317,6 +328,7 @@ pub async fn push_authorization_request_with_attestation(
                     &as_metadata.issuer,
                     spec.client_id,
                     &challenge,
+                    &attestation_algorithms,
                 )
                 .await;
             }
@@ -509,6 +521,10 @@ pub struct CodeExchangeSpec<'a> {
     pub client_key_alg: super::key_algorithm::KeyAlgorithm,
     /// The wallet's client_id (the PoP `iss`).
     pub client_id: &'a str,
+    /// The wallet's key algorithms, most preferred first (#272): the DPoP
+    /// and client-attestation PoP algorithms are negotiated from the AS
+    /// metadata at the exchange (issue #404).
+    pub key_preference: &'a super::key_algorithm::KeyPreference,
     /// The authorization code the redirect answered.
     pub code: &'a str,
     /// The redirect_uri the authorization request named.
@@ -536,6 +552,11 @@ pub async fn exchange_authorization_code_with_attestation(
     as_metadata: &AsMetadata,
     spec: &CodeExchangeSpec<'_>,
 ) -> Result<TokenResponse, TokenError> {
+    // The negotiated algorithms (issue #404), computed once for the
+    // whole loop: the DPoP algorithms the client-held proof may use
+    // (RFC 9449 §5.1) and the client-attestation PoP algorithms.
+    let dpop_algorithms = spec.key_preference.dpop_algorithms(as_metadata);
+    let attestation_algorithms = spec.key_preference.attestation_pop_algorithms(as_metadata);
     // The client-auth state: the attestation the host supplied, and the
     // server's DPoP nonce once it demands one.
     let mut attestation = super::attestation::request_client_attestation(
@@ -544,6 +565,7 @@ pub async fn exchange_authorization_code_with_attestation(
         &as_metadata.issuer,
         spec.client_id,
         "",
+        &attestation_algorithms,
     )
     .await;
     let mut dpop_nonce: Option<String> = None;
@@ -572,6 +594,7 @@ pub async fn exchange_authorization_code_with_attestation(
                     client_key_alg: spec.client_key_alg,
                     client_id: spec.client_id,
                     dpop: spec.dpop,
+                    key_preference: spec.key_preference,
                     rng: spec.rng,
                     now_unix: spec.now_unix,
                 },
@@ -583,10 +606,13 @@ pub async fn exchange_authorization_code_with_attestation(
         };
 
         // The headers: the attestation pair, and a fresh DPoP proof
-        // per attempt (the client-held proof the host signs, else the
-        // engine-held key; a new `jti`, the current nonce).
+        // per attempt (a new `jti`, the current nonce).
         let mut headers = super::attestation::attestation_headers(attestation.as_ref());
-        if let Some(proof) = super::dpop::proof_for(
+        // The token request's proof — the flow's FIRST (RFC 9449 §4.2:
+        // this is the proof that establishes the DPoP binding): the
+        // client-held proof the host signed when it matches the
+        // negotiated algorithms, else the engine-held key's.
+        if let Some(proof) = super::dpop::token_proof_for(
             host,
             spec.dpop,
             super::dpop::ProofRequest {
@@ -596,6 +622,7 @@ pub async fn exchange_authorization_code_with_attestation(
                 htu: &as_metadata.token_endpoint,
                 access_token: None,
                 nonce: dpop_nonce.as_deref(),
+                algorithms: &dpop_algorithms,
                 rng: spec.rng,
                 now_unix: spec.now_unix,
             },
@@ -642,6 +669,7 @@ pub async fn exchange_authorization_code_with_attestation(
                     &as_metadata.issuer,
                     spec.client_id,
                     &challenge,
+                    &attestation_algorithms,
                 )
                 .await;
             }

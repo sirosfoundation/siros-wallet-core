@@ -63,13 +63,22 @@ pub enum AttestationError {
 /// attestation rather than failing the flow.
 ///
 /// `challenge` is the server-provided challenge when the AS demanded
-/// one; the host binds the fresh PoP to it.
+/// one; the host binds the fresh PoP to it. `algorithms` are the
+/// algorithms the AS's `client_attestation_pop_signing_alg_values_supported`
+/// names that the wallet can sign (issue #404): the PoP the host
+/// answers is checked against them before it is sent — a PoP whose
+/// `alg` names none of them (or whose `jwk`, when it carries one, is a
+/// key of another curve, RFC 7518 §6.2.1.1) is dropped with the whole
+/// pair, never forwarded for the AS to reject the request over. An
+/// empty list constrains nothing (an AS that publishes no list, a
+/// legacy host): the PoP passes as signed.
 pub async fn request_client_attestation(
     host: &dyn engine_ports::Host,
     flow_id: &str,
     audience: &str,
     client_id: &str,
     challenge: &str,
+    algorithms: &[super::key_algorithm::KeyAlgorithm],
 ) -> Option<ClientAttestation> {
     let result = host
         .request_attestation(AttestationParams {
@@ -77,10 +86,25 @@ pub async fn request_client_attestation(
             audience: audience.to_owned(),
             client_id: client_id.to_owned(),
             challenge: challenge.to_owned(),
+            algorithms: algorithms
+                .iter()
+                .map(|a| a.jose_name().to_owned())
+                .collect(),
         })
         .await
         .ok()?;
-    attestation_from(result)
+    let attestation = attestation_from(result)?;
+    // The PoP's algorithm against the negotiated list (issue #404): a
+    // mismatch drops the pair — the attestation is best-effort, and a
+    // PoP the AS would reject (draft-ietf-oauth-attestation-based-
+    // client-auth: the PoP signs with an algorithm the AS accepts) must
+    // not be sent at all. The `jwk` header member is the PoP's optional
+    // (the WIA's `cnf` names the key), so an absent one leaves the alg
+    // alone to match.
+    if super::dpop::check_proof(&attestation.pop, algorithms, false).is_err() {
+        return None;
+    }
+    Some(attestation)
 }
 
 /// The attestation pair from the host's answer — `None` when the host

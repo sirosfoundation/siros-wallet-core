@@ -590,6 +590,12 @@ pub struct DpopProofParams {
     pub access_token: String,
     /// The server-provided DPoP nonce, when one was demanded.
     pub nonce: String,
+    /// The JWS algorithms the proof may use (RFC 9449 §5.1), most
+    /// preferred first — the intersection of the authorization server's
+    /// `dpop_signing_alg_values_supported` and the wallet's preference.
+    /// Empty: unconstrained (an AS that publishes no list); a host whose
+    /// device key matches none of them refuses (#404).
+    pub algorithms: Vec<String>,
 }
 
 impl From<engine_ports::DpopProofParams> for DpopProofParams {
@@ -601,6 +607,7 @@ impl From<engine_ports::DpopProofParams> for DpopProofParams {
             htu: p.htu,
             access_token: p.access_token,
             nonce: p.nonce,
+            algorithms: p.algorithms,
         }
     }
 }
@@ -1006,6 +1013,13 @@ pub struct AttestationParams {
     pub client_id: String,
     /// The server-provided challenge, when the AS demanded one.
     pub challenge: String,
+    /// The JWS algorithms the PoP may use: the intersection of the
+    /// authorization server's
+    /// `client_attestation_pop_signing_alg_values_supported`
+    /// (draft-ietf-oauth-attestation-based-client-auth §5.1) and the
+    /// wallet's preference, most preferred first. Empty: unconstrained
+    /// (#404).
+    pub algorithms: Vec<String>,
 }
 
 impl From<AttestationParams> for engine_ports::AttestationParams {
@@ -1015,6 +1029,7 @@ impl From<AttestationParams> for engine_ports::AttestationParams {
             audience: p.audience,
             client_id: p.client_id,
             challenge: p.challenge,
+            algorithms: p.algorithms,
         }
     }
 }

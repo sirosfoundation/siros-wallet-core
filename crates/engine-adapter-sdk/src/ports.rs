@@ -293,6 +293,7 @@ impl engine_ports::Host for HostBridge {
             audience: params.audience,
             client_id: params.client_id,
             challenge: params.challenge,
+            algorithms: params.algorithms,
         };
         let answer = self
             .0

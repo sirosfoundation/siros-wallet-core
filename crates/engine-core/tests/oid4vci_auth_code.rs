@@ -4,6 +4,12 @@ use engine_core::oid4vci::types::AsMetadata;
 use engine_ports::HttpResponse;
 use engine_ports::{HttpClient, HttpError, HttpRequest, Rng};
 
+/// The wallet's default key preference (ES256 then ES384) as a
+/// borrowable static: the push and exchange specs carry it (#272's
+/// threading, #404's negotiation).
+static PREFERENCE: std::sync::LazyLock<engine_core::oid4vci::key_algorithm::KeyPreference> =
+    std::sync::LazyLock::new(engine_core::oid4vci::key_algorithm::KeyPreference::default);
+
 struct FakeRng;
 impl Rng for FakeRng {
     fn fill(&self, buf: &mut [u8]) -> bool {
@@ -52,6 +58,7 @@ fn test_as() -> AsMetadata {
         grant_types: vec!["authorization_code".to_owned()],
         authorization_response_iss_supported: None,
         dpop_signing_alg_values_supported: None,
+        client_attestation_pop_signing_alg_values_supported: None,
     }
 }
 
@@ -174,6 +181,7 @@ async fn the_par_push_carries_the_attestation_headers() {
             client_id: "client-1",
             client_key_kid: None,
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            key_preference: &PREFERENCE,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -272,6 +280,7 @@ async fn the_par_push_carries_the_private_key_jwt_assertion_with_the_registered_
             client_id: "client-1",
             client_key_kid: Some("client-key-1"),
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            key_preference: &PREFERENCE,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -335,6 +344,7 @@ async fn a_par_attestation_challenge_retries_once_with_the_fresh_challenge() {
             client_id: "client-1",
             client_key_kid: None,
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            key_preference: &PREFERENCE,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -385,6 +395,7 @@ async fn the_par_challenge_retry_happens_once() {
             client_id: "client-1",
             client_key_kid: None,
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            key_preference: &PREFERENCE,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -432,6 +443,7 @@ async fn the_code_exchange_carries_the_attestation_and_retries_the_challenge() {
             dpop_key_id: None,
             client_key_kid: None,
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+            key_preference: &PREFERENCE,
             client_id: "client-1",
             code: "code-1",
             redirect_uri: "https://wallet.example/cb",
@@ -684,6 +696,7 @@ async fn the_client_assertion_alg_follows_the_client_key() {
             client_id: "client-1",
             client_key_kid: Some("client-key-1"),
             client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384,
+            key_preference: &PREFERENCE,
             rng: &TestRng,
             now_unix: 1_000,
         },

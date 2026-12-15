@@ -160,6 +160,13 @@ pub struct NotificationContext {
     /// the notification proof carries it until the issuer demands a
     /// fresh one.
     pub dpop_nonce: Option<String>,
+    /// The DPoP algorithms negotiated with the authorization server
+    /// (RFC 9449 §5.1) — the intersection of its
+    /// `dpop_signing_alg_values_supported` and the wallet's preference,
+    /// most preferred first (issue #404): the client-held proof the
+    /// notification asks for must match them — the issuance's token is
+    /// bound to the key that proofed its token request (§4.3).
+    pub dpop_algorithms: Vec<super::key_algorithm::KeyAlgorithm>,
     /// The `notification_id` the issuer returned for this Credential
     /// Response (OID4VCI §8.3/§11): exactly one per response. Empty
     /// when the engine could not read it (an encrypted response read
@@ -192,6 +199,7 @@ impl NotificationContext {
         dpop_key: Option<dpop::DpopKey>,
         dpop_key_id: Option<String>,
         dpop_nonce: Option<String>,
+        dpop_algorithms: Vec<super::key_algorithm::KeyAlgorithm>,
         notification_id: Option<String>,
         session_id: String,
     ) -> Self {
@@ -203,6 +211,7 @@ impl NotificationContext {
             dpop_key,
             dpop_key_id,
             dpop_nonce,
+            dpop_algorithms,
             notification_id,
             session_id,
             expires_at_unix: 0,
@@ -422,6 +431,7 @@ impl Inner {
 /// response whose id it cannot read) would register a context with no
 /// id — the wallet's ids are accepted then; that path arrives with the
 /// encrypted-response relay.
+#[allow(clippy::too_many_arguments)] // the issuance completion's per-response context; the flow's DPoP algorithms ride beside the key they constrain (#404)
 pub fn register(
     ctx: &FlowContext,
     flow_id: &str,
@@ -430,6 +440,7 @@ pub fn register(
     response: &CredentialResponse,
     dpop_key: Option<&dpop::DpopKey>,
     dpop_key_id: Option<&str>,
+    dpop_algorithms: &[super::key_algorithm::KeyAlgorithm],
 ) -> serde_json::Value {
     let mut members = serde_json::json!({});
     let notification_id = response.notification_id.clone().filter(|id| !id.is_empty());
@@ -451,6 +462,7 @@ pub fn register(
             dpop_key.cloned(),
             dpop_key_id.map(str::to_owned),
             token.dpop_nonce.clone(),
+            dpop_algorithms.to_vec(),
             notification_id.clone(),
             session_id,
         ),
@@ -717,7 +729,14 @@ async fn forward(
             // (RFC 9449 §4.2): the wallet signs exactly this, whatever
             // the request itself goes to.
             let htu = strip_query_fragment(&context.endpoint);
-            let proof = dpop::proof_for(
+            // A resource request's proof (RFC 9449 §4.3): a client-held
+            // proof that matches none of the negotiated algorithms
+            // (RFC 9449 §5.1) must not reach the issuer — the issuance's
+            // token is bound to the key that proofed its token request,
+            // never re-keyed mid-flow (issue #404). The id stays unspent
+            // only when nothing was sent (#528): the mismatch is
+            // deterministic, so it is treated as the send's failure.
+            let proof = match dpop::resource_proof_for(
                 ctx.host().as_ref(),
                 context.dpop_key.as_ref(),
                 dpop::ProofRequest {
@@ -727,11 +746,22 @@ async fn forward(
                     htu: &htu,
                     access_token: Some(&context.access_token),
                     nonce: nonce.as_deref(),
+                    algorithms: &context.dpop_algorithms,
                     rng: ctx.rng().as_ref(),
                     now_unix: ctx.clock().now_unix(),
                 },
             )
-            .await;
+            .await
+            {
+                Ok(proof) => proof,
+                Err(_) => {
+                    return if attempt == 0 {
+                        ForwardOutcome::NotSent
+                    } else {
+                        ForwardOutcome::Failed
+                    };
+                }
+            };
             match proof {
                 Some(proof) => headers.push(("DPoP".to_owned(), proof)),
                 None => {
