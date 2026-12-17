@@ -89,7 +89,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",
@@ -207,7 +209,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",
@@ -323,7 +327,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",
@@ -542,7 +548,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",
@@ -670,7 +678,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",
@@ -820,7 +830,9 @@
           },
           {
             "name": "siros-credman",
-            "features": []
+            "features": [
+              "android"
+            ]
           },
           {
             "name": "siros-i18n",

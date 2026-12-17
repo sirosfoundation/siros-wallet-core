@@ -508,6 +508,61 @@ fn a_ts12_payment_emits_a_payment_entry() {
     });
 }
 
+/// CS-12 §8.1 on the Android matcher ABI. A level 2 host cannot show the payment's
+/// security hint. A9 requires the wallet's UI for the transaction at every level.
+#[test]
+fn the_android_picker_reports_an_omitted_payment_hint() {
+    use siros_credman::Presentable;
+    use siros_credman::android::Picker;
+    use siros_credman::android::abi::{DelegationType, EntryKind, EntrySet, SetSink};
+    use siros_openid4vp::ids::CredentialId;
+
+    struct PaymentHost(u32, usize);
+    impl SetSink for PaymentHost {
+        fn add_entry_set<K: EntryKind>(&mut self, set: &EntrySet<'_, K>) {
+            for entry in set.slots().flat_map(|slot| slot.alternatives()) {
+                let metadata: Value =
+                    serde_json::from_str(entry.metadata(self.0).as_str()).expect("metadata");
+                assert_eq!(metadata["host_level"], self.0);
+                assert_eq!(metadata["display_skipped"], self.0 < 3);
+                assert_eq!(metadata["data"]["display_complete"], self.0 >= 3);
+                assert_eq!(metadata["data"]["wallet_ui_required"], true);
+                assert_eq!(entry.delegation(), Some(DelegationType::NoDelegation));
+                self.1 += 1;
+            }
+        }
+    }
+
+    let registry = we_build_registry().expect("the WE BUILD build");
+    let payload = dc_api_payload(PAYMENT, &x509_hash(&leaf()));
+    let mut metadata: Value = serde_json::from_str(METADATA).expect("metadata");
+    metadata["transaction_data_types"]["urn:eudi:sca:payment:1"]["ui_labels"]["security_hint"] =
+        json!([{"lang": "en", "value": "Check the amount before paying."}]);
+    let card = held_under(&metadata.to_string());
+    matched_by(&payload, &card, &registry, &host(), |matched, request| {
+        let env = english();
+        let context = own_modules(&env, AMOUNTS);
+        let consent = Consent::of(matched).expect("consent");
+        let views = Views::of(matched, &env, context).expect("views");
+        let plans = ConsentPlans::of(matched, &views, &consent, &env).expect("plans");
+        let display = display(&plans, Choice::First, &[]).expect("display");
+        let keys = [CredentialId::parse("card").expect("id")];
+        let picker = Picker {
+            display: &display,
+            context,
+            request,
+            presentable: Presentable(&keys),
+        };
+        for level in [2, 3, 7] {
+            let mut host = PaymentHost(level, 0);
+            picker
+                .send_to(&mut host, level, |_| Some(&[1]))
+                .expect("offer");
+            assert_eq!(host.1, 1);
+        }
+    });
+}
+
 /// PaSO View §3 through TS12's `payee.logo`: phase 2 fetches a displayed https logo, whose content
 /// must meet its `payee.logo#integrity`; a logo failing it falls back, and the profile informed of
 /// it offers the credential no more. A 1x1 PNG (ISO/IEC 15948), in [`PAYMENT`].

@@ -19,6 +19,8 @@
 
 siros_explain::scope!("credman");
 
+#[cfg(feature = "android")]
+pub mod android;
 mod cluster;
 mod delegation;
 mod display;

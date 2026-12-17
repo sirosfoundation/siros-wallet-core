@@ -11,10 +11,14 @@ readme = "README.md"
 publish = false
 
 [features]
+# Typed Android host calls in the matcher and selection checks in its wallet.
+android = ["dep:android-credman"]
 # The registration writer, which the wallet links: it compiles the wallet's context.
 register = ["siros-i18n/write"]
 
 [dependencies]
+# The typed entry sets and versioned host ABI from the Android Wasm matcher.
+android-credman = { optional = true, git = "https://github.com/sirosfoundation/siros-dc-matcher", rev = "baefbfc419a1a01b275afee05d20906fd2e06ead" }
 siros-openid4vp = { workspace = true, features = ["match"] }
 siros-explain = { workspace = true }
 # General_Category, which a field's cut reads; siros-openid4vp links the same data.

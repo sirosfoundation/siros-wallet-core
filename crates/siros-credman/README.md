@@ -187,3 +187,37 @@ once, and each part of the shape its source gives it: a message's declarations, 
 variables read, selectors and markup, and a held text's spans among them. The wallet's
 `Context::check` test checks its wording's NFC. The reader trusts what the writer checks, and
 refuses whatever would take a read past the blob, whoever wrote it.
+
+## Android matcher and wallet
+
+Enable the `android` feature for the typed entry-set API. The matcher uses
+[the SIROS Android ABI](https://github.com/sirosfoundation/siros-dc-matcher/tree/baefbfc419a1a01b275afee05d20906fd2e06ead/crates/android-credman)
+through `siros_credman::android::abi`. The wallet keeps the same request, origin, locale and
+registration settings when rebuilding the consent plans. It supplies current key eligibility.
+
+```rust,ignore
+// Matcher on Wasm. Resolve icons from the registration.
+use siros_credman::android::{Picker, abi::Host};
+let picker = Picker { display: &display, context, request: &request, presentable };
+picker.send(&Host::connect(), |icon| assets.get(icon))?;
+
+// Wallet inside Android's full-delegation service. Preserve the platform's
+// (entry ID, metadata JSON) pair for every slot, in order.
+let set = rebuilt_display.set(set_index)?;
+let selected = set.select_background(&request, current_presentable, &pairs)?;
+let record_ids = selected.ids();
+```
+
+With no background service, pass `Presentable(&[])` and open the wallet for consent.
+Use the platform's trusted invocation mode to distinguish the service from the Activity.
+In the Activity use `DisplaySet::select` for preselection and collect consent in the wallet.
+Keep the opaque record IDs intact. A stored credential number cannot identify a consent option.
+
+- The ABI supplies `host_level` and `display_skipped` for text a host level cannot show.
+- `data.display_complete` also covers clipping before the ABI, including images represented
+  as text fields. `data.set` and `data.slot` are zero-based positions.
+- `data.wallet_ui_required` applies to the whole set. Full delegation requires level 7 or
+  higher, settled choices, presentable credentials, complete display and no transaction data.
+- The flags describe what the matcher could send. Only a trusted platform selection can
+  supply consent. The wallet rechecks the IDs, metadata and local facts. Reject a failed
+  background check with `access_denied` and require foreground review before signing.

@@ -74,6 +74,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "android-credman"
+version = "0.1.0"
+source = "git+https://github.com/sirosfoundation/siros-dc-matcher?rev=baefbfc419a1a01b275afee05d20906fd2e06ead#baefbfc419a1a01b275afee05d20906fd2e06ead"
+dependencies = [
+ "android-credman-sys",
+ "c8str",
+]
+
+[[package]]
+name = "android-credman-sys"
+version = "0.1.0"
+source = "git+https://github.com/sirosfoundation/siros-dc-matcher?rev=baefbfc419a1a01b275afee05d20906fd2e06ead#baefbfc419a1a01b275afee05d20906fd2e06ead"
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -563,6 +577,12 @@ dependencies = [
  "bytes",
  "either",
 ]
+
+[[package]]
+name = "c8str"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97a407440c9adcc134ae4dc48cfd082fc5d5e8742c8876b55149071d349b9905"
 
 [[package]]
 name = "calendrical_calculations"
@@ -4839,6 +4859,7 @@ dependencies = [
 name = "siros-credman"
 version = "0.1.0"
 dependencies = [
+ "android-credman",
  "icu_properties",
  "siros-credman",
  "siros-explain",
