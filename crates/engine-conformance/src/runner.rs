@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use engine_core::runtime::FlowHandler;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -106,6 +107,21 @@ impl Report {
 /// service configured to grant the `flows` capability, the runtime
 /// with both flow families registered, and the scripted world's ports.
 pub fn run_vector(vector: &VectorFile) -> Verdict {
+    run_with(
+        vector,
+        Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+            engine_oid4vp::PdpTrust,
+        )))),
+    )
+}
+
+/// Run a WMP server transcript against the handler registered by engine-adapter-server.
+/// Select the deployment before reading the scenario. A failed step stays a failure.
+pub fn run_server_vector(vector: &VectorFile) -> Verdict {
+    run_with(vector, Arc::new(engine_oid4vp_legacy::Oid4vpFlow))
+}
+
+fn run_with(vector: &VectorFile, presentation: Arc<dyn FlowHandler>) -> Verdict {
     // The go-observed sunset, for both kinds: a vector past its review
     // date refuses to gate unless it carries a written reason. Every
     // go-observed vector carries `review_by` (the vectors repository's
@@ -137,7 +153,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
         VectorKind::Rpc {
             input,
             expected_error,
-        } => return run_rpc_vector(vector, input, expected_error),
+        } => return run_rpc_vector(vector, input, expected_error, presentation),
         VectorKind::Transcript { script } => script,
     };
     // The capability gate: a vector that requires what the runner does
@@ -258,9 +274,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
             "register the credential_notification family: {err}"
         ));
     }
-    if let Err(err) = runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
-        engine_oid4vp::PdpTrust,
-    ))))) {
+    if let Err(err) = runtime.register(presentation) {
         return Verdict::Fail(format!("register the oid4vp family: {err}"));
     }
     if let Err(reason) = runtime_slot.set(runtime) {
@@ -652,8 +666,13 @@ fn days_since_epoch(date: &str) -> Result<u64, String> {
 /// presence and value (extra members allowed). A setup naming a state
 /// this runner cannot build does not run the vector and reports what it
 /// lacks (the contract's own sentence).
-fn run_rpc_vector(vector: &VectorFile, input: &Value, expected: &Value) -> Verdict {
-    match rpc_verdict(vector, input, expected) {
+fn run_rpc_vector(
+    vector: &VectorFile,
+    input: &Value,
+    expected: &Value,
+    presentation: Arc<dyn FlowHandler>,
+) -> Verdict {
+    match rpc_verdict(vector, input, expected, presentation) {
         Ok(verdict) => verdict,
         Err(reason) => Verdict::Fail(reason),
     }
@@ -721,7 +740,12 @@ fn records<T: serde::de::DeserializeOwned>(
 
 /// The verdict of one JSON-RPC vector: `Ok` with the verdict the run
 /// reached, `Err` with the reason the vector fails.
-fn rpc_verdict(vector: &VectorFile, input: &Value, expected: &Value) -> Result<Verdict, String> {
+fn rpc_verdict(
+    vector: &VectorFile,
+    input: &Value,
+    expected: &Value,
+    presentation: Arc<dyn FlowHandler>,
+) -> Result<Verdict, String> {
     let setup = world_setup(vector)?;
     let now_unix = setup_integer(setup, "time", Value::as_i64)?;
     // The correlation: the engine answers only a request, which carries
@@ -978,9 +1002,7 @@ fn rpc_verdict(vector: &VectorFile, input: &Value, expected: &Value) -> Result<V
         ))
         .map_err(|err| format!("register the credential_notification family: {err}"))?;
     runtime
-        .register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
-            engine_oid4vp::PdpTrust,
-        )))))
+        .register(presentation)
         .map_err(|err| format!("register the oid4vp family: {err}"))?;
     runtime_slot.set(runtime)?;
 

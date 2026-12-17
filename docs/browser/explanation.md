@@ -1,7 +1,7 @@
 # How the browser engine works
 
 This page explains the two routes through the package, how the engine shares the work with your
-app, which presentation flow runs, and why. The words in *italics* are defined in
+app, and how the presentation core handles each request. The words in *italics* are defined in
 the [glossary](#glossary).
 
 ## Your app and the engine
@@ -100,20 +100,13 @@ where it stopped. A session may have expired by then, and the page then opens a 
 authorization answer's `state` names the waiting flow, and the engine moves the flow into the new
 session.
 
-## Two presentation flows
+## The presentation core
 
-The engine holds two implementations of OpenID4VP.
+The core runs OpenID4VP 1.0, matches the query, builds the consent screens and the response,
+and checks the wallet's signatures. To present, supply `wallet`, `coreConsent`, `authentication`
+and `act`. A page that only issues credentials can omit all four.
 
-- The **standard flow** runs OpenID4VP 1.0 on the *core*, the presentation library of this
-  repository. It follows the high-assurance profile, *HAIP*. The core matches the query, builds
-  the consent screens and the response, and checks every signature of your keys.
-- The **legacy flow** is the earlier implementation. It hands the matching, the consent and the
-  presentation to your page's `match`, `consent` and `vp` callbacks.
-
-The standard flow runs when your host gives its four callbacks: `wallet`, `coreConsent`,
-`authentication` and `act`. A host without them runs every presentation on the legacy flow.
-
-The standard flow serves:
+The core serves these requests and response modes.
 
 - a signed Request Object by reference, signed under ES256, from a verifier that an X.509
   certificate or a DID identifies;
@@ -121,20 +114,13 @@ The standard flow serves:
   client identifier prefix;
 - a response by `direct_post` or `direct_post.jwt`, or through the Digital Credentials API.
 
-The legacy flow serves the requests outside that set, such as:
-
-- a signature under ES384, ES512 or EdDSA;
-- a verifier identified by a verifier attestation or by OpenID Federation;
-- a response in the `fragment` or `query` mode;
-- a `zkp_req` query, on a host without `seed` and `prove`.
-
-The engine reads a request on the standard flow first. A request outside the set restarts on the
-legacy flow before any reply leaves and before any question to the user. The progress step
-`legacy_path` names the reason. Every other refusal of the standard flow is final.
+The core refuses unsupported requests, including `fragment` and `query` responses.
+Every request uses the same protocol checks. The host supplies `seed` and `prove` for
+`zkp_req` in addition to the four presentation callbacks.
 
 ## Consent before any response
 
-On the standard flow, no reply leaves the wallet without the user's act:
+The user's actions determine what the verifier receives.
 
 - A presentation leaves only after the user consents on your screens, and after the
   authentication that the presentation needs.
@@ -146,13 +132,6 @@ The hold serves the user's privacy. Without it, a verifier could probe the walle
 leaves at once tells the verifier which credentials the wallet holds. The design follows OpenID4VP
 1.0 §15.4.1 and §15.9.2, and RFC 9700 §4.11.2.
 
-The restart onto the legacy flow comes before any reply. With the four standard-flow callbacks,
-three refusals of the legacy flow also wait for the user's `act`:
-
-- the refusal of the registration policy;
-- the refusal of the consent policy;
-- a query that no credential matches.
-
 ## Trust
 
 The engine asks your page each trust question. It decides none itself.
@@ -163,7 +142,7 @@ The engine asks your page each trust question. It decides none itself.
 - **Verifiers.** Before it answers a request, the engine authenticates the verifier by its client
   identifier prefix, and asks your PDP about it. An untrusted verifier has its request refused.
 - **Trusted authorities.** A verifier's *DCQL* query may name the authorities it accepts. The
-  standard flow matches them against facts that `registerCredential` computed from your issuers'
+  core matches them against facts that `registerCredential` computed from your issuers'
   trust store.
 
 Your app keeps the trust decision because trust is a deployment's policy. Each deployment decides
@@ -171,8 +150,8 @@ whom to trust, and the same engine serves all of them.
 
 ### The holder-signature check
 
-Your page signs each presentation with the credential's key. On the standard flow, the engine
-then verifies the signature under the holder key that the credential binds. A signature that
+Your page signs each presentation with the credential's key. The engine then
+verifies the signature under the holder key that the credential binds. A signature that
 does not verify ends the flow before any presentation leaves. `registerCredential` refuses a bound
 credential whose holder key the check cannot read.
 

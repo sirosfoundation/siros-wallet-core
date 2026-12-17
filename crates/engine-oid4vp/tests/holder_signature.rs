@@ -13,7 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
     context, link, ok, payload, pid_query, signed_object, start, verifier_key, wallet, wallet_of,
-    Acts, Http, Legacy, Log, Signer, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    Acts, Http, Log, Signer, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_ports::WalletResult;
@@ -195,15 +195,10 @@ async fn presented(
         WalletHost::new(Arc::clone(&log), Some(wallet), Acts::Return).signing(Arc::clone(signs));
     let host = Arc::new(if forges { host.forging() } else { host });
     let sink = Arc::new(Sink::default());
-    let legacy = Arc::new(Legacy::default());
     let ctx = context(host, Arc::clone(&http), Arc::clone(&sink));
-    let ended = common::flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await;
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    let ended = common::flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await;
     let outcome = match ended {
         Ok(_) => sink
             .completion()

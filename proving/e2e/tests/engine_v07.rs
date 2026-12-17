@@ -66,11 +66,7 @@ async fn an_engine_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
             &vector,
         )
         .await;
-        assert_eq!(
-            *run.legacy.starts.lock().unwrap(),
-            0,
-            "{name}: the core path"
-        );
+        assert!(run.sink.progress("legacy_path").is_empty(), "{name}");
         assert_eq!(
             run.asks().last().map(String::as_str),
             Some("ask proof nym"),
@@ -114,7 +110,7 @@ async fn an_engine_host_that_proves_presents_an_item_layout_pid_on_the_core_path
             .expect("the answer encodes")
     });
     let run = run(Arc::clone(&log), nym_host(&log, &pid, Some(prove)), &pid).await;
-    assert_eq!(*run.legacy.starts.lock().unwrap(), 0, "the core path");
+    assert!(run.sink.progress("legacy_path").is_empty());
     assert_eq!(
         run.asks(),
         [

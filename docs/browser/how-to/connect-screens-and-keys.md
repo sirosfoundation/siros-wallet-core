@@ -82,8 +82,7 @@ WebCrypto's ECDSA signature is R ‖ S, the form that ES256 needs.
 
 ## 3. Connect the consent screens
 
-Give all four of `wallet`, `coreConsent`, `authentication` and `act`. Presentations then run on
-the standard flow.
+Supply `wallet`, `coreConsent`, `authentication` and `act` together to enable OpenID4VP.
 
 1. In `wallet`, answer the credentials your wallet holds, and your wording. Follow
    [Register the credentials your wallet holds](register-credentials.md) for the credentials.
@@ -128,24 +127,7 @@ export const consent: Pick<WalletHost, "wallet" | "coreConsent" | "authenticatio
 };
 ```
 
-## 4. Answer the requests outside the standard flow
-
-Some requests run on the legacy flow, which asks `match`, `consent` and `vp`. Choose one option:
-
-- To serve them, give all three. `vp` builds the presentation with your keys.
-- To refuse them, decline in `match`. The verifier receives `access_denied`.
-
-```ts
-import type { WalletHost } from "@sirosfoundation/siros-wallet-core";
-
-export const legacy: Pick<WalletHost, "match" | "consent" | "vp"> = {
-  match: async () => Promise.reject({ declined: true }),
-  consent: async () => ({ consented: false }),
-  vp: async () => ({ refusal: { code: "access_denied" } }),
-};
-```
-
-## 5. Receive credentials
+## 4. Receive credentials
 
 Give `txCode` and `openAuthorization`.
 
@@ -171,7 +153,7 @@ export const issuance: Pick<WalletHost, "txCode" | "openAuthorization"> = {
 An authorization server returns to your page in a new page load. Follow
 [Resume a flow after a page reload](resume-after-reload.md).
 
-## 6. Build the engine
+## 5. Build the engine
 
 Combine the parts into one host, and build the engine with your trust decisions and your storage.
 
@@ -182,7 +164,6 @@ import type { EngineHttpRequest, EngineHttpResponse, FlowStash, TrustPdp, Wallet
 declare function engineFetch(request: EngineHttpRequest): Promise<EngineHttpResponse>;
 declare const keys: Pick<WalletHost, "sign" | "signingKey">;
 declare const consent: Pick<WalletHost, "wallet" | "coreConsent" | "authentication" | "act">;
-declare const legacy: Pick<WalletHost, "match" | "consent" | "vp">;
 declare const issuance: Pick<WalletHost, "txCode" | "openAuthorization">;
 declare const pdp: TrustPdp;
 declare const kv: FlowStash;
@@ -190,7 +171,7 @@ declare function onFlowMessage(message: unknown): void;
 
 const engine = new WasmEngine({
   fetch: engineFetch,
-  host: { ...keys, ...consent, ...legacy, ...issuance },
+  host: { ...keys, ...consent, ...issuance },
   pdp,
   kv,
   onNotification: (text) => onFlowMessage(JSON.parse(text)),

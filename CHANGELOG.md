@@ -5,6 +5,17 @@ All notable changes to this workspace. The format follows
 
 ## [Unreleased]
 
+### Presentation migration
+
+- **Breaking for browser and native presentations.** Use the wallet, core consent,
+  authentication and user action callbacks. An issuance-only host can keep using its existing
+  constructor. Missing capabilities and unsupported requests end on the shared engine. This
+  supersedes the earlier restart entries below. The server and headless holder keep their
+  separately registered WMP implementation.
+- `siros-credman/android` connects the typed Android matcher ABI to the same consent plans.
+  Preserve the returned record IDs and metadata per slot. Background selection checks host
+  omissions, clipping, transaction data and current credential eligibility.
+
 ### Deployment
 
 - engine-adapter-server refuses to start when `ENGINE_METADATA_TYPE`, or `metadata_type` in the

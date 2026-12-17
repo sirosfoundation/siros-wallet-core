@@ -163,7 +163,8 @@ pub fn load_from(repository: &Path) -> Result<Vec<script::VectorFile>, String> {
 }
 
 /// Runs every vector of the repository at [`repository`] against the
-/// engine, returning the report.
+/// WMP server deployment, returning the report. The pinned VP transcripts use the
+/// match, consent and presentation ports of that deployment.
 ///
 /// # Errors
 ///
@@ -172,7 +173,7 @@ pub fn run_all() -> Result<runner::Report, String> {
     let vectors = load()?;
     let mut report = runner::Report::default();
     for vector in &vectors {
-        let verdict = runner::run_vector(vector);
+        let verdict = runner::run_server_vector(vector);
         report.record(&vector.id, &vector.provenance, verdict);
     }
     Ok(report)

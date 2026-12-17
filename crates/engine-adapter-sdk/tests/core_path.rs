@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use engine_adapter_sdk::engine::{create_engine_with_presentation, EngineConfig, WmpEngine};
+use engine_adapter_sdk::engine::{
+    create_engine, create_engine_with_presentation, EngineConfig, WmpEngine,
+};
 use engine_adapter_sdk::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, CredentialSelectionParams,
     CredentialSelectionResult, DpopProofParams, DpopProofResult, EntitlementDecision,
@@ -286,17 +288,67 @@ fn request_object() -> String {
 }
 
 /// One JSON-RPC request over the transport, answered as a JSON value.
-fn request(engine: &WmpEngine, id: &str, method: &str, params: Value) -> Value {
+fn rpc(engine: &WmpEngine, id: &str, method: &str, params: Value) -> Value {
     let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     let answer = engine
         .send(serde_json::to_vec(&message).expect("the message serializes"))
         .expect("the engine answers")
         .expect("a request answers a reply");
-    let answer: Value = serde_json::from_slice(&answer).expect("the answer is JSON-RPC");
+    serde_json::from_slice(&answer).expect("the answer is JSON-RPC")
+}
+
+/// One successful request's result.
+fn request(engine: &WmpEngine, id: &str, method: &str, params: Value) -> Value {
+    let answer = rpc(engine, id, method, params);
     if let Some(error) = answer.get("error") {
         panic!("the engine refused {method}: {error}");
     }
     answer["result"].clone()
+}
+
+/// A session without a PresentationHost can issue credentials. OpenID4VP requires
+/// a registered wallet before even fetching a one-use Request Object (design §10.4).
+#[test]
+fn an_engine_without_a_wallet_refuses_before_contacting_the_verifier() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(VerifierHttp {
+            object: request_object(),
+            sent: Arc::clone(&sent),
+        }),
+        Box::new(AppHost),
+        Some(Box::new(TrustingPdp)),
+        None,
+    )
+    .expect("the engine");
+    let session = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        json!({
+            "wmp":{"version":"0.1"},
+            "capabilities_offered":{"flows":{"max_concurrent":16}},
+            "security":{"mode":"tls"}
+        }),
+    );
+    let response = rpc(
+        &engine,
+        "2",
+        "wmp.flow.start",
+        json!({
+            "wmp":{"version":"0.1","session_id":session["wmp"]["session_id"]},
+            "flow_id":"requires-wallet",
+            "flow_type":"oid4vp",
+            "params":link()
+        }),
+    );
+    assert_eq!(response["error"]["code"], -31006, "{response}");
+    assert_eq!(
+        response["error"]["data"]["reason"],
+        "request_wallet unavailable"
+    );
+    assert!(sent.lock().expect("sent").is_empty());
 }
 
 /// What a presentation left: its completion, and the app's requests.

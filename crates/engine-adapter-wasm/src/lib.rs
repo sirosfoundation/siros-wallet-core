@@ -63,9 +63,9 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   timeout_ms}`. `purpose` names a `FetchPurpose` variant, such as `"RequestObject"`.
 ///   `redirects` is `"none"`, or `"max:N"` for at most N hops. The request's and the answer's
 ///   headers are flat `[name, value, ...]` arrays, and each body is an array of bytes.
-/// - `host`: `{sign, match, consent, txCode, openAuthorization, vp, dpopProof, attestation}`, the
-///   sub-flows, each `(params) -> Promise<answer>` in engine-ports' serde shapes. The optional
-///   members:
+/// - `host`: the wallet callbacks, each `(params) -> Promise<answer>` in engine-ports'
+///   serde shapes. Provide `sign` plus the callbacks your flows require, including
+///   `txCode`, `openAuthorization`, `dpopProof` and `attestation` for issuance.
 ///   - `signingKey` (`{flow_id, key_id?, fresh, algorithm} -> Promise<{jwk}>`): the public JWK,
 ///     with its `kid`, for the proof headers; `fresh` asks for a new key, the batch rule;
 ///   - `responseEncryptionKey` and `decryptCredentialResponse`: the client-held response
@@ -82,12 +82,12 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///     credential_type, entries} -> Promise<{values: [{entry, value}]}>`): the values of the
 ///     `to_issuer` auxiliary data;
 ///   - the presentation core's asks `wallet`, `coreConsent`, `authentication` and `act`, all four
-///     or none. A page without them runs every presentation on `main`'s path;
+///     or none. Without them `oid4vp` returns `-31006` with the reason
+///     `request_wallet unavailable`. Issuance remains available.
 ///   - `seed` (`{flow_id, credential_id} -> Promise<{secret_seed}>`) and `prove` (`{flow_id,
 ///     credential_id, job} -> Promise<{answer}>`): the `zkp_req` format's asks, `job` and
 ///     `answer` on siros-zkp-catalogues' wire in base64url, both or neither, and only beside the
-///     core path's four. A page without them runs a request with a `zkp_req` query on `main`'s
-///     path.
+///     core's four callbacks. A proof request requires both `seed` and `prove`.
 ///
 ///   A partial set fails the construction, naming the members it lacks.
 ///
@@ -159,7 +159,7 @@ impl WasmEngine {
                 )
                 .map_err(|reason| JsValue::from_str(reason.as_str()))?;
                 // The wording of the presentation core's screens, when the page gives it:
-                // `{locales, sources}`. Without it the mini host runs `main`'s path.
+                // `{locales, sources}`. The mini host needs it to present.
                 let wording = member(&config, "wording")?;
                 let mini = if wording.is_undefined() || wording.is_null() {
                     mini

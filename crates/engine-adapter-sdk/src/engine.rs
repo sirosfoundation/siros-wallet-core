@@ -120,10 +120,8 @@ pub struct EngineConfig {
     /// The concurrent-flow limit the engine advertises in its `flows`
     /// capability.
     pub max_concurrent_flows: u64,
-    /// The presentation consent check's mode (`warn`, `enforce`,
-    /// `off`): how a match answer that does not fit the DCQL query it
-    /// was sent is treated. The empty value is warn; any other value
-    /// fails the construction, as the Go engine refuses it at startup.
+    /// Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+    /// The presentation core always validates the selected consent options.
     pub consent_check: String,
 }
 
@@ -156,6 +154,11 @@ impl Default for EngineConfig {
 /// - `issuance` (optional): the asks of a key attestation, a holder
 ///   commitment and auxiliary data. `None` answers each `Unsupported`.
 ///
+/// Use this constructor for issuance and notifications. For OpenID4VP choose
+/// [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+/// `oid4vp` without a presentation host returns `-31006` with the reason
+/// `request_wallet unavailable` before the engine contacts the verifier.
+///
 /// # Errors
 ///
 /// [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
@@ -175,7 +178,7 @@ pub fn create_engine(
 /// Creates the engine as [`create_engine`] does, with `presentation`
 /// answering the presentation core's asks: the wallet's credentials, the
 /// core consent, the End-User's authentication and the act on a held
-/// error. An engine without it runs every presentation on `main`'s path.
+/// error. The core matches credentials and builds every presentation.
 ///
 /// # Errors
 ///

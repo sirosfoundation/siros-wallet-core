@@ -226,9 +226,9 @@ pub struct JsHost {
     /// `sign(params) -> Promise<{signature}>`: the key proofs, the client assertion, and the core
     /// path's presentations.
     pub sign: js_sys::Function,
-    /// `match(params) -> Promise<{selections}>` of `main`'s path.
+    /// `match(params) -> Promise<{selections}>` retained for host compatibility. The presentation core never calls it.
     pub r#match: Option<js_sys::Function>,
-    /// `consent(params) -> Promise<{consented}>` of `main`'s path.
+    /// `consent(params) -> Promise<{consented}>` retained for host compatibility. The presentation core never calls it.
     pub consent: Option<js_sys::Function>,
     /// `txCode({flow_id}) -> Promise<string>`: the pre-authorized grant's transaction code.
     pub tx_code: Option<js_sys::Function>,
@@ -237,7 +237,7 @@ pub struct JsHost {
     /// presentation flow, it is the `redirect_uri` that the Verifier answered. `flow_id` names
     /// the flow.
     pub open_authorization: Option<js_sys::Function>,
-    /// `vp(params) -> Promise<{vp_token, refusal?}>` of `main`'s path.
+    /// `vp(params) -> Promise<{vp_token, refusal?}>` retained for host compatibility. The presentation core never calls it.
     pub vp: Option<js_sys::Function>,
     /// `dpopProof(params) -> Promise<{proof}>`. Without an answer, the engine's DPoP key signs.
     pub dpop_proof: Option<js_sys::Function>,
@@ -283,9 +283,8 @@ pub struct JsHost {
     /// Credential Auxiliary Data entries, such as nym_auth's `psc` commitment. Absent, the
     /// wallet sends no optional entry, and a required one fails the configuration.
     pub auxiliary_data: Option<js_sys::Function>,
-    /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
-    /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
-    /// presentation on `main`'s path.
+    /// The callbacks required for OpenID4VP, each `(params) -> Promise<answer>`.
+    /// An issuance-only page can omit the entire set.
     pub presentation: PresentationCallbacks,
 }
 
@@ -293,7 +292,7 @@ pub struct JsHost {
 /// whole or not at all.
 #[derive(Default)]
 pub struct PresentationCallbacks {
-    /// The core path's asks; `None` runs every presentation on `main`'s path.
+    /// An absent set makes `request_wallet` return [`HostError::Unsupported`].
     pub core: Option<CoreAsks>,
 }
 

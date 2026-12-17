@@ -167,7 +167,7 @@ declare class ZkpPresenter {
 }
 ```
 
-The engine's standard flow builds the presentation, and asks the page's `prove` callback for the
+The presentation core builds the presentation, and asks the page's `prove` callback for the
 proof alone. [A page that builds the presentation itself](../explanation.md#choose-how-your-wallet-uses-the-package) uses these steps:
 
 1. `ZkpPresenter.prepare(input)` prepares the answer to one `zkp_req` credential query.

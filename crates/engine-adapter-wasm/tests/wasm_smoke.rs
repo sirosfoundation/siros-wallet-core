@@ -917,9 +917,8 @@ fn did_request_object() -> (String, serde_json::Value) {
     (jwt, public)
 }
 
-/// The page of the G2 rows: the Verifier's endpoints behind its fetch, a host whose `match`
-/// records the ask, and a PDP whose `resolve` answers `resolution` (JS text, or none). Each
-/// callback records into `globalThis[record + "-…"]`.
+/// The page has an empty wallet and dismisses any held reply. The PDP answers
+/// `resolution` through the page's `resolve` callback. Record the completion and each effect.
 fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
     let fetch = js_sys::Function::new_with_args(
         "request",
@@ -927,6 +926,7 @@ fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
             r#"
         const bytes = (text) => Array.from(new TextEncoder().encode(text));
         if (request.url === "{VERIFIER_REQUEST}") {{
+            globalThis["{record}-fetch"] = request.url;
             return Promise.resolve({{ status: 200,
                 headers: ["content-type", "application/oauth-authz-req+jwt"], body: bytes("{jwt}") }});
         }}
@@ -941,20 +941,62 @@ fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
     let config = config();
     js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
     let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
-    let r#match = js_sys::Function::new_with_args(
-        "params",
+    let wallet = serde_json::json!({
+        "credentials": [],
+        "wording":{"locales":["en"],"sources":siros_testkit::render::Language::English.sources()}
+    });
+    let callbacks = [
+        ("wallet", format!("return Promise.resolve({wallet});")),
+        (
+            "act",
+            format!(
+                r#"globalThis["{record}-act"] = ask.error; return Promise.resolve({{act:"dismiss"}});"#
+            ),
+        ),
+        (
+            "authentication",
+            "throw Error('unexpected authentication');".to_owned(),
+        ),
+        (
+            "coreConsent",
+            "throw Error('unexpected consent');".to_owned(),
+        ),
+        (
+            "match",
+            format!(
+                r#"globalThis["{record}-matched"] = "match"; throw Error('unexpected match');"#
+            ),
+        ),
+    ];
+    for (name, body) in callbacks {
+        js_sys::Reflect::set(
+            &host,
+            &JsValue::from_str(name),
+            &js_sys::Function::new_with_args("ask", &body),
+        )
+        .expect("set callback");
+    }
+    let notification = js_sys::Function::new_with_args(
+        "text",
         &format!(
-            r#"globalThis["{record}-matched"] = params.verifier.client_id;
-            return Promise.resolve({{ selections: [] }});"#
+            r#"
+        const message = JSON.parse(text);
+        if (message.method === "wmp.flow.complete") {{
+            globalThis["{record}-completion"] = JSON.stringify(message.params.result);
+        }}"#
         ),
     );
-    js_sys::Reflect::set(&host, &JsValue::from_str("match"), &r#match).expect("set the match");
+    js_sys::Reflect::set(&config, &JsValue::from_str("onNotification"), &notification)
+        .expect("set notification");
     let pdp = js_sys::Reflect::get(&config, &JsValue::from_str("pdp")).expect("the PDP");
+    // The evaluating PDP vouches for the document in its granting decision. A
+    // resolution alone cannot authorise the method (DID Core §5.3, design §10.4).
+    let answer = resolution.unwrap_or("{}");
     let evaluate = js_sys::Function::new_with_args(
         "request",
         &format!(
             r#"globalThis["{record}-key"] = new TextDecoder().decode(new Uint8Array(request.key_material));
-            return Promise.resolve({{ trusted: true }});"#
+            return Promise.resolve({{ trusted: true, context: {{trust_metadata: ({answer}).metadata}} }});"#
         ),
     );
     js_sys::Reflect::set(&pdp, &JsValue::from_str("evaluate"), &evaluate).expect("set evaluate");
@@ -1010,74 +1052,120 @@ async fn start_did_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
     .await
 }
 
-/// A DID-identified Verifier is served in the browser (design §10.4: `Resolve` goes to
-/// `Pdp::resolve`, which the page's `resolve` callback answers). The engine resolves the DID
-/// through the page, verifies the Request Object under the key the `kid` names (OpenID4VP 1.0
-/// §5.9.3), puts that key to the page's evaluation, and reaches the End-User's match.
+/// Without the four wallet callbacks the engine can create sessions and issue
+/// credentials, but it must refuse a presentation before any fetch (design §10.4).
 #[wasm_bindgen_test]
-async fn the_page_resolves_a_did_identified_verifier() {
+async fn a_page_without_a_wallet_cannot_present_through_match() {
+    let config = did_config("__no_wallet", "", None);
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("host");
+    for name in ["wallet", "coreConsent", "authentication", "act"] {
+        js_sys::Reflect::set(&host, &JsValue::from_str(name), &JsValue::UNDEFINED).expect("unset");
+    }
+    let engine = WasmEngine::new(config).expect("session host");
+    let err = start_did_flow(&engine)
+        .await
+        .expect_err("the wallet is required");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).expect("flow error");
+    assert_eq!(detail["code"], -31006);
+    assert_eq!(detail["data"]["reason"], "request_wallet unavailable");
+    assert_eq!(recorded_text("__no_wallet-fetch"), "");
+    assert_eq!(recorded_text("__no_wallet-matched"), "");
+}
+
+/// A signed request and its verifier's DID document, vouched for by the PDP.
+fn signed_request_config(record: &str) -> JsValue {
     let (jwt, public) = did_request_object();
     let document = serde_json::json!({
         "id": VERIFIER_DID,
-        "verificationMethod": [{"id": VERIFIER_KID, "type": "JsonWebKey", "publicKeyJwk": public}],
+        "verificationMethod": [{"id": VERIFIER_KID, "type": "JsonWebKey", "controller": VERIFIER_DID, "publicKeyJwk": public}],
         "authentication": [VERIFIER_KID]
     });
     let resolution = serde_json::json!({ "metadata": document }).to_string();
-    let engine = WasmEngine::new(did_config("__did_served", &jwt, Some(&resolution)))
-        .expect("the engine builds");
+    did_config(record, &jwt, Some(&resolution))
+}
+
+/// Run the OIDF mini host over the bundled wording. The verifier must receive
+/// the VP by direct_post (OpenID4VP §8.2) and the original state (§8.1).
+#[wasm_bindgen_test]
+async fn the_mini_host_presents_through_the_core() {
+    let config = signed_request_config("__mini_did");
+    js_sys::Reflect::set(&config, &"host".into(), &"mini".into()).expect("mini host");
+    let wording = serde_json::json!({
+        "locales": ["en"],
+        "sources": [
+            include_str!("../../siros-testkit/locales/cldr/en.mf2"),
+            siros_testkit::render::ENGLISH_OPENID4VP
+        ]
+    });
+    js_sys::Reflect::set(
+        &config,
+        &"wording".into(),
+        &js_sys::JSON::parse(&wording.to_string()).expect("wording object"),
+    )
+    .expect("consent wording");
+    let engine = WasmEngine::new(config).expect("mini host");
+    start_did_flow(&engine).await.expect("presentation");
+    let result: serde_json::Value =
+        serde_json::from_str(&recorded_text("__mini_did-completion")).expect("completion");
+    let post = recorded_text("__mini_did-posted");
+    assert_eq!(result["presented"], true, "{result}");
+    assert_eq!(result["credential_ids"], serde_json::json!(["mini-pid"]));
+    assert!(post.split('&').any(|kv| kv == "state=state-did-1"));
+    assert!(post.split('&').any(|kv| kv.starts_with("vp_token=")));
+}
+
+/// A DID-identified Verifier is served in the browser (design §10.4: `Resolve` goes to
+/// `Pdp::resolve`, which the page's `resolve` callback answers). The engine resolves the DID
+/// through the page, verifies the Request Object under the key the `kid` names (OpenID4VP 1.0
+/// §5.9.3), evaluates the verifier and holds the empty wallet's denial for the user's act.
+#[wasm_bindgen_test]
+async fn the_page_resolves_a_did_identified_verifier() {
+    let engine = WasmEngine::new(signed_request_config("__did_served")).expect("the engine builds");
     let outcome = start_did_flow(&engine).await;
     assert_eq!(
         recorded_text("__did_served-resolved"),
         VERIFIER_DID,
         "{outcome:?}"
     );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let result = recorded_text("__did_served-completion");
+    let completion: serde_json::Value = serde_json::from_str(&result).expect("a completion");
+    assert_eq!(completion["rule"], "unmet", "{result}");
     let key = recorded_text("__did_served-key");
-    let x = public.get("x").and_then(|x| x.as_str()).unwrap_or_default();
-    assert!(
-        !x.is_empty() && key.contains(x),
-        "the evaluated key {key:?}"
-    );
+    assert_eq!(key, format!(r#""{VERIFIER_KID}""#), "{result}");
     assert_eq!(
-        recorded_text("__did_served-matched"),
-        format!("decentralized_identifier:{VERIFIER_DID}")
+        recorded_text("__did_served-act"),
+        "access_denied",
+        "{result}"
     );
+    assert_eq!(recorded_text("__did_served-matched"), "");
+    assert_eq!(recorded_text("__did_served-posted"), "");
 }
 
-/// Without a key of the DID, the request is refused before the End-User is asked (#332): a
-/// page without `resolve`, and a resolution that holds no document.
+/// Without a DID document no key can bind to the request (#332). The core
+/// refuses both a missing resolver and a response without metadata at A6.
 #[wasm_bindgen_test]
 async fn a_did_without_a_resolved_key_is_refused() {
     let (jwt, _) = did_request_object();
-    for (record, resolution, reason) in [
-        (
-            "__did_unresolved",
-            None,
-            "the PDP resolves no DID document for did:web:verifier.example",
-        ),
-        (
-            "__did_no_document",
-            Some(r#"{ "trust_metadata": {} }"#),
-            "missing field `metadata`",
-        ),
+    for (record, resolution) in [
+        ("__did_unresolved", None),
+        ("__did_no_document", Some(r#"{ "trust_metadata": {} }"#)),
     ] {
-        let engine =
-            WasmEngine::new(did_config(record, &jwt, resolution)).expect("the engine builds");
-        let outcome = start_did_flow(&engine).await;
-        let detail: serde_json::Value = outcome
-            .as_ref()
-            .err()
-            .and_then(|err| serde_wasm_bindgen::from_value(err.clone()).ok())
-            .unwrap_or_default();
-        assert!(
-            detail.to_string().contains(reason),
-            "{record}: the flow answered {outcome:?}"
-        );
+        let engine = WasmEngine::new(did_config(record, &jwt, resolution)).expect("engine");
+        start_did_flow(&engine).await.expect("held refusal");
+        let text = recorded_text(&format!("{record}-completion"));
+        let result: serde_json::Value = serde_json::from_str(&text).expect("completion");
+        assert_eq!(result["rule"], "err.openid4vp.authenticate.a6", "{result}");
+        assert_eq!(result["refused"], true);
+        assert_eq!(result["dismissed"], true);
+        assert_eq!(recorded_text(&format!("{record}-matched")), "");
+        // The independent evaluation asks about the DID URL (design §10.4). A
+        // granting answer cannot repair a missing document.
         assert_eq!(
-            recorded_text(&format!("{record}-matched")),
-            "",
-            "{record}: {outcome:?}"
+            recorded_text(&format!("{record}-key")),
+            format!(r#""{VERIFIER_KID}""#)
         );
-        assert_eq!(recorded_text(&format!("{record}-key")), "", "{record}");
+        assert_eq!(recorded_text(&format!("{record}-posted")), "");
     }
 }
 

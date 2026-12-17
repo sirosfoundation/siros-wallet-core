@@ -597,8 +597,6 @@ impl ScriptedHost {
 
     /// The answer to the ask `kind`, read as `T`. A script without such a
     /// step describes a host without the port: the ask is `Unsupported`.
-    /// For a presentation core ask, the legacy flow then sends a held
-    /// error at once, as `main` does.
     fn scripted<T: DeserializeOwned>(
         &self,
         kind: &str,
@@ -801,7 +799,7 @@ impl engine_ports::Host for ScriptedHost {
     }
 
     /// The wallet `setup.wallet` holds, in engine-ports' serde shape. A vector without one gives no
-    /// wallet, and its presentation runs on `main`'s path.
+    /// wallet. The shared engine then reports the missing port.
     async fn request_wallet(
         &self,
         _params: engine_ports::WalletParams,

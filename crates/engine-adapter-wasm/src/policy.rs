@@ -29,7 +29,7 @@ pub struct Policy {
     pub require_authorization_response_issuer: bool,
     /// When a Credential Request goes encrypted.
     pub request_encryption: RequestEncryptionPolicy,
-    /// How a consent that does not fit the DCQL query is treated.
+    /// Accepted for configuration compatibility. OpenID4VP always validates the selection.
     pub consent_check: ConsentCheckMode,
     /// How a Verifier's request beyond its registration is treated.
     pub registration_policy: RegistrationPolicyMode,

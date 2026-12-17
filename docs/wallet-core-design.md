@@ -2394,6 +2394,13 @@ items. Any other entry becomes a Standard entry. siros-credman draws the icons C
 decodes: `EntryIcon` holds the card's icon when its media is PNG or JPEG (android-credman-sys
 ABI.md §5), and `Icon::DEFAULT` otherwise, as Credential Manager drops an entry without an icon;
 `StandardEntry::icon` and `PaymentEntry::method_icon` are `EntryIcon`s.
+With feature `android`, `android::Picker::send` passes those sets to android-credman
+(ABI §5). Its metadata records text skipped by the host. The entry's `data.display_complete`
+also accounts for clipped fields. `data.wallet_ui_required` applies to the whole set.
+`DisplaySet::select_background` requires a trusted platform invocation and rechecks every slot,
+the returned metadata and current eligibility. A missing or inconsistent result requires the
+wallet UI. Full delegation requires host level 7 or higher.
+
 siros-credman also judges A9 over a set of its `Display`: a set needs no wallet display, and
 the matcher sends `Full` delegation (K4), when `SetFacts` all hold and Credential Manager showed
 everything. `Fulfilment::check` judges a background fulfilment by a set's `SetFacts`.
@@ -3199,7 +3206,7 @@ them at registration and names no format crate.
 Its text says "values and processing as defined by OpenID4VP", where B.3.3.1 defines a non-empty
 array of strings, and WE BUILD's test bed sends `["sha-256"]`. The core keeps B.3.3.1's rule. The
 Key Binding JWT's `transaction_data_hashes_alg` is the string B.3.3.1 defines for the response.
-engine-oid4vp restarts such a request on `main`'s path under the width rule TS12 (section 10.4).
+The wallet refuses a scalar in the request. The WMP server has its own fixture (section 10.4).
 
 **28. CS-12 §6.1 step 3's `aud` check.** The step has the wallet compare an `sca-user`
 attestation's `aud` with the requesting bank. CS-12 §7.4 items 3 and 8 and rb-sca-user put the
@@ -4060,8 +4067,7 @@ format.
 - a `transaction_data_types` key other than a base document's type: TS12 §2.3 allows any URI and
   defines no routing from it to a wallet's handler;
 - several TS12 entries, or several credential ids in one (`OneEntry`, `OneCredential`);
-- TS12 §3.1's unsigned path (PaSO Core §3): engine-oid4vp restarts such a request on `main`'s
-  path under the width rule TS12 (section 10.4);
+- TS12 §3.1's unsigned path, which PaSO Core §3 refuses (section 10.4);
 - TS12 §3.3.1's icons in place of parameter names, and names left out: TS12 defines no metadata
   member that asks for either and leaves both to rulebooks;
 - the embedded disclosure policy (TS12 §3.1; CS-12 §7.3 item 2);
@@ -7329,7 +7335,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | wmp-mls | its own | wmp-core |
 | wmp-member | its own | wmp-core; `mls`: wmp-mls |
 | engine-core | its own | engine-ports, wmp-core; siros-federation and siros-openid4vp (`resolve`), for the key a signed Credential Issuer Metadata's `kid` names (section 10.4) |
-| engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
+| engine-oid4vp | its own | engine-core, engine-ports, wmp-core; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-zkp-catalogues, for `CircuitFiles`, the artifact store of a host that proves natively |
@@ -7702,63 +7708,30 @@ names):
 | `Oid4vpFlow` (`mod.rs:25`) | | | The `FlowHandler`, its progress events and its sub-flows, over the core's steps |
 | `request::percent_decode` (`request.rs:93`), `decode_base64` (`:370`), `decode_base64url` (`:401`); `trust::percent_decode` (`trust.rs:402`); `transaction_data::decode_base64url` (`transaction_data.rs:97`); `test_util`'s base64url and percent decoding | The encodings of the request's parameters: percent-encoding (RFC 3986 §2.1), base64 and base64url (RFC 4648 §4, §5) | The base64 crate; serde_urlencoded in `AuthorizationUri::parse`; the core's `FormBody` | |
 
-**The two paths.** Two crates hold the engine's OpenID4VP flow:
-- engine-oid4vp-legacy holds the module above. Its fixes refuse #332's unverified keys, #334's
-  unverified attestation and #335's unbound DID key, and they read #239's `response_code` through
-  `RedirectTarget`. It applies nym_auth's non-disclosure rule through siros-mdoc's
-  `NonDisclosure`, as the core path does. Three refusals wait for the End-User's act (#336) where
-  the host answers that port.
-- engine-oid4vp holds the core path, the dispatcher and the hold point. Only its dispatcher and
-  its manifest name engine-oid4vp-legacy.
+**One handler per deployment.** The SDK and Wasm adapters register engine-oid4vp.
+Its only presentation implementation is siros-openid4vp with the plug-ins selected by the
+registry. The dependency check in `xtask/builds.json` excludes engine-oid4vp-legacy. A request
+cannot switch handlers. This also keeps a single-use Request URI within one invocation.
 
-**The dispatcher.** `Oid4vpFlow` picks each flow's path:
-1. A flow without a trust service takes `main`'s path. The trust service (`TrustService`) answers
-   the core's `Evaluation`s from the deployment's PDP. `PdpTrust` implements it over
-   engine-trust-map and the `Pdp` port, under `Ports::registration_policy`. engine-adapter-sdk,
-   engine-adapter-wasm and engine-conformance pass it. engine-adapter-server registers `main`'s
-   flow alone (decision O1).
-2. A host that answers `request_wallet` with `Unsupported` takes `main`'s path.
-3. Otherwise the core path runs. A refusal under a rule of the width list restarts the flow on
-   `main`'s path, and so does a core ask before the consent that the host answers with
-   `Unsupported`. The restart comes before any reply and before any End-User ask. After the
-   consent, `Unsupported` ends the flow with an error: a restart would ask the End-User again.
-   The engine replays the Request Object fetches, so a single-use `request_uri` serves both
-   paths.
-4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
-   (`Host::proves`). The check comes after the authentication. Phase 1's request rules run
-   first: C1 to C4, C8, the routing's, C6, the mode's, each format's and each profile's
-   (`Accepted::new`). A refusal they make ends as on a host that proves: final, or a restart
-   under the width list. Such a host answers zkp_req through `main`'s `request_vp`, so no
-   feature is lost.
-5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
-   `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
-   start every presentation in that form.
-   - Members that are all strings, with a `request_uri` and a `client_id` (RFC 9101 §5.2), or
-     with a `client_id` under the `redirect_uri` prefix, make the link `openid4vp://?` and their
-     form-encoded query. The core path reads it as any link.
-   - Any other parameter form restarts on `main`'s path before the core path reads it:
-     parameters or `request` by value outside the prefix, a bare `request_uri`, or a member that
-     is no string. `main`'s path reads each.
-6. Every other refusal of the core is final.
+The server registers engine-oid4vp-legacy directly for its WMP clients, including the headless
+holder (decision O1). That deployment still uses the match, consent and presentation ports.
+Its migration depends on the WMP agreement described below. It provides no alternate route for
+an SDK or browser presentation.
 
-**The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
-that feature:
+**The wallet contract.** `Oid4vpFlow` needs a trust service and a wallet snapshot before
+reading the request. `PdpTrust` answers the core's evaluations through engine-trust-map and
+the `Pdp` port, under `Ports::registration_policy`. A missing service or required host callback
+ends the operation locally. A verifier-facing refusal follows the hold point below. A host that
+cannot prove still applies the request rules for `zkp_req`. A valid request requiring an
+unavailable prover ends before consent. A user may make a new selection if a credential becomes
+unavailable during preparation, within the same presentation.
 
-| Rule | The core refuses |
-| :-- | :-- |
-| U18 | parameters by value (HAIP §5.1), outside the `redirect_uri` prefix |
-| U19 | `request` by value (HAIP §5.1), except a signed one under the `redirect_uri` prefix (A15) |
-| U10 | an unsigned Request Object: a JSON body, or `alg` `none` outside the `redirect_uri` prefix |
-| A2 | a prefix the core path registers no plug-in for: `verifier_attestation`, `openid_federation`, a bare `https` id with or without the drafts' `client_id_scheme=redirect_uri`, a pre-registered client |
-| A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
-| A12 | a request without a `response_uri` |
-| C5 | `fragment` and `query`, which no build registers |
-| C7 | a request with no key that the JWE modes' key rule accepts |
-| O8 | an `owf_payment_initiation` entry that the type's scheme refuses, the core's C3 or C4 over such entries, and a credential a profile excludes for a query such an entry names, before the End-User's first consent |
-| TS12 | a TS12 entry of an unsigned request (PaSO Core §3), and a TS12 entry whose `transaction_data_hashes_alg` is a string (CS-12 §8.1) |
-
-engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
-`main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
+The flow reads an Authorization Request URI, a DC API invocation with its origin, or the
+decoded string parameters of a URI admitted by `arrive`. The latter need a client id and
+request URI, or the `redirect_uri` prefix. Unsupported inputs, modes and prefixes stay
+unsupported. New forms belong in the corresponding registry or protocol reader. In particular,
+HAIP §5.1 restricts the URI flow, and C5 refuses `fragment` and `query`. C7 enforces the
+encryption mode's key requirements. No host assembles an alternative VP after a refusal.
 
 The core path registers siros-x509, siros-did and siros-direct-post, siros-zkp-req's
 `direct_post.cwt` (zkp_req §6.2) with `sealing_mode` over the engine's `CwtEncrypt`, and
@@ -7803,23 +7776,10 @@ The core path narrows `owf_payment_initiation`, where `main`'s path applied no r
 - the core's C3 and C4 over the type's entries: two queries they name presented together, and an
   entry of another profile naming their query.
 
-No rule of them guards security for this type. It carries no `request_integrity`, and the document
-displays nothing. The hash binds the entry as received, and the Verifier checks it. Such a request
-restarts on `main`'s path under O8. `crate::owf` detects it from the scheme's own refusals, the
-core's C3 and C4 over the type's entries, and the profiles' exclusions. An exclusion restarts the
-flow even when another credential matched the query: `main`'s host offered every matching
-credential, and the restart keeps that offer whole.
-
-Two refusals of TS12's entries narrow TS12 against `main`'s path, which handed the entries to the
-host as received:
-- an unsigned request: PaSO Core §3 refuses it, and TS12 §3.1 lets the Wallet Unit warn the User
-  and ask for explicit confirmation instead;
-- a string `transaction_data_hashes_alg`, as CS-12 §8.1's examples write it (reading 27).
-
-Neither guards security. TS12's Key Binding JWT carries no `request_integrity` (TS12 §3.6), and
-`main` read a string as a list of one. Such a request restarts on `main`'s path under TS12, which
-`crate::ts12` detects from siros-ts12's own refusals. Every other refusal of PaSO's or TS12's
-entries stays final.
+The scheme's exclusions stand even if another credential remains eligible. The hash binds
+the entry as received. The TS12 profile requires signed requests (PaSO Core §3) and an array
+for `transaction_data_hashes_alg` (OpenID4VP B.3.3.1). A scalar as in CS-12 §8.1's examples
+is refused here (reading 27). The WMP server's presenter still handles its own scalar fixture.
 
 PaSO's metadata JWTs, held and ad-hoc, verify through siros-paso's `MetadataSignatures` module:
 the engine states ES256 and ES384, the algorithms `main`'s siros-transaction-data verified.
@@ -7932,7 +7892,7 @@ its contract and ends the flow with an error.
   `ProofAnswer::encode` does. An unreadable job gives the refusal the app's prover answers.
 - engine-adapter-wasm's optional `pdp.resolve` callback answers `Pdp::resolve`: the page's trust
   proxy resolves the DID at `/v1/resolve` and answers the document. A page without it refuses a
-  DID-identified Verifier on both paths.
+  DID-identified Verifier.
 - engine-adapter-wasm's optional `keyAttestation` callback answers `request_key_attestation`: the
   Key Attestation of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0
   Appendix F.3), when the flow start's `proof_types` prefers it.
@@ -8093,8 +8053,10 @@ asynchronous API reaches, WebCrypto or WebAuthn in a browser, signs through the 
 owner's ruling D2). A prover that runs outside the engine proves through the same rounds: the
 browser's proving module in a Web Worker, or a mobile app's prover on its own worker.
 
-**Its vectors and documents.** engine-vectors holds 14 presentation vectors. Their scripted host
-gives no wallet, so they run on `main`'s path. Decision `d.vp.jarm-refusal-not-sent` follows
+**Its vectors and documents.** The pinned engine-vectors transcripts describe a WMP server
+host. The suite registers that handler explicitly through `run_server_vector`. The separate
+`run_vector` uses the wallet core. Its VP scenarios must supply `setup.wallet` and answer the
+core callbacks. Neither runner retries with the other handler. Decision `d.vp.jarm-refusal-not-sent` follows
 §8.3.1: a `direct_post.jwt` request that the wallet cannot answer encrypted gets the plain error.
 `vp.jarm.refusal-not-sent.001` and `vp.decline.plain-post.001` record it. CI pins the vectors that
 the owner published.
@@ -8368,8 +8330,8 @@ siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req
   The host's prover answers it with its answer on the wire, at once or later;
 - the engine's host API (section 10.4): `Host::proves`, `request_seed` and `request_proof` in
   engine-ports, the SDK's `ProofHost`, and the browser's `seed` and `prove` callbacks. The engine
-  registers the format for a host that proves. A host that does not prove keeps `main`'s path for
-  a request with a `zkp_req` query;
+  registers the format for a host that proves. Missing proof support ends a request that
+  requires it locally after checking request policy;
 - nym_auth's `verifier_id` from the authenticated `Verifier` (decision 7's nym_auth parts);
 - the wallet side of `Handover::of(&Session)`, through siros-mdoc's.
 

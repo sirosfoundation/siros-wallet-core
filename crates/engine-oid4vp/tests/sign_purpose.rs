@@ -19,7 +19,7 @@ use base64::Engine;
 use common::zkp::{nym_host, run};
 use common::{
     context, link, ok, payload, pid, pid_query, signed_object, start, verifier_key, wallet, Acts,
-    Http, Legacy, Log, Sink, Trust, WalletHost, NOW, REQUEST_URI, RESPONSE_URI, SAN,
+    Http, Log, Sink, Trust, WalletHost, NOW, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_ports::{SignParams, SignPurpose};
@@ -95,16 +95,11 @@ async fn presented(log: Arc<Log>, held: Held, query: &Value) -> Vec<SignParams> 
         Some(wallet(&[held])),
         Acts::Return,
     ));
-    let legacy = Arc::new(Legacy::default());
     let ctx = context(Arc::clone(&host), http, Arc::new(Sink::default()));
-    common::flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow completes");
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    common::flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow completes");
     signed(&host)
 }
 

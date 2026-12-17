@@ -1,32 +1,27 @@
-//! F4: the three transaction data types `main` passed to the host present on the core path, to an
-//! app whose credential registers as engine-host-match's `register` registers it. Each request
-//! runs twice: on the core path, and on `main`'s path for a host that gives no wallet.
+//! F4: presentations for three transaction types, using the credential registration and
+//! transaction metadata that an application supplies to engine-host-match.
 //!
 //! The oracles:
 //! - OpenID4VP 1.0 B.3.3.1: `transaction_data_hashes` holds the SHA-256 of each entry as received,
 //!   base64url, and `transaction_data_hashes_alg` the name the entry lists; the test computes it
 //!   with sha2 alone.
-//! - `main`'s path: the engine hands the host each entry as received, and the host binds it.
 //! - TS12 §3.6: a TS12 entry's Key Binding JWT holds `jti`, `response_mode` and `amr`.
 //! - The issuer's metadata: each payload field it labels shows as an item, its value as written.
 //!   `owf_payment_initiation` shows none (the owner's decision O8).
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
     context, flow, link, ok, payload, signed_object, start, verifier_key, wallet_of, Acts, Http,
-    Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
+    Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_host_match::{Provisioned, Registration, Resolved, StoreCredential};
-use engine_ports::{
-    ConsentParams, ConsentResult, Host, HostError, MatchParams, MatchResult, RegisteredCredential,
-    SignParams, SignResult, VpParams, VpResult, VpSelection,
-};
+use engine_ports::RegisteredCredential;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use siros_openid4vp::host::Timestamp;
@@ -173,17 +168,12 @@ async fn core(raws: &[String], sca: bool) -> Core {
         Some(wallet_of(vec![attestation(sca)])),
         Acts::Return,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow completes");
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow completes");
     assert_eq!(
         sink.completion().expect("the completion")["presented"],
         json!(true),
@@ -201,140 +191,6 @@ async fn core(raws: &[String], sca: bool) -> Core {
     };
     Core {
         block,
-        kb: kb_claims(form),
-    }
-}
-
-/// `main`'s host: it gives no wallet, finds the attestation, consents, and binds each entry the
-/// engine hands it as B.3.3.1 states, the claims TS12 §3.6 adds beside a TS12 entry's.
-#[derive(Default)]
-struct MainHost {
-    consents: Mutex<Vec<Vec<String>>>,
-    presentations: Mutex<Vec<Vec<String>>>,
-}
-
-#[async_trait::async_trait]
-impl Host for MainHost {
-    async fn request_sign(&self, _params: SignParams) -> Result<SignResult, HostError> {
-        Err(HostError::Cannot(
-            "main's host signs in request_vp".to_owned(),
-        ))
-    }
-
-    async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
-        Ok(MatchResult {
-            selections: vec![VpSelection {
-                credential_query_id: "sca".to_owned(),
-                credential_id: "sca".to_owned(),
-                disclosed_claims: Vec::new(),
-            }],
-        })
-    }
-
-    async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
-        self.consents
-            .lock()
-            .expect("consents")
-            .push(params.transaction_data);
-        Ok(ConsentResult { consented: true })
-    }
-
-    async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {
-        Err(HostError::Cannot("no tx code".to_owned()))
-    }
-
-    async fn open_authorization(&self, _flow_id: &str, _url: &str) -> Result<(), HostError> {
-        Ok(())
-    }
-
-    async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
-        let entries = params.transaction_data;
-        self.presentations
-            .lock()
-            .expect("presentations")
-            .push(entries.clone());
-        let mut claims = json!({
-            "aud": params.audience,
-            "nonce": params.nonce,
-            "transaction_data_hashes": entries.iter().map(|raw| hash(raw)).collect::<Vec<_>>(),
-        });
-        let decoded: Vec<Value> = entries
-            .iter()
-            .map(|raw| {
-                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw).expect("base64url"))
-                    .expect("JSON")
-            })
-            .collect();
-        if let [entry] = decoded.as_slice() {
-            if let Some(alg) = entry["transaction_data_hashes_alg"][0].as_str() {
-                claims["transaction_data_hashes_alg"] = json!(alg);
-            }
-            if entry["type"]
-                .as_str()
-                .is_some_and(|kind| kind.starts_with("urn:eudi:sca:"))
-            {
-                claims["jti"] = json!("main-host-jti");
-                claims["response_mode"] = json!("direct_post");
-                claims["amr"] = json!([{"knowledge": "pin_6_or_more_digits"}]);
-            }
-        }
-        let kb = format!(
-            "eyJhbGciOiJFUzI1NiIsInR5cCI6ImtiK2p3dCJ9.{}.c2ln",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        );
-        Ok(VpResult {
-            vp_token: format!("eyJhbGciOiJFUzI1NiJ9.e30.c2ln~{kb}"),
-            refusal: None,
-        })
-    }
-
-    fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
-}
-
-/// What `main`'s path left: the entries its consent and presentation asks carried, and the Key
-/// Binding JWT posted.
-struct Main {
-    consented: Vec<String>,
-    presented: Vec<String>,
-    kb: Value,
-}
-
-/// The request on `main`'s path.
-async fn main_path(raws: &[String]) -> Main {
-    let log = Arc::new(Log::default());
-    let http = Arc::new(Http::new(
-        Arc::clone(&log),
-        vec![
-            (
-                REQUEST_URI.to_owned(),
-                ok("application/oauth-authz-req+jwt", object(raws)),
-            ),
-            (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
-        ],
-    ));
-    let host = Arc::new(MainHost::default());
-    let sink = Arc::new(Sink::default());
-    let ctx = common::context_ports(
-        Arc::clone(&host) as Arc<dyn Host>,
-        Arc::clone(&http),
-        Arc::clone(&sink),
-    );
-    engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(Trust::permitting(Arc::clone(&log)))))
-        .start_flow(&ctx, &start(json!(link(SAN))))
-        .await
-        .expect("the flow completes");
-    let posted = http.posted();
-    let [form] = posted.as_slice() else {
-        panic!("§8.2: one POST, got {posted:?}");
-    };
-    let consents = host.consents.lock().expect("consents");
-    let presentations = host.presentations.lock().expect("presentations");
-    let ([consented], [presented]) = (consents.as_slice(), presentations.as_slice()) else {
-        panic!("one consent and one presentation ask");
-    };
-    Main {
-        consented: consented.clone(),
-        presented: presented.clone(),
         kb: kb_claims(form),
     }
 }
@@ -379,12 +235,10 @@ fn leaves(payload: &Value) -> Vec<(Value, String)> {
     out
 }
 
-/// One honest presentation per type on the core path, and the differential against `main`'s path
-/// on the same request: the entry reaches the host as received on `main`'s path; the core's
-/// consent shows each leaf of the payload the issuer's metadata labels, its value as written,
-/// and none of an `owf_payment_initiation` payload; both paths bind the same hashes.
+/// The consent displays the issuer-labelled leaves and phase 2 binds the original bytes
+/// (OpenID4VP B.3.3.1), including for an OWF payload that O8 leaves undisplayed.
 #[tokio::test]
-async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_mains_hashes() {
+async fn each_type_binds_the_original_transaction_and_displays_its_issuer_labelled_fields() {
     for (entry, ts12, shown) in [
         (ACCOUNT_ACCESS, true, true),
         (EMANDATE, true, true),
@@ -392,12 +246,7 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
     ] {
         let raw = encoded(entry);
         let core = core(std::slice::from_ref(&raw), ts12).await;
-        let main = main_path(std::slice::from_ref(&raw)).await;
         let kind = serde_json::from_str::<Value>(entry).expect("JSON")["type"].clone();
-
-        // `main`'s path: the engine hands the host the entry as received.
-        assert_eq!(main.consented, std::slice::from_ref(&raw), "{kind}");
-        assert_eq!(main.presented, std::slice::from_ref(&raw), "{kind}");
 
         // Phase 1: the core's consent shows the type and the payload's leaves.
         assert_eq!(core.block["type"], kind);
@@ -415,24 +264,18 @@ async fn each_type_main_passed_to_the_host_presents_on_the_core_path_and_binds_m
             assert_eq!(shown_leaves, [], "{kind}: decision O8, no claim displayed");
         }
 
-        // Phase 2: B.3.3.1's hashes, on both paths.
+        // Phase 2: B.3.3.1's hashes.
         let hashes = json!([hash(&raw)]);
         assert_eq!(core.kb["transaction_data_hashes"], hashes, "{kind}: core");
-        assert_eq!(main.kb["transaction_data_hashes"], hashes, "{kind}: main");
         assert_eq!(
             core.kb.get("transaction_data_hashes_alg"),
-            main.kb.get("transaction_data_hashes_alg"),
+            ts12.then_some(&json!("sha-256")),
             "{kind}: the alg the entry lists, or none"
         );
         assert_eq!(core.kb["nonce"], json!(NONCE), "{kind}: B.3.6");
         // TS12 §3.6's claims beside a TS12 entry's hashes; none beside another's.
         for claim in ["jti", "response_mode", "amr"] {
             assert_eq!(core.kb.get(claim).is_some(), ts12, "{kind}: {claim}");
-            assert_eq!(
-                main.kb.get(claim).is_some(),
-                ts12,
-                "{kind}: {claim} on main's path"
-            );
         }
         if ts12 {
             assert_eq!(core.kb["response_mode"], json!("direct_post"), "{kind}");
@@ -531,21 +374,12 @@ async fn an_sca_attestation_whose_types_do_not_compose_stays_reserved() {
             Some(wallet_of(vec![credential])),
             Acts::Return,
         ));
-        let legacy = Arc::new(Legacy::default());
         let sink = Arc::new(Sink::default());
         let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
-        flow(
-            Arc::new(Trust::permitting(Arc::clone(&log))),
-            Arc::clone(&legacy),
-        )
-        .start_flow(&ctx, &start(json!(link(SAN))))
-        .await
-        .expect("the flow completes");
-        assert_eq!(
-            *legacy.starts.lock().expect("starts"),
-            0,
-            "{row}: the core path"
-        );
+        flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+            .start_flow(&ctx, &start(json!(link(SAN))))
+            .await
+            .expect("the flow completes");
         let posted = http.posted();
         let presented = posted
             .iter()

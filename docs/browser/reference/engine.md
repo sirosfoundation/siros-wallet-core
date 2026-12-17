@@ -118,13 +118,12 @@ The demo host answers every question of the engine without a user:
   claims hold test values, such as `given_name` `Alice` and `family_name` `Smith`.
 - With a `pidSigningJwk` whose JWK carries an `x5c` chain, it also holds an mDL, `mini-mdl`.
 - It consents to every request, and it answers each held error with `"return"`.
-- Its authentication reports one factor: the possession of a software key. The standard flow
+- Its authentication reports one factor: the possession of a software key. The presentation core
   refuses a request that needs a strong authentication.
 
 The demo host reads these members of the config:
 
-- `wording`: with it, the demo host presents on the standard flow. Without it, every presentation
-  runs on the legacy flow;
+- `wording` supplies the consent screen text. The demo host requires it to present.
 - `txCode`: the transaction code it answers. Without it, an offer that requires one fails;
 - `openAuthorization(url)`: the navigation to the authorization URL. Without it, an
   authorization-code grant fails;
@@ -169,7 +168,7 @@ The answer:
 | --- | --- |
 | `{registered, refused?}` | `registered` holds the credential under each format it presents in, its own format first, all with one `id`. `refused` lists each form left out, `ts12` or `zkp_req`, with its reason. |
 | `{unusable}` | The credential does not register. `unusable` names the broken rule. |
-| `null` | The standard flow reads no credential of this format. |
+| `null` | The presentation core reads no credential of this format. |
 
 The registration's forms:
 

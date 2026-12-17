@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use common::{
-    context, flow, leaf, link, ok, payload, pid, pid_query, start, wallet, Acts, Http, Legacy, Log,
-    Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    context, flow, leaf, link, ok, payload, pid, pid_query, start, wallet, Acts, Http, Log, Sink,
+    Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_oid4vp::TrustAnswer;
@@ -66,11 +66,10 @@ fn did_service(resolution: Verdict, document: Node<'static>) -> impl Fn(&Evaluat
     }
 }
 
-/// What a row's flow left: the completion, the log, the legacy starts.
+/// What a row's flow left: the completion and log.
 struct Ran {
     completion: Value,
     log: Vec<String>,
-    legacy: usize,
 }
 
 /// The flow of a request by URI under `client_id`, its Request Object `object`, the trust service
@@ -92,18 +91,15 @@ async fn run(client_id: &str, object: String, trust: Trust, acts: Acts) -> Ran {
         Some(wallet(&[pid("1990-01-01")])),
         acts,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(host, Arc::clone(&http), Arc::clone(&sink));
-    flow(Arc::new(trust), Arc::clone(&legacy))
+    flow(Arc::new(trust))
         .start_flow(&ctx, &start(json!(link(client_id))))
         .await
         .expect("the flow ends");
-    let legacy = *legacy.starts.lock().expect("starts");
     Ran {
         completion: sink.completion().unwrap_or(Value::Null),
         log: log.lines(),
-        legacy,
     }
 }
 
@@ -152,10 +148,6 @@ fn assert_refused(ran: &Ran, rule: &str, row: &str) {
         })
         .collect();
     assert!(sent.is_empty(), "{row}: {sent:?}");
-    assert_eq!(
-        ran.legacy, 0,
-        "{row}: no security refusal reaches main's path"
-    );
 }
 
 #[tokio::test]
@@ -220,8 +212,7 @@ async fn the_core_path_authenticates_no_forged_or_misbound_request() {
         "#335, a keyAgreement key",
     );
 
-    // #334: the core path registers no verifier_attestation prefix (A2). The request restarts on
-    // main's path, which judges it, before the core sends or asks anything.
+    // #334: verifier_attestation is unregistered, so A2 must reject it.
     let log = Arc::new(Log::default());
     let client_id = "verifier_attestation:client.example.org";
     let object = compact_jws(
@@ -237,12 +228,10 @@ async fn the_core_path_authenticates_no_forged_or_misbound_request() {
     )
     .expect("signs");
     let ran = run(client_id, object, Trust::permitting(log), Acts::Dismiss).await;
-    assert_eq!(ran.legacy, 1, "#334: A2 restarts on main's path");
-    assert!(
-        !ran.log.iter().any(|line| line.starts_with("http POST")
-            || (line.starts_with("ask") && line != "ask wallet")),
-        "#334: {:?}",
-        ran.log
+    assert_refused(
+        &ran,
+        "err.openid4vp.authenticate.a2",
+        "#334: unregistered prefix",
     );
 }
 

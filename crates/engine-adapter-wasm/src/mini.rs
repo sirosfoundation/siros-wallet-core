@@ -786,7 +786,7 @@ pub struct MiniHost {
     /// the wasm page is single-threaded.
     fresh_signers: std::sync::Mutex<rustc_hash::FxHashMap<String, Signer>>,
     /// The page's wording for the presentation core's screens. Without it the mini host gives no
-    /// wallet, and every presentation runs on `main`'s path.
+    /// wallet and an OpenID4VP start fails before contacting the verifier.
     wording: Option<Wording>,
 }
 
@@ -1235,7 +1235,7 @@ impl Host for MiniHost {
     }
 
     /// The wallet: the held credentials as the profiles register them, and the page's wording.
-    /// A page that gave no wording gets `Unsupported`, and the presentation runs on `main`'s path.
+    /// A page that gave no wording gets `Unsupported`, ending the presentation.
     async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
         let Some(wording) = &self.wording else {
             return Err(HostError::Unsupported);
@@ -1248,7 +1248,7 @@ impl Host for MiniHost {
         })
     }
 
-    /// The core consent: automatic, as the legacy consent is. The End-User takes the default
+    /// The demo host consents automatically and takes the default
     /// plan's preselected options (`plans[0]`, each slot's `selected` indices into its
     /// `options`).
     async fn request_core_consent(

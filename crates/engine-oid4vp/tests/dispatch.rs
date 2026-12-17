@@ -1,10 +1,6 @@
-//! T3, no downgrade: each rule of the width list restarts the flow on `main`'s path, a counting
-//! stand-in here, before the core path sent the Verifier anything or asked the End-User. One
-//! request per class of final rule never reaches `main`'s path. The oracle is the width list
-//! (design §10.4) and the rules' specification sentences.
-//!
-//! Each form of a flow's start takes the path that reads it. The oracle is `main`'s flow, which
-//! reads every form: a link, a DC API request, and the link's query members as an object.
+//! T3. The core judges the request once. A missing host capability fails the operation
+//! locally. A protocol refusal retains the normal OpenID4VP §15.4.1 hold point, even when
+//! a previous engine could have presented the same request.
 
 mod common;
 
@@ -12,7 +8,7 @@ use std::sync::Arc;
 
 use common::{
     context, flow, leaf, link, ok, payload, pid, pid_query, signed_object, start, wallet, Acts,
-    Http, Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
+    Http, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
 };
 use engine_core::runtime::FlowHandler;
 use engine_ports::HttpResponse;
@@ -25,11 +21,11 @@ fn p256_key() -> Value {
     common::verifier_key()
 }
 
-/// What a row's flow left: `main`'s starts, the log, the completion.
+/// What a row's flow left: the log, the completion.
 struct Ran {
-    legacy: usize,
     log: Vec<String>,
     completion: Value,
+    local_error: bool,
 }
 
 /// The flow of the start `params`, its `request_uri` answered by `object`.
@@ -45,19 +41,14 @@ async fn run(params: Value, object: Option<HttpResponse>) -> Ran {
         Some(wallet(&[pid("1990-01-01")])),
         Acts::Dismiss,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(host, http, Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(params))
-    .await
-    .expect("the flow ends");
-    let legacy = *legacy.starts.lock().expect("starts");
+    let result = flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(params))
+        .await;
+    assert!(sink.progress("legacy_path").is_empty());
     Ran {
-        legacy,
+        local_error: result.is_err(),
         log: log.lines(),
         completion: sink.completion().unwrap_or(Value::Null),
     }
@@ -74,7 +65,7 @@ fn signed(mode: &str, key: &Value, extra: &str) -> Option<HttpResponse> {
 }
 
 #[tokio::test]
-async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() {
+async fn unsupported_requests_end_in_the_core_without_signing_or_retrying() {
     let parameters = format!(
         "openid4vp://?client_id={}&response_type=vp_token&nonce={NONCE}&response_uri={}&response_mode=direct_post.jwt&dcql_query=%7B%7D",
         SAN.replace(':', "%3A"),
@@ -169,7 +160,7 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
         )),
         base64_url(&sca(r#"["sha-256"]"#))
     );
-    let rows: [(&str, Value, Option<HttpResponse>); 16] = [
+    let rows: [(&str, Value, Option<HttpResponse>); 18] = [
         ("U18: parameters by value", json!(parameters), None),
         ("U19: request by value", json!(by_value), None),
         (
@@ -198,6 +189,19 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             "C5: fragment",
             json!(link(SAN)),
             signed("fragment", &p256_key(), ""),
+        ),
+        (
+            "C5: unknown response mode",
+            json!(link(SAN)),
+            signed("unsupported", &p256_key(), ""),
+        ),
+        (
+            "C5: no response mode",
+            json!(link(SAN)),
+            jwt(signed_object(
+                &payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), "")
+                    .replace(r#""response_mode":"direct_post.jwt","#, ""),
+            )),
         ),
         (
             "C7: no key the key rule accepts",
@@ -247,17 +251,34 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
         ),
     ];
     for (row, params, object) in rows {
+        let by_reference = object.is_some();
         let ran = run(params, object).await;
-        assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
-        let acted = ran.log.iter().any(|line| {
-            line.starts_with("http POST") || (line.starts_with("ask") && line != "ask wallet")
-        });
-        assert!(!acted, "{row}: {:?}", ran.log);
+        assert_eq!(
+            ran.completion["refused"], true,
+            "{row}: {:?} {:?}",
+            ran.log, ran.completion
+        );
+        let requests = ran
+            .log
+            .iter()
+            .filter(|line| line.ends_with(REQUEST_URI))
+            .count();
+        assert_eq!(requests, usize::from(by_reference), "{row}: {:?}", ran.log);
+        assert!(
+            ran.log.iter().all(|line| {
+                !line.starts_with("http POST")
+                    && (!line.starts_with("ask")
+                        || line == "ask wallet"
+                        || line.starts_with("ask act"))
+            }),
+            "{row}: {:?}",
+            ran.log
+        );
     }
 }
 
 #[tokio::test]
-async fn no_final_rule_reaches_mains_path() {
+async fn each_final_refusal_ends_in_the_core() {
     let other = P256Scalar::new([7; 32]).expect("a scalar");
     let base = payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), "");
     let typ_jwt = compact_jws(
@@ -296,7 +317,6 @@ async fn no_final_rule_reaches_mains_path() {
     ];
     for (row, object) in rows {
         let ran = run(json!(link(SAN)), object).await;
-        assert_eq!(ran.legacy, 0, "{row}: {:?}", ran.log);
         assert_eq!(
             ran.completion["refused"],
             json!(true),
@@ -312,13 +332,11 @@ fn base64_url(text: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
 }
 
-/// Catches a start form that neither path serves. `main`'s flow reads the link's query members as
-/// an object; SDK apps start every presentation so. The core path reads those that name a
-/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and those of a
-/// `redirect_uri` Client Identifier by value (§5.9.3). It restarts the others on `main`'s path
-/// before it sends or asks anything.
+/// SDKs can supply the URI's members as an object. Accept links and DC API requests,
+/// RFC 9101 §5.2 references and OpenID4VP §5.9.3 redirect_uri parameters. Incomplete
+/// or unsupported parameter combinations fail without fetching or asking the user.
 #[tokio::test]
-async fn each_start_form_takes_the_path_that_reads_it() {
+async fn each_start_form_presents_or_fails_locally() {
     let object = || signed("direct_post", &p256_key(), "");
     let dc_api = json!({
         "origin": "https://client.example.org",
@@ -384,7 +402,6 @@ async fn each_start_form_takes_the_path_that_reads_it() {
     for (row, params, core) in rows {
         let ran = run(params, object()).await;
         if core {
-            assert_eq!(ran.legacy, 0, "{row}: {:?}", ran.log);
             assert_eq!(
                 ran.completion["presented"],
                 json!(true),
@@ -393,7 +410,8 @@ async fn each_start_form_takes_the_path_that_reads_it() {
                 ran.completion
             );
         } else {
-            assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
+            assert!(ran.local_error, "{row}: {:?} {:?}", ran.log, ran.completion);
+            assert!(ran.completion.is_null(), "{row}: {:?}", ran.completion);
             let acted = ran.log.iter().any(|line| {
                 line.starts_with("http") || (line.starts_with("ask") && line != "ask wallet")
             });
@@ -449,89 +467,93 @@ fn signed_under(alg: &str, pair: &rcgen::KeyPair, width: Option<usize>, payload:
     )
 }
 
-/// Catches a Request Object `main` presented that the core path refuses finally: one signed under
-/// an `alg` outside HAIP's ES256 (HAIP §7). `main` verified ES384 Request Objects (5212b846), and
-/// its path verifies every asymmetric JOSE `alg` under the key the prefix binds; the restart
-/// keeps them. An `alg` neither path verifies stays final.
+/// HAIP §7 and RFC 9101 §6.2. A signature outside the configured profile cannot
+/// obtain a presentation via a different validator.
 #[tokio::test]
-async fn a_request_signed_outside_haip_presents_on_mains_path() {
+async fn a_request_signed_outside_haip_is_refused() {
     let payload = payload(SAN, "direct_post", &p256_key(), &pid_query(), "");
     let p384 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("a P-384 key");
     let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key");
     let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a P-256 key");
-    // (row, the Request Object, main's path presents it)
     let rows = [
         (
             "ES384 under a P-384 leaf",
             signed_under("ES384", &p384, Some(48), &payload),
-            true,
         ),
         (
             "EdDSA under an Ed25519 leaf",
             signed_under("EdDSA", &ed25519, None, &payload),
-            true,
         ),
-        (
-            "HS256, which neither path verifies",
-            signed_under("HS256", &p256, Some(32), &payload),
-            false,
-        ),
+        ("HS256", signed_under("HS256", &p256, Some(32), &payload)),
     ];
-    for (row, object, presents) in rows {
+    for (row, object) in rows {
+        let ran = run(json!(link(SAN)), jwt(object)).await;
+        assert_eq!(
+            ran.completion["reason"], "invalid_request_object",
+            "{row}: {:?}",
+            ran.completion
+        );
+        assert_eq!(
+            ran.log
+                .iter()
+                .filter(|line| line.ends_with(REQUEST_URI))
+                .count(),
+            1
+        );
+        assert!(
+            !ran.log.iter().any(|line| line.starts_with("ask consent")
+                || line.starts_with("ask sign")
+                || line.starts_with("http POST")),
+            "{row}: {:?}",
+            ran.log
+        );
+    }
+}
+
+/// A host missing a prerequisite must never delegate decisions to the old host
+/// callbacks. The Request Object at the single-use URI is read only after setup.
+#[tokio::test]
+async fn incomplete_hosts_cannot_trigger_an_alternate_presentation() {
+    for missing in ["trust", "wallet", "consent"] {
         let log = Arc::new(Log::default());
-        let http = Arc::new(Http::new(
-            Arc::clone(&log),
-            vec![
-                (
-                    REQUEST_URI.to_owned(),
-                    ok("application/oauth-authz-req+jwt", object),
-                ),
-                (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
-            ],
-        ));
         let mut host = WalletHost::new(
             Arc::clone(&log),
-            Some(wallet(&[pid("1990-01-01")])),
+            (missing != "wallet").then(|| wallet(&[pid("1990-01-01")])),
             Acts::Return,
         );
-        host.legacy_birthdate = Some("1990-01-01".to_owned());
+        if missing == "consent" {
+            host = host.failing("consent", common::Fails::Unsupported);
+        }
+        let http = Arc::new(Http::new(
+            Arc::clone(&log),
+            vec![(
+                REQUEST_URI.to_owned(),
+                signed("direct_post", &p256_key(), "").expect("object"),
+            )],
+        ));
         let sink = Arc::new(Sink::default());
         let ctx = context(Arc::new(host), Arc::clone(&http), Arc::clone(&sink));
-        engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(Trust::permitting(Arc::clone(&log)))))
-            .start_flow(&ctx, &start(json!(link(SAN))))
-            .await
-            .unwrap_or_else(|e| panic!("{row}: {e:?} {:?}", log.lines()));
-        let completion = sink.completion().unwrap_or(Value::Null);
-        let lines = log.lines();
-        if presents {
-            assert_eq!(
-                completion["presented"],
-                json!(true),
-                "{row}: {completion} {lines:?}"
-            );
-            assert!(
-                lines.contains(&"ask vp".to_owned()),
-                "{row}: main's path: {lines:?}"
-            );
-            let posted = http.posted();
-            let [form] = posted.as_slice() else {
-                panic!("{row}: one answer, got {posted:?}")
-            };
-            assert!(
-                form.iter().any(|(name, _)| name == "vp_token"),
-                "{row}: {form:?}"
-            );
+        let handler = if missing == "trust" {
+            engine_oid4vp::Oid4vpFlow::new(None)
         } else {
-            // A7's code (RFC 9101 §6.2): the request object is invalid.
-            assert_eq!(
-                completion["reason"],
-                json!("invalid_request_object"),
-                "{row}: {completion}"
-            );
-            assert!(
-                !lines.contains(&"match".to_owned()),
-                "{row}: final: {lines:?}"
-            );
-        }
+            flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        };
+        let result = handler.start_flow(&ctx, &start(json!(link(SAN)))).await;
+        let lines = log.lines();
+        assert!(result.is_err(), "{missing}: {lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.ends_with(REQUEST_URI))
+                .count(),
+            usize::from(missing == "consent"),
+            "{missing}: {lines:?}"
+        );
+        assert!(http.posted().is_empty());
+        assert!(sink.completion().is_none());
+        assert!(sink.progress("legacy_path").is_empty());
+        assert!(!lines
+            .iter()
+            .any(|line| line.starts_with("ask sign") || line.starts_with("ask authentication")));
     }
 }

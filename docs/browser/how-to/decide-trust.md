@@ -23,7 +23,10 @@ Before you start, you need:
 3. Reject when your trust service fails. The engine then fails the issuance, or refuses the
    verifier's request.
 4. Give `resolve` when verifiers that a DID identifies may reach your wallet. Answer the DID
-   document in `metadata`.
+   document in `metadata`. The engine asks `evaluate` about the verification method's DID URL,
+   encoded as a JSON string in `key_material`. A granting decision must include the DID
+   document in `context.trust_metadata`. The core checks the request signature against the
+   authorized method in that document.
 
 ```ts
 import type { EvaluationResponse, Resolution, TrustPdp } from "@sirosfoundation/siros-wallet-core";

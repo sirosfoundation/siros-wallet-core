@@ -1,6 +1,6 @@
 # Register the credentials your wallet holds
 
-This guide gives the standard presentation flow the credentials your wallet holds. Your host's
+This guide gives the presentation core the credentials your wallet holds. Your host's
 `wallet` callback answers them at the start of each presentation.
 
 Before you start, you need:

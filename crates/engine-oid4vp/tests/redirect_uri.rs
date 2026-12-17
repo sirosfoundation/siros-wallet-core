@@ -12,7 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
     context, flow, link, ok, payload, pid, pid_query, signed_object, start, verifier_key, wallet,
-    Acts, Http, Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, STATE,
+    Acts, Http, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, STATE,
 };
 use engine_core::runtime::FlowHandler;
 use engine_ports::HttpResponse;
@@ -45,9 +45,8 @@ fn unsecured(payload: &str) -> String {
     format!("{header}.{}.", URL_SAFE_NO_PAD.encode(payload))
 }
 
-/// What a flow left: `main`'s starts, the log, the POSTs to the Response URI, the completion.
+/// What a flow left: the log, the POSTs to the Response URI, the completion.
 struct Ran {
-    legacy: usize,
     log: Vec<String>,
     posted: Vec<Vec<(String, String)>>,
     completion: Value,
@@ -64,19 +63,13 @@ async fn run(params: Value, object: Option<HttpResponse>) -> Ran {
         Some(wallet(&[pid("1990-01-01")])),
         Acts::Dismiss,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(host, Arc::clone(&http), Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(params))
-    .await
-    .expect("the flow ends");
-    let legacy = *legacy.starts.lock().expect("starts");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(params))
+        .await
+        .expect("the flow ends");
     Ran {
-        legacy,
         log: log.lines(),
         posted: http.posted(),
         completion: sink.completion().unwrap_or(Value::Null),
@@ -109,7 +102,6 @@ async fn a_redirect_uri_request_presents_at_its_client_identifiers_uri() {
     ];
     for (row, link, object) in rows {
         let ran = run(json!(link), object).await;
-        assert_eq!(ran.legacy, 0, "{row}: the core path: {:?}", ran.log);
         assert_eq!(
             ran.completion["presented"],
             json!(true),
@@ -147,7 +139,7 @@ async fn a_redirect_uri_request_presents_at_its_client_identifiers_uri() {
     }
 }
 
-/// Catches a signed `redirect_uri` request the wallet authenticates or hands to `main`'s path:
+/// Catches a signed `redirect_uri` request the wallet authenticates:
 /// §5.9.3 keeps such a request unsigned, and the refusal is final. Three forms: by reference, and
 /// by value in `request`, from the link and from `main`'s parameter form.
 #[tokio::test]
@@ -181,7 +173,6 @@ async fn a_signed_redirect_uri_request_is_refused() {
     ];
     for (row, start, object) in rows {
         let ran = run(start, object).await;
-        assert_eq!(ran.legacy, 0, "{row}: final: {:?}", ran.log);
         assert_eq!(
             ran.completion["rule"],
             json!("err.openid4vp.authenticate.a15"),
@@ -190,7 +181,9 @@ async fn a_signed_redirect_uri_request_is_refused() {
         );
         assert!(ran.posted.is_empty(), "{row}: {:?}", ran.posted);
         assert!(
-            !ran.log.contains(&"match".to_owned()),
+            !ran.log
+                .iter()
+                .any(|line| line.starts_with("ask consent") || line.starts_with("ask sign")),
             "{row}: {:?}",
             ran.log
         );
@@ -206,7 +199,6 @@ async fn a_redirect_uri_request_naming_another_endpoint_is_refused() {
         None,
     )
     .await;
-    assert_eq!(ran.legacy, 0, "final: {:?}", ran.log);
     assert_eq!(
         ran.completion["rule"],
         json!("err.openid4vp.authenticate.a12_redirect_uri"),
@@ -218,5 +210,11 @@ async fn a_redirect_uri_request_naming_another_endpoint_is_refused() {
         "{:?}",
         ran.log
     );
-    assert!(!ran.log.contains(&"match".to_owned()), "{:?}", ran.log);
+    assert!(
+        !ran.log
+            .iter()
+            .any(|line| line.starts_with("ask consent") || line.starts_with("ask sign")),
+        "{:?}",
+        ran.log
+    );
 }

@@ -49,7 +49,7 @@ export interface EnginePolicy {
   requireAuthorizationResponseIssuer?: boolean;
   /** The negation of `features.disable_opportunistic_request_encryption`; default `true`. */
   opportunisticRequestEncryption?: boolean;
-  /** `presentation.dcql_consent_check`; default `"warn"`, which `""` names too. */
+  /** Accepted for compatibility. The core validates consent on every presentation. */
   consentCheck?: "" | "off" | "warn" | "enforce";
   /** The backend proxy's registration policy; default `"notify"`. */
   registrationPolicy?: "off" | "notify" | "enforce";
@@ -108,10 +108,13 @@ export interface EngineHttpResponse {
  */
 export interface WalletHost {
   sign(ask: SignParams): Promise<SignResult>;
+  /** @deprecated OpenID4VP uses the presentation core and coreConsent. */
   match?(ask: MatchParams): Promise<MatchResult>;
+  /** @deprecated OpenID4VP uses the presentation core and coreConsent. */
   consent?(ask: ConsentParams): Promise<ConsentResult>;
   txCode?(ask: FlowAsk): Promise<string>;
   openAuthorization?(ask: AuthorizationAsk): Promise<void>;
+  /** @deprecated OpenID4VP uses the presentation core and coreConsent. */
   vp?(ask: VpParams): Promise<VpResult>;
   dpopProof?(ask: DpopProofParams): Promise<DpopProofResult>;
   attestation?(ask: AttestationParams): Promise<AttestationResult>;
@@ -130,16 +133,16 @@ export interface WalletHost {
   /** The values of the `to_issuer` Credential Auxiliary Data entries. */
   auxiliaryData?(ask: AuxiliaryDataParams): Promise<AuxiliaryDataResult>;
   /**
-   * The presentation core's asks, all four or none; a partial set fails the construction. A host
-   * without them runs every presentation on the engine's own flow.
+   * Supply all four callbacks for OpenID4VP. Omit all four for issuance only.
+   * Without them, starting oid4vp fails with -31006 (request_wallet unavailable).
    */
   wallet?(ask: WalletParams): Promise<WalletResult>;
   coreConsent?(ask: CoreConsentParams): Promise<CoreConsentResult>;
   authentication?(ask: AuthenticationParams): Promise<AuthenticationResult>;
   act?(ask: ActParams): Promise<ActResult>;
   /**
-   * The `zkp_req` format's asks, both or neither, beside the presentation core's four. A host
-   * without them runs a `zkp_req` query on the engine's own flow.
+   * Supply both seed and prove for zkp_req in addition to the four presentation callbacks.
+   * Proof requests stop before consent if these callbacks are absent.
    */
   seed?(ask: SeedParams): Promise<SeedResult>;
   prove?(ask: ProofParams): Promise<ProofResult>;

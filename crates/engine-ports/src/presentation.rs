@@ -2,9 +2,10 @@
 //! G7). The core runs phase 1 and phase 2 where the credentials and the keys are; these asks
 //! give it the wallet's data and the End-User's acts. Each is a wire contract.
 //!
-//! A host answers each ask, or none. A host that answers no `request_wallet` keeps every flow on
-//! `main`'s engine path, so an older host changes nothing. Each answer refuses a member it does
-//! not declare, so a misnamed member never reads as an absent one.
+//! Every presentation starts with a wallet snapshot from `request_wallet`. Missing
+//! required callbacks end the flow locally. A host opts into `zkp_req` by implementing
+//! the seed and proof callbacks and returning `true` from `Host::proves`. Each answer
+//! rejects unknown fields, so a spelling mistake cannot silently remove a value.
 
 use std::num::NonZeroU32;
 

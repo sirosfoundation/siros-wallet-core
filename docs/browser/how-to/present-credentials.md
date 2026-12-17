@@ -2,7 +2,7 @@
 
 This guide answers a verifier's request with the credentials your wallet holds.
 
-Before you start, you need an engine whose host gives the four standard-flow callbacks, and whose
+Before you start, you need an engine whose host gives the four presentation callbacks, and whose
 config gives `onNotification`. Follow
 [Connect your wallet's screens and keys](connect-screens-and-keys.md).
 
@@ -71,9 +71,6 @@ export async function answerDigitalCredentialsRequest(data: object, origin: stri
 
 A failed flow rejects `engine.request` with `-31006`. `data.reason` names the cause.
 
-## Find out which flow ran
-
-A request outside the standard flow restarts on the legacy flow, before any reply. The progress
-step `legacy_path` reports it, and its `payload.reason` names the rule. The legacy flow asks your
-host's `match`, `consent` and `vp`.
-[WMP methods, notifications and errors](../reference/methods.md#wmpflowprogress) lists each reason.
+If the reason is `request_wallet unavailable`, connect all four presentation callbacks.
+The engine stops before fetching the request. An unsupported request ends on the core's
+decision. Use `act` to let the user return or dismiss a held error.

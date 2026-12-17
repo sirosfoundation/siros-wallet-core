@@ -147,24 +147,6 @@ steps, among others:
 | `redirect_unopened` | `redirect_uri`, `reason` | `openAuthorization` failed to open it. |
 | `response_returned` | `channel`: `dc_api` | The response is in the completion's `dc_api_response`. |
 | `no_matching_credential` | `reason` | No held credential answers the query. |
-| `legacy_path` | `reason` | The flow restarts on the legacy flow, before any reply and any question to the user. |
-
-The `reason` of `legacy_path`:
-
-| Reason | The request |
-| --- | --- |
-| `U18` | carries its parameters in the link, outside the `redirect_uri` prefix. |
-| `U19` | carries a Request Object by value, outside the `redirect_uri` prefix. |
-| `U10` | carries an unsigned Request Object, outside the `redirect_uri` prefix. |
-| `A2` | names a client identifier prefix that the standard flow does not serve, such as `verifier_attestation` or `openid_federation`. |
-| `A7` | is signed under ES384, ES512 or EdDSA. |
-| `A12` | names no `response_uri`. |
-| `C5` | asks for a response mode that the standard flow does not serve, such as `fragment` or `query`. |
-| `C7` | offers no encryption key that the encrypted response mode accepts. |
-| `O8` | holds a payment entry of transaction data that the standard flow refuses. |
-| `TS12` | holds a TS12 entry of transaction data that the standard flow refuses. |
-| `parameters` | starts with an object that holds no `request_uri` and no `client_id`. |
-| an ask's name | met a host that answers no such ask before the consent. |
 
 ### `wmp.flow.complete`
 
@@ -207,5 +189,5 @@ the cause.
 | `-31000` | A resume of an unknown session, or with a wrong resumption token. Also a flow start that names a session the engine does not hold. |
 | `-31001` | A resume of an expired session or token. Also a flow start on an expired session. |
 | `-31005` | An unknown `flow_type`, a flow start that names no session, or a start whose session did not negotiate the capability. |
-| `-31006` | A flow that failed. Also an action or a cancel on an unknown flow. Also a flow start with a `flow_id` already used in the session: `data` is `{reason: "flow_id_in_use", retryable: false}`. |
+| `-31006` | A flow that failed. For `oid4vp`, `request_wallet unavailable` means the host lacks the presentation callbacks. Also an action or a cancel on an unknown flow. Also a flow start with a `flow_id` already used in the session: `data` is `{reason: "flow_id_in_use", retryable: false}`. |
 | `-31013` | A WMP version that the engine does not support. `data.supported_versions` lists `0.1`. |

@@ -903,6 +903,7 @@
         }
       ],
       "forbid": [
+        "engine-oid4vp-legacy",
         "siros-testkit",
         "siros-integration"
       ],

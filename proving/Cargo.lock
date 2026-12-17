@@ -915,7 +915,6 @@ dependencies = [
  "base64",
  "engine-core",
  "engine-host-match",
- "engine-oid4vp-legacy",
  "engine-ports",
  "engine-trust-map",
  "hkdf",
@@ -946,26 +945,6 @@ dependencies = [
  "thiserror 2.0.21",
  "wmp-core",
  "zeroize",
-]
-
-[[package]]
-name = "engine-oid4vp-legacy"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "engine-core",
- "engine-ports",
- "fluent-uri",
- "jose-rs",
- "kryptering",
- "rustc-hash",
- "serde",
- "serde_json",
- "siros-mdoc",
- "siros-openid4vp",
- "thiserror 2.0.21",
- "wmp-core",
- "x509-cert 0.2.5",
 ]
 
 [[package]]

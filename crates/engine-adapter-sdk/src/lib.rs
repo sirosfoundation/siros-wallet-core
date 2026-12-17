@@ -916,7 +916,7 @@ pub trait Host: Send + Sync {
     fn progress(&self, flow_id: String, step: String, detail: Option<String>);
 }
 
-/// The presentation core's asks: an optional second host, given to
+/// The four callbacks required for OpenID4VP, given to
 /// [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
 /// Each ask and each answer is JSON text in engine-ports' serde shape.
 /// A host that gives this interface answers all four asks.
@@ -943,10 +943,8 @@ pub trait PresentationHost: Send + Sync {
 /// The `zkp_req` format's asks: an optional third host, given to
 /// [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
 /// beside the [`PresentationHost`]. Each ask and each answer is JSON text
-/// in engine-ports' serde shape. An engine with it registers the `zkp_req`
-/// format on the presentation core's path; an engine without it runs a
-/// request with a `zkp_req` query on `main`'s path, through
-/// [`Host::request_vp`].
+/// in engine-ports' serde shape. A proof request requires this interface.
+/// If it is absent, the request ends before consent or signing.
 #[uniffi::export(callback_interface)]
 #[async_trait::async_trait]
 pub trait ProofHost: Send + Sync {

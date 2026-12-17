@@ -7,16 +7,13 @@ repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The engine's OpenID4VP flow over the presentation core: the dispatcher between the core path and main's flow, the core path's host modules, and the hold point every reply passes"
+description = "OpenID4VP presentation over the shared core, with wallet, trust and network callbacks and user approval before each reply"
 
 [dependencies]
 engine-core = { path = "../engine-core" }
 engine-ports = { path = "../engine-ports" }
 # The core's trust questions over the `Pdp` port, under the registration policy.
 engine-trust-map = { path = "../engine-trust-map" }
-# main's flow: the path of a host that answers no core port, and of a request the core refuses
-# under a width rule. Only src/dispatch.rs names it.
-engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
 wmp-core = { path = "../wmp-core" }
 # The signatures the engine verifies under a holder key, and a PaSO metadata JWT's
 # (`engine_host_match::signature`), the checks its registration refuses an unverifiable key by.
@@ -35,7 +32,7 @@ siros-sdjwt = { workspace = true }
 siros-mdoc = { workspace = true }
 siros-x509 = { workspace = true }
 siros-did = { workspace = true }
-# Plain `direct_post`'s answers (OpenID4VP 1.0 §8.2), which `main`'s engine sends.
+# Plain `direct_post` answers (OpenID4VP 1.0 §8.2).
 siros-direct-post = { workspace = true }
 # PaSO's profile, and its scheme, which serves `owf_payment_initiation` from the deployment's
 # document (decision O8).

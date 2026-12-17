@@ -2,8 +2,7 @@
 //! seed and proof asks: nym_auth 0.7's decoy-digest vectors and the item-layout PID present on the
 //! core path, the proof asked after the device key's signature, and the Verifier's checks
 //! (`verify::verify`) accept each presentation against the statement the Verifier rebuilds from
-//! its own request. A host that does not prove keeps `main`'s path for the same request, before
-//! any End-User ask.
+//! its own request. A missing prover ends the flow locally before consent.
 //!
 //! The test prover answers here; proving's `engine_v07` runs the same flow with the 0.7 provers.
 
@@ -45,11 +44,6 @@ async fn a_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
         let host = nym_host(&log, &vector, Some(prove));
         let run = run(log, host, &vector).await;
         assert_eq!(
-            *run.legacy.starts.lock().expect("starts"),
-            0,
-            "{name}: the core path"
-        );
-        assert_eq!(
             run.asks(),
             [
                 "ask consent",
@@ -77,18 +71,40 @@ async fn a_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
 }
 
 #[tokio::test]
-async fn a_host_that_does_not_prove_keeps_mains_path_for_a_zkp_req_query() {
+async fn a_missing_prover_fails_locally_before_consent() {
     let vector = &vectors()[0];
     let log = Arc::new(Log::default());
     let host = nym_host(&log, vector, None);
-    let run = run(log, host, vector).await;
-    assert_eq!(*run.legacy.starts.lock().expect("starts"), 1, "main's path");
-    assert!(
-        run.asks().is_empty(),
-        "the restart comes before any End-User ask: {:?}",
-        run.asks()
-    );
-    assert_eq!(run.http.posted().len(), 0, "no reply left the core path");
+    let request = common::zkp::zkp_request_in(vector, "direct_post.jwt");
+    let (run, result) = common::zkp::try_request(log, host, vector, request).await;
+    let err = result.expect_err("the host lacks the prover port");
+    assert!(format!("{err:?}").contains("request_proof"), "{err:?}");
+    assert!(run.asks().is_empty(), "{:?}", run.asks());
+    assert!(run.http.posted().is_empty());
+    assert!(run.sink.completion().is_none());
+}
+
+/// nym_auth requires a response sealed to the verifier. That rule must hold before
+/// the engine asks whether the host can prove the statement.
+#[tokio::test]
+async fn an_unsealed_nym_auth_request_is_invalid_with_or_without_a_prover() {
+    let vector = &vectors()[0];
+    for available in [true, false] {
+        let log = Arc::new(Log::default());
+        let prove = available.then(|| {
+            Box::new(|_: &[u8]| -> Vec<u8> { panic!("an unsealed response cannot carry a proof") })
+                as common::Prove
+        });
+        let host = nym_host(&log, vector, prove);
+        let run = run_in(log, host, vector, "direct_post").await;
+        assert_eq!(run.asks(), ["ask act invalid_request"]);
+        let forms = run.http.posted();
+        let [form] = forms.as_slice() else {
+            panic!("one refusal: {forms:?}")
+        };
+        assert!(form.contains(&("error".to_owned(), "invalid_request".to_owned())));
+        assert!(form.iter().all(|(name, _)| name != "vp_token"));
+    }
 }
 
 /// The secret of the test Verifier's answer key: the scalar siros-testkit's decryption double
@@ -258,12 +274,6 @@ async fn a_zkp_req_presentation_answers_over_direct_post_cwt() {
             host
         };
         let run = run_in(log, host, vector, "direct_post.cwt").await;
-        assert_eq!(
-            *run.legacy.starts.lock().expect("starts"),
-            0,
-            "the core path: {:?}",
-            run.log.lines()
-        );
         let (headers, body) = posted(&run);
         assert_eq!(
             headers,
@@ -362,11 +372,6 @@ async fn direct_post_cwt_seals_to_section_8_3s_key() {
         let host = nym_host(&log, vector, Some(prove));
         let request = request_of(&metadata, &json!([zkp_query(vector)]), "direct_post.cwt");
         let run = run_request(log, host, vector, request).await;
-        assert_eq!(
-            *run.legacy.starts.lock().expect("starts"),
-            0,
-            "{row}: the core path"
-        );
         let (_, body) = posted(&run);
         let (alg, kid, response) = open(&body, &verifier_secret());
         assert_eq!(alg, cose, "{row}: the content encryption");
@@ -482,11 +487,6 @@ async fn an_item_layout_pid_answers_an_mdoc_query_and_a_zkp_req_query() {
     );
     let run = run_request(Arc::clone(&log), pid_host(&log, &pid), &pid, request).await;
     assert_eq!(
-        *run.legacy.starts.lock().expect("starts"),
-        0,
-        "the core path"
-    );
-    assert_eq!(
         run.asks(),
         [
             "ask consent",
@@ -521,11 +521,6 @@ async fn an_item_layout_pid_answers_an_mdoc_query_and_a_zkp_req_query() {
         "direct_post.jwt",
     );
     let run = run_request(Arc::clone(&log), pid_host(&log, &pid), &pid, request).await;
-    assert_eq!(
-        *run.legacy.starts.lock().expect("starts"),
-        0,
-        "the core path"
-    );
     verify(
         &VerifyInput {
             query: &zkp_query(&pid),

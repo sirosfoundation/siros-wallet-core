@@ -10,7 +10,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use common::{
     context, flow, link, ok, payload, pid, signed_object, start, verifier_key, wallet, Acts, Http,
-    Legacy, Log, Sink, Trust, WalletHost, NOW, REQUEST_URI, RESPONSE_URI, SAN,
+    Log, Sink, Trust, WalletHost, NOW, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_ports::{PasoState, RegisteredDocument, SignalMeasurement, SignalReading};
@@ -136,17 +136,12 @@ async fn run(jwt: &str) -> Ran {
         Some(card_wallet(jwt)),
         Acts::Return,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(host, Arc::clone(&http), Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow ends");
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow ends");
     Ran {
         log: log.lines(),
         sink,
@@ -268,12 +263,9 @@ async fn a_signal_measured_after_now_ends_the_flow_at_the_read() {
         Acts::Return,
     ));
     let ctx = context(host, Arc::clone(&http), Arc::new(Sink::default()));
-    let ended = flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::new(Legacy::default()),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await;
+    let ended = flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await;
     let error = format!("{:?}", ended.expect_err("the read refuses the wallet"));
     assert!(error.contains("geolocation"), "{error}");
     assert!(http.posted().is_empty(), "{:?}", log.lines());

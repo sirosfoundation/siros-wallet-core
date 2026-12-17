@@ -22,8 +22,8 @@ use siros_zkp_catalogues::testing::v07::Vector;
 use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId};
 
 use super::{
-    context_at, flow, link, ok, signed_object, start, verifier_key, wallet, Acts, Http, Legacy,
-    Log, Permitting, Proofs, Prove, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
+    context_at, flow, link, ok, signed_object, start, verifier_key, wallet, Acts, Http, Log,
+    Permitting, Proofs, Prove, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
     STATE,
 };
 
@@ -110,7 +110,7 @@ pub fn nym_host(log: &Arc<Log>, vector: &Vector, prove: Option<Prove>) -> Wallet
 pub struct Run {
     pub log: Arc<Log>,
     pub http: Arc<Http>,
-    pub legacy: Arc<Legacy>,
+    pub sink: Arc<Sink>,
     pub host: Arc<WalletHost>,
 }
 
@@ -177,6 +177,22 @@ pub async fn run_in(log: Arc<Log>, host: WalletHost, vector: &Vector, mode: &str
 
 /// The flow of the test Verifier's `request` over `host`, its clock at the vector's proof time.
 pub async fn run_request(log: Arc<Log>, host: WalletHost, vector: &Vector, request: String) -> Run {
+    let (run, result) = try_request(log, host, vector, request).await;
+    result.unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
+    run
+}
+
+/// The same request, exposing an unsupported host's local error before a reply.
+pub async fn try_request(
+    log: Arc<Log>,
+    host: WalletHost,
+    vector: &Vector,
+    request: String,
+) -> (
+    Run,
+    Result<wmp_core::methods::FlowStartResult, wmp_core::handler::HandlerError>,
+) {
+    let sink = Arc::new(Sink::default());
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
@@ -187,29 +203,27 @@ pub async fn run_request(log: Arc<Log>, host: WalletHost, vector: &Vector, reque
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
     ));
-    let legacy = Arc::new(Legacy::default());
     let host = Arc::new(host);
     let ctx = context_at(
         Arc::clone(&host) as Arc<dyn engine_ports::Host>,
         Arc::clone(&http),
-        Arc::new(Sink::default()),
+        Arc::clone(&sink),
         Arc::new(Permitting),
         engine_ports::RegistrationPolicyMode::Notify,
         vector.proof_time().unix(),
     );
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
+    let result = flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await;
+    (
+        Run {
+            log,
+            http,
+            sink,
+            host,
+        },
+        result,
     )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
-    Run {
-        log,
-        http,
-        legacy,
-        host,
-    }
 }
 
 /// The session the Verifier rebuilds from its own request (OpenID4VP 1.0, B.2.6.1).

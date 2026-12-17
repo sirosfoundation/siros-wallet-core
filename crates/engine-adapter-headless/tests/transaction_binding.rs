@@ -24,13 +24,10 @@ use engine_core::runtime::{FlowContext, FlowHandler as _};
 use engine_ports::{
     ConsentParams, ConsentResult, EvaluationRequest, EvaluationResponse, Host, HostError,
     HttpClient, HttpError, HttpRequest, HttpResponse, MatchParams, MatchResult, Pdp, PdpError,
-    RegisteredCredential, RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SignParams,
-    SignResult, SigningKeyParams, VpParams, VpResult, VpSelection, VpVerifiedRequest, WalletParams,
-    WalletResult, Wording,
+    ResolveRequest, ResolveResponse, Rng, SignParams, SignResult, SigningKeyParams, VpParams,
+    VpResult, VpSelection, VpVerifiedRequest,
 };
-use siros_testkit::fixtures::Held;
 use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
-use siros_testkit::render::Language;
 use siros_testkit::x509::{certificate, header, point, x5c, Leaf};
 use siros_ts12::AmrMethod;
 use siros_wscd_manager::Algorithm;
@@ -793,60 +790,13 @@ fn request_object(dcql: &Value, raw: &str) -> String {
     .expect("signs")
 }
 
-/// The core path's wallet: one SCA attestation of [`SCA_VCT`], the test app's English wording.
-fn core_wallet() -> WalletResult {
-    let held = Held::new(
-        "pay",
-        "dc+sd-jwt",
-        format!(
-            r#"{{"type": "{SCA_VCT}", "metadata": {{}}, "values": {{"iban": "NL91ABNA0417164300"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
-        ),
-    )
-    .with_issued()
-    .expect("the issued SD-JWT");
-    WalletResult {
-        credentials: vec![RegisteredCredential {
-            id: held.id.clone(),
-            format: held.format.clone(),
-            view: held.view.clone(),
-            documents: held
-                .documents
-                .iter()
-                .map(|(key, content)| RegisteredDocument {
-                    key: key.clone(),
-                    content: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(content),
-                })
-                .collect(),
-            bound: true,
-            authorities: Vec::new(),
-            usable: true,
-        }],
-        wording: Wording {
-            locales: vec!["en".to_owned()],
-            sources: Language::English
-                .sources()
-                .iter()
-                .map(|source| (*source).to_owned())
-                .collect(),
-        },
-        paso: None,
-        issuer_trust_store: None,
-    }
-}
-
-/// A wallet app over the headless holder. The core path reads `wallet`, the End-User consents,
-/// and the holder's presenter answers `main`'s path.
+/// The headless holder with a standing consent policy, as used by the server.
 struct App {
-    wallet: WalletResult,
     holder: HeadlessHost,
 }
 
 #[async_trait::async_trait]
 impl Host for App {
-    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
-        Ok(self.wallet.clone())
-    }
-
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
         self.holder.request_sign(params).await
     }
@@ -874,13 +824,11 @@ impl Host for App {
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
 }
 
-/// Catches a lost tolerance of `main`'s path. The WMP case `hash_alg_string` names its algorithm
-/// as the string `"sha-384"`, as CS-12 §8.1 writes it. The engine's dispatcher runs the core
-/// path, which refuses it (B.3.3.1 requires an array). TS12 narrows the refusal, and the flow
-/// restarts on `main`'s path. There this presenter reads the string as a list of one. Its Key
-/// Binding JWT holds the WMP file's sha-384 hash of the entry as received, and names `sha-384`.
+/// The WMP case `hash_alg_string` names its algorithm as the string `"sha-384"`,
+/// as CS-12 §8.1 writes it. The server handler accepts that form and the headless
+/// presenter binds the original bytes with the WMP vector's digest.
 #[tokio::test]
-async fn a_string_hashes_alg_restarts_and_mains_presenter_binds_the_wmp_hash() {
+async fn the_headless_server_binds_the_wmp_string_hashes_alg_case() {
     let case = wmp_case("hash_alg_string");
     let raw = case["raw"].as_str().expect("the case's raw entry");
     let sha_384 = case["hashes"]["sha-384"]
@@ -893,10 +841,7 @@ async fn a_string_hashes_alg_restarts_and_mains_presenter_binds_the_wmp_hash() {
     let amr = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
         .expect("the standing policy parses");
     let (holder, _) = host(dir.path(), amr).await;
-    let app = Arc::new(App {
-        wallet: core_wallet(),
-        holder,
-    });
+    let app = Arc::new(App { holder });
     let sink = Arc::new(Sink::default());
     let ctx = context(app, Arc::clone(&verifier), Arc::clone(&sink));
     let link = format!(
@@ -914,16 +859,15 @@ async fn a_string_hashes_alg_restarts_and_mains_presenter_binds_the_wmp_hash() {
         ),
         timeout: None,
     };
-    engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(engine_oid4vp::PdpTrust)))
+    engine_oid4vp_legacy::Oid4vpFlow
         .start_flow(&ctx, &start)
         .await
         .expect("the flow ends");
 
+    assert!(sink.progress("legacy_path").is_empty());
     assert_eq!(
-        sink.progress("legacy_path"),
-        [json!({"reason": "TS12"})],
-        "{:?}",
-        verifier.requested()
+        verifier.requested(),
+        [format!("GET {REQUEST_URI}"), format!("POST {RESPONSE_URI}")]
     );
     let posted = verifier.posted();
     let [form] = posted.as_slice() else {

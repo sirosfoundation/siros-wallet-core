@@ -378,7 +378,7 @@ fn run(vector: &VectorFile) -> Verdict {
         .enable_all()
         .build()
         .unwrap_or_else(|err| panic!("build the tokio runtime: {err}"));
-    runtime.block_on(async { run_vector(vector) })
+    runtime.block_on(async { engine_conformance::runner::run_server_vector(vector) })
 }
 
 fn capabilities(names: &[&str]) -> Vec<Capability> {
@@ -824,7 +824,7 @@ fn an_entry_that_is_no_readable_vector_fails_the_load() {
 }
 
 #[test]
-fn the_repository_vector_runs() {
+fn the_repository_vectors_run_on_the_wmp_server() {
     // The repository's scenario files, loaded and run through the same
     // path CI uses.
     let Some(repository) = present_repository() else {
@@ -841,7 +841,8 @@ fn the_repository_vector_runs() {
     let mut report = engine_conformance::runner::Report::default();
     let mut problems = Vec::new();
     for vector in &vectors {
-        let verdict = runtime.block_on(async { run_vector(vector) });
+        let verdict =
+            runtime.block_on(async { engine_conformance::runner::run_server_vector(vector) });
         match &verdict {
             Verdict::Pass => {}
             // A capability skip is only possible for a vector that

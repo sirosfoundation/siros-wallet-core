@@ -1,22 +1,21 @@
-//! nym_auth's non-disclosure rule on `main`'s path. The oracle is the nym_auth rulebook,
+//! nym_auth's non-disclosure rule. The oracle is the nym_auth rulebook,
 //! "Non-disclosure": "A query that asks for either is invalid", and "A Credential Query of
-//! another format, with or without claims, matches no such credential". A host on `main`'s path
-//! matches the query itself, so the engine applies the rule around its asks.
+//! another format, with or without claims, matches no such credential".
 
 mod common;
 
 use std::sync::Arc;
 
 use common::{
-    context, link, ok, payload, signed_object, start, verifier_key, Acts, Http, Log, Sink, Trust,
-    WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    context, link, ok, payload, signed_object, start, verifier_key, wallet, Acts, Http, Log, Sink,
+    Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_oid4vp::Oid4vpFlow;
 use serde_json::{json, Value};
 
 #[tokio::test]
-async fn mains_path_discloses_no_bsc_or_psc_and_matches_no_nym_auth_attestation() {
+async fn the_core_discloses_no_bsc_or_psc_and_matches_no_nym_auth_attestation() {
     let pid = json!({"id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:eudi:pid:1"]},
         "claims": [{"path": ["birthdate"], "values": ["1990-01-01"]}]});
     let psc = json!({"id": "mdoc", "format": "mso_mdoc",
@@ -36,7 +35,7 @@ async fn mains_path_discloses_no_bsc_or_psc_and_matches_no_nym_auth_attestation(
             "a query for the attestation's docType matches nothing",
             vec![pid, attestation],
             "access_denied",
-            &["match", "ask act access_denied"],
+            &["ask act access_denied"],
         ),
     ];
     for (row, queries, error, asks) in rows {
@@ -58,9 +57,9 @@ async fn mains_path_discloses_no_bsc_or_psc_and_matches_no_nym_auth_attestation(
                 (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
             ],
         ));
-        let host = Arc::new(WalletHost::legacy(
+        let host = Arc::new(WalletHost::new(
             Arc::clone(&log),
-            "1990-01-01",
+            Some(wallet(&[common::pid("1990-01-01")])),
             Acts::Return,
         ));
         let ctx = context(host, Arc::clone(&http), Arc::new(Sink::default()));
@@ -71,7 +70,7 @@ async fn mains_path_discloses_no_bsc_or_psc_and_matches_no_nym_auth_attestation(
         let seen: Vec<String> = log
             .lines()
             .into_iter()
-            .filter(|line| (line.starts_with("ask ") && line != "ask wallet") || line == "match")
+            .filter(|line| line.starts_with("ask ") && line != "ask wallet")
             .collect();
         assert_eq!(seen, asks, "{row}");
         let posted = http.posted();

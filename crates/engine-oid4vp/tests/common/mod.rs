@@ -1,6 +1,6 @@
 //! What the flow tests share: scripted ports that record every call in one ordered log, a wallet
-//! host that answers the core path's asks, a trust service over siros-testkit's, a counting
-//! stand-in for `main`'s path, and the test Verifier's requests.
+//! host that answers only the core's presentation asks, a trust service over siros-testkit's,
+//! and the test Verifier's requests.
 
 #![allow(dead_code, reason = "each test binary uses a part")]
 
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use engine_core::runtime::{FlowContext, FlowHandler};
+use engine_core::runtime::FlowContext;
 use engine_core::Ports;
 use engine_oid4vp::{Oid4vpFlow, TrustAnswer, TrustService};
 use engine_ports::{
@@ -26,11 +26,7 @@ use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
 use siros_testkit::render::Language;
 use siros_testkit::x509::{certificate, header, point, x5c, Leaf};
 use siros_testkit::TestTrust;
-use wmp_core::handler::HandlerError;
-use wmp_core::methods::{
-    FlowActionParams, FlowActionResult, FlowCancelParams, FlowCompleteParams, FlowErrorParams,
-    FlowProgressParams, FlowStartParams, FlowStartResult,
-};
+use wmp_core::methods::FlowStartParams;
 use wmp_core::transport::{Transport, TransportError};
 
 pub mod zkp;
@@ -177,11 +173,9 @@ pub struct WalletHost {
     pub opened: Mutex<Vec<String>>,
     /// The consent screens of each core consent ask.
     pub consents: Mutex<Vec<Value>>,
-    /// The `birthdate` of the PID `main`'s match finds, for a host on `main`'s path.
-    pub legacy_birthdate: Option<String>,
     /// The seeds, device keys and prover of a host that proves.
     pub proofs: Option<Proofs>,
-    /// The ask the host fails, by its log name (`match`, `consent`, `authentication`), and how.
+    /// The ask the host fails, by its log name (`consent`, `authentication`), and how.
     pub fails: Option<(&'static str, Fails)>,
     /// Whether the host's keystore signs another input than the ask's.
     pub forges: bool,
@@ -203,7 +197,6 @@ impl WalletHost {
             posts_at_ask: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             consents: Mutex::new(Vec::new()),
-            legacy_birthdate: None,
             proofs: None,
             fails: None,
             forges: false,
@@ -248,15 +241,6 @@ impl WalletHost {
         Self {
             proofs: Some(proofs),
             ..self
-        }
-    }
-
-    /// A host on `main`'s path: it gives no wallet, and its match finds a PID that holds
-    /// `birthdate`.
-    pub fn legacy(log: Arc<Log>, birthdate: &str, acts: Acts) -> Self {
-        Self {
-            legacy_birthdate: Some(birthdate.to_owned()),
-            ..Self::new(log, None, acts)
         }
     }
 
@@ -311,75 +295,17 @@ impl Host for WalletHost {
         Ok(SignResult { signature })
     }
 
-    /// DCQL's claim `values` (OpenID4VP 1.0 §6.3): the PID matches each query whose
-    /// `birthdate` claim lists the held value.
-    async fn request_match(&self, params: MatchParams) -> Result<MatchResult, HostError> {
-        let Some(birthdate) = &self.legacy_birthdate else {
-            return Err(HostError::Cannot("the core path asks no match".to_owned()));
-        };
-        self.log.push("match".to_owned());
-        if let Some(error) = self.failed("match") {
-            return Err(error);
-        }
-        let query = params.dcql_query.unwrap_or(Value::Null);
-        let selections = query["credentials"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|credential| {
-                credential["claims"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .all(|claim| {
-                        claim["path"] != json!(["birthdate"])
-                            || claim["values"]
-                                .as_array()
-                                .is_some_and(|values| values.contains(&json!(birthdate)))
-                    })
-            })
-            .map(|credential| engine_ports::VpSelection {
-                credential_query_id: credential["id"].as_str().unwrap_or_default().to_owned(),
-                credential_id: "pid".to_owned(),
-                disclosed_claims: vec!["birthdate".to_owned()],
-            })
-            .collect();
-        Ok(MatchResult { selections })
+    // The core must make every presentation decision, including for an incomplete host.
+    async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
+        panic!("presentation delegated to host matching")
     }
 
-    /// `main`'s consent: the End-User consents when acting as "return".
     async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
-        if self.legacy_birthdate.is_none() {
-            return Err(HostError::Cannot(
-                "the core path asks no legacy consent".to_owned(),
-            ));
-        }
-        self.ask("consent");
-        if let Some(error) = self.failed("consent") {
-            return Err(error);
-        }
-        Ok(ConsentResult {
-            consented: matches!(self.acts, Acts::Return),
-        })
+        panic!("presentation delegated to host consent")
     }
 
-    /// `main`'s presentation: one token per selection, newline-separated.
-    async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
-        if self.legacy_birthdate.is_none() {
-            return Err(HostError::Cannot(
-                "the core path asks no legacy presentation".to_owned(),
-            ));
-        }
-        self.ask("vp");
-        Ok(VpResult {
-            vp_token: params
-                .selections
-                .iter()
-                .map(|selection| format!("vp-{}", selection.credential_query_id))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            refusal: None,
-        })
+    async fn request_vp(&self, _params: VpParams) -> Result<VpResult, HostError> {
+        panic!("presentation delegated to a host-generated token")
     }
 
     async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {
@@ -403,6 +329,9 @@ impl Host for WalletHost {
         params: CoreConsentParams,
     ) -> Result<CoreConsentResult, HostError> {
         self.ask("consent");
+        if let Some(error) = self.failed("consent") {
+            return Err(error);
+        }
         self.consents
             .lock()
             .expect("consents")
@@ -547,52 +476,6 @@ impl TrustService for Trust {
     }
 }
 
-/// `main`'s path, counted: each start answered and logged.
-#[derive(Default)]
-pub struct Legacy {
-    pub starts: Mutex<usize>,
-}
-
-#[async_trait::async_trait]
-impl FlowHandler for Legacy {
-    fn flow_types(&self) -> Vec<String> {
-        vec!["oid4vp".to_owned()]
-    }
-
-    async fn start_flow(
-        &self,
-        _ctx: &FlowContext,
-        params: &FlowStartParams,
-    ) -> Result<FlowStartResult, HandlerError> {
-        *self.starts.lock().expect("starts") += 1;
-        Ok(FlowStartResult {
-            wmp: wmp_core::types::Metadata::default(),
-            flow_id: params.flow_id.clone(),
-            flow_type: params.flow_type.clone(),
-        })
-    }
-
-    async fn handle_action(
-        &self,
-        _ctx: &FlowContext,
-        _params: &FlowActionParams,
-    ) -> Result<FlowActionResult, HandlerError> {
-        Err(wmp_core::error::RpcError::code(wmp_core::error::ERR_METHOD_NOT_FOUND).into())
-    }
-
-    async fn handle_progress(&self, _ctx: &FlowContext, _params: &FlowProgressParams) {}
-    async fn handle_complete(&self, _ctx: &FlowContext, _params: &FlowCompleteParams) {}
-    async fn handle_error(&self, _ctx: &FlowContext, _params: &FlowErrorParams) {}
-
-    async fn handle_cancel(
-        &self,
-        _ctx: &FlowContext,
-        _params: &FlowCancelParams,
-    ) -> Result<bool, HandlerError> {
-        Ok(true)
-    }
-}
-
 /// The peer's transport: every message it writes, kept.
 #[derive(Default)]
 pub struct Sink(Mutex<Vec<Value>>);
@@ -603,8 +486,12 @@ impl Transport for Sink {
     }
 
     fn write_message(&self, data: &[u8]) -> Result<(), TransportError> {
-        let message =
+        let message: Value =
             serde_json::from_slice(data).map_err(|e| TransportError::Other(e.to_string()))?;
+        assert_ne!(
+            message["params"]["step"], "legacy_path",
+            "a flow must stay in the core"
+        );
         self.0.lock().expect("messages").push(message);
         Ok(())
     }
@@ -748,18 +635,6 @@ pub fn context_with(
     policy: engine_ports::RegistrationPolicyMode,
 ) -> FlowContext {
     context_at(host, http, sink, pdp, policy, NOW)
-}
-
-/// The flow's context over the ports of any host, as [`context`] gives it.
-pub fn context_ports(host: Arc<dyn Host>, http: Arc<Http>, sink: Arc<Sink>) -> FlowContext {
-    context_at(
-        host,
-        http,
-        sink,
-        Arc::new(Permitting),
-        engine_ports::RegistrationPolicyMode::Notify,
-        NOW,
-    )
 }
 
 /// The flow's context of [`context_with`], its clock reading `now`.
@@ -948,7 +823,7 @@ pub fn link(client_id: &str) -> String {
     )
 }
 
-/// The flow over the ports, `main`'s path the counting stand-in.
-pub fn flow(trust: Arc<dyn TrustService>, legacy: Arc<Legacy>) -> Oid4vpFlow {
-    Oid4vpFlow::new(Some(trust)).with_legacy(legacy)
+/// The presentation handler with the test's trust service.
+pub fn flow(trust: Arc<dyn TrustService>) -> Oid4vpFlow {
+    Oid4vpFlow::new(Some(trust))
 }

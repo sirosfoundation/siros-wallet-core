@@ -30,7 +30,7 @@ The effects use these terms:
 - **The configuration fails:** the issuance leaves this credential configuration out. The
   completion lists it in `failures`, and the other configurations proceed.
 - **`access_denied` to the verifier:** the verifier receives the OpenID4VP error `access_denied`.
-  On the standard flow, the reply waits for the user's `act`.
+  Before consent, a held reply waits for the user's `act`.
 
 ## `fetch`
 
@@ -62,16 +62,16 @@ The request carries limits that the page applies:
   - for each key proof of an issuance;
   - for the RFC 7523 client assertion, under the `key_id` `client-auth` or the start's
     `client_key_kid`;
-  - on the standard flow, for each presentation. `key_id` is the registered credential's `id`.
+  - for each presentation. `key_id` is the registered credential's `id`.
 - **Answer:** `{signature}`, the signature's bytes. For ES256, the signature is R ‖ S, 64 bytes.
   WebCrypto's ECDSA answers this form.
-- **Decline:** on the standard flow, `access_denied` to the verifier. In an issuance, a decline
+- **Decline:** in a presentation, `access_denied` to the verifier. In an issuance, a decline
   is an error.
 - **Error:** an issuance's configuration fails. A failed client assertion sends the token request
-  without one. On the standard flow, the flow fails.
+  without one. A presentation fails.
 - **Without it:** the constructor throws.
 
-On the standard flow, the engine verifies each signature under the credential's holder key. A
+The presentation core verifies each signature under the credential's holder key. A
 signature that does not verify fails the flow before any presentation leaves.
 
 `ask.purpose` names what `ask.to_sign` is. Your key store should sign only the purposes it
@@ -86,9 +86,9 @@ The JWS purposes sign a JWS Signing Input (RFC 7515 §5.1): `BASE64URL(header)`,
 | `key_proof` | A JWS whose header's `typ` is `openid4vci-proof+jwt` (OpenID4VCI 1.0 Appendix F.1) | The key that the credential binds to. `key_id` names it when the engine knows it | For each credential of an issuance |
 | `client_assertion` | A JWS whose header's `typ` is `JWT` (RFC 7523 §2.2) | The client key: `key_id` `client-auth`, or the start's `client_key_kid` | For each pushed authorization request and each token request to an authorization server that accepts `private_key_jwt` |
 | `dpop_proof` | A JWS whose header's `typ` is `dpop+jwt` (RFC 9449 §4.2) | The key of the header's `jwk` | Never by the browser engine. `dpopProof` or the engine's own key signs its DPoP proofs |
-| `sd_jwt_key_binding` | A JWS whose header's `typ` is `kb+jwt` (RFC 9901 §4.3) | The credential's `cnf.jwk`. `key_id` is the credential's `id` | On the standard flow, for each SD-JWT VC it presents |
-| `mdoc_device_authentication` | `["Signature1", protected, h'', DeviceAuthenticationBytes]` (ISO/IEC 18013-5 §9.1.3.6). `protected` holds the COSE algorithm under label 1 | The mdoc's `deviceKey`. `key_id` is the credential's `id` | On the standard flow, for each mdoc it presents with a device signature |
-| `zkp_statement` | The `mdoc_device_authentication` structure under ES256, with the query's doctype and an empty `DeviceNameSpaces` (nym_auth rulebook, "Binding") | The mdoc's `deviceKey`. `key_id` is the credential's `id` | On the standard flow, for each `zkp_req` presentation, before `prove` |
+| `sd_jwt_key_binding` | A JWS whose header's `typ` is `kb+jwt` (RFC 9901 §4.3) | The credential's `cnf.jwk`. `key_id` is the credential's `id` | For each SD-JWT VC it presents |
+| `mdoc_device_authentication` | `["Signature1", protected, h'', DeviceAuthenticationBytes]` (ISO/IEC 18013-5 §9.1.3.6). `protected` holds the COSE algorithm under label 1 | The mdoc's `deviceKey`. `key_id` is the credential's `id` | For each mdoc it presents with a device signature |
+| `zkp_statement` | The `mdoc_device_authentication` structure under ES256, with the query's doctype and an empty `DeviceNameSpaces` (nym_auth rulebook, "Binding") | The mdoc's `deviceKey`. `key_id` is the credential's `id` | For each `zkp_req` presentation, before `prove` |
 
 `DeviceAuthenticationBytes` is the CBOR tag 24 around the encoded array `["DeviceAuthentication",
 SessionTranscript, DocType, DeviceNameSpacesBytes]` (ISO/IEC 18013-5 §9.1.3.4). A
@@ -122,7 +122,7 @@ it.
   - the `redirect_uri` that a verifier answered to a presentation.
 - **Answer:** nothing, once the page has opened the URL.
 - **Decline:** an issuance fails. A presentation completes, and reports the progress step
-  `redirect_unopened` on the standard flow.
+  `redirect_unopened`.
 - **Error:** as a decline.
 - **Without it:** as a decline.
 
@@ -201,11 +201,12 @@ An issuance's `wmp.flow.start` call resolves once this callback resolves.
 - **Error:** the requests go without an attestation.
 - **Without it:** the requests go without an attestation.
 
-## `host`: the standard presentation flow
+## `host`: presentation
 
-A host gives all four of `wallet`, `coreConsent`, `authentication` and `act`, or none. With
-them, presentations run on the standard flow. Without them, every presentation runs on the legacy
-flow. The engine calls them in this order.
+Supply all four of `wallet`, `coreConsent`, `authentication` and `act` for OpenID4VP.
+The constructor rejects a partial set. Omit all four for issuance only. In that case,
+`oid4vp` fails with `-31006` and `data.reason` equal to `request_wallet unavailable`
+before the first fetch.
 
 ### `wallet(ask)`
 
@@ -215,7 +216,7 @@ flow. The engine calls them in this order.
   - `wording`: `{locales, sources}`, the texts of the consent screens. `locales` lists BCP 47
     tags, preferred first. `sources` lists MessageFormat 2 resources, loaded in order;
   - `paso`: the wallet's PaSO state: its `version` and the last measurement of each risk signal.
-    Without it, the standard flow answers no PaSO transaction type;
+    Without it, the core answers no PaSO transaction type;
   - `issuer_trust_store`: siros-trust's JSON record of the issuers' trust store. It anchors the
     `x5c` chain of a PaSO metadata JWT.
 - **Decline:** the flow fails.
@@ -256,9 +257,8 @@ A text that the wording lacks fails the step that shows it.
 
 ## `host`: zero-knowledge proofs
 
-A host gives both `seed` and `prove`, or neither, and only beside the four standard-flow
-callbacks. With them, the standard flow answers `zkp_req` queries. Without them, a request with a
-`zkp_req` query runs on the legacy flow.
+Supply `seed` and `prove` together alongside the four presentation callbacks to support
+`zkp_req`. A proof request on a host without these callbacks stops before consent and signing.
 
 ### `seed(ask)`
 
@@ -292,49 +292,6 @@ To load a system on demand:
 runs these steps in a Web Worker. [The prover package](prover.md#systems) maps each credential
 layout to its systems.
 
-## `host`: the legacy presentation flow
-
-The legacy flow asks `match`, `consent` and `vp`. It runs every presentation of a host without
-the four standard-flow callbacks. With them, it runs each request outside the standard flow.
-
-### `match(ask)`
-
-- **Called:** after the request's checks, with the DCQL query, the verifier and the transaction
-  data.
-- **Answer:** `{selections}`: for each credential to present, its `credential_id`, its
-  `credential_query_id` and its `disclosed_claims`.
-- **Decline:** `access_denied` to the verifier.
-- **Error:** the flow fails.
-- **Without it:** the flow fails.
-
-### `consent(ask)`
-
-- **Called:** after `match`, with the purpose, the requested claims and the transaction data.
-- **Answer:** `{consented}`. `false` declines.
-- **Decline:** `access_denied` to the verifier.
-- **Error:** the flow fails.
-- **Without it:** the flow fails.
-
-### `vp(ask)`
-
-- **Called:** after the consent, with the selections, the audience, the nonce and the response
-  endpoint.
-- **Answer:** `{vp_token}`, or `{refusal: {code}}`. The code `UNSUPPORTED_TRANSACTION_DATA` sends
-  the verifier `invalid_transaction_data`. Every other code sends `access_denied`.
-- **Decline:** `access_denied` to the verifier.
-- **Error:** the flow fails.
-- **Without it:** the flow fails.
-
-The policy `consentCheck` compares the `match` answer with the DCQL query.
-
-With the four standard-flow callbacks, three refusals of the legacy flow wait for `act`:
-
-- the refusal of the registration policy;
-- a query that no credential matches;
-- the refusal of the consent policy.
-
-Without the four, these refusals reach the verifier at once.
-
 ## `pdp`
 
 ### `evaluate(request)`
@@ -345,7 +302,8 @@ Without the four, these refusals reach the verifier at once.
     - the issuer's JWK Set;
     - an mdoc issuer's IACA certificates, in `mdoc_iacas`;
   - for a verifier, with `resource_type` `credential-verifier`. `subject` is the verifier's client
-    identifier, and `key_material` its key.
+    identifier. For a DID client, `key_material` holds the method's DID URL as a JSON string.
+    Include the DID document in `context.trust_metadata` on a grant.
 - **Answer:** `{trusted, decision?, context?}`.
 - **Decline:** none. A rejection is an error.
 - **Error:** for an issuer, the flow fails. For a verifier, the engine refuses the request.

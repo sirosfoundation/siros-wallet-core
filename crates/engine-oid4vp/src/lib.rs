@@ -1,14 +1,9 @@
 //! The engine's OpenID4VP flow over the presentation core (design §10.4).
 //!
-//! The engine performs the core's effects: HTTP, the trust service's evaluations, the wallet
-//! host's asks. siros-openid4vp and its plug-ins hold every OpenID4VP rule. A dispatcher picks
-//! each flow's path:
-//! - the core path, for a host that answers the core's asks (`Host::request_wallet` and the
-//!   others of engine-ports);
-//! - `main`'s path for every other host, and for a request the core refuses under a rule of the
-//!   width list ([`WidthRule`]).
-//!
-//! Every reply of the core path waits for an End-User act (issue #336; §15.4.1).
+//! `siros-openid4vp` and its plug-ins own the protocol decisions. The engine executes
+//! their HTTP, trust and wallet operations. A host that lacks a required callback
+//! receives a local error. Every reply to the verifier waits for an End-User act
+//! (OpenID4VP 1.0 §15.4.1, issue #336).
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -41,18 +36,13 @@ mod hold;
 mod host;
 mod owf;
 mod registry;
-mod replay;
 mod trust;
-mod ts12;
 mod wallet;
-mod width;
 
 pub use arrive::StartError;
 pub use decryption::EngineRequestDecryption;
 pub use dispatch::Oid4vpFlow;
-pub use flow::Restart;
 pub use haip::EngineHaip;
 pub use registry::BuildError;
 pub use trust::{PdpTrust, TrustAnswer, TrustService};
 pub use wallet::WalletError;
-pub use width::WidthRule;

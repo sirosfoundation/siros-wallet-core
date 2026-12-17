@@ -58,10 +58,16 @@ releases read every rejection as a failure.
      answered `-31005`.
    - `-31001` for a start on an expired session. The published releases ran the flow.
 
-## 7. Key your selection state on the flow
+## 7. Migrate presentation callbacks together
 
-Up to 0.18.2, `match` answered a `handle`, and `vp` read it back as `selection_handle`. Key the
-state of each selection on `flow_id` instead.
+Replace `match`, `consent` and `vp` with `wallet`, `coreConsent`, `authentication` and `act`.
+The engine handles matching and presentation. Your page returns the option IDs the user
+chose on the core's screens. Drop the old selection handle. See
+[Connect the consent screens](connect-screens-and-keys.md#3-connect-the-consent-screens).
+
+An issuance-only host can omit all four callbacks. A presentation on such a host fails locally
+with `-31006` and `data.reason` equal to `request_wallet unavailable`. For `zkp_req`, also
+supply `seed` and `prove`.
 
 ## 8. Update your TypeScript
 
@@ -70,7 +76,7 @@ state of each selection on `flow_id` instead.
 3. Include the `ESNext.Disposable` library, or set `skipLibCheck`. The typings use
    `Symbol.dispose`.
 
-## 9. Register credentials for the standard flow
+## 9. Register credentials for presentation
 
 `registerCredential` is new to the npm package. It answers `{registered, refused?}` or
 `{unusable}`, and it refuses a member that `StoredCredential` does not declare. Follow

@@ -966,8 +966,8 @@ pub enum HostError {
     /// The host cannot answer (no UI, no key, no credential).
     #[error("engine: host cannot answer: {0}")]
     Cannot(String),
-    /// The host implements no answer to this ask: the default of each ask the presentation core
-    /// adds, which keeps the flow on `main`'s engine path.
+    /// The host lacks this callback. A required presentation callback returning this error
+    /// ends the flow locally.
     #[error("engine: the host does not answer this ask")]
     Unsupported,
 }
@@ -1016,20 +1016,16 @@ pub trait Host: Send + Sync {
     /// Verifier answered (OpenID4VP 1.0 §8.2). `flow_id` names the flow.
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError>;
 
-    /// Asks the host to construct and sign the VP token for the
-    /// selected credentials — the wallet's presentation formats (mdoc,
-    /// SD-JWT, ZK) and its key custody live in the host; the engine
-    /// never sees a private key (the Go engine's
-    /// `SignActionSignPresentation`).
+    /// The separately registered legacy flow asks its host to construct and sign
+    /// the VP token for the selected credentials. The shared presentation core
+    /// constructs the token itself and uses [`Host::request_sign`] for signing.
     ///
     /// The answer's `vp_token` is one token per selection,
     /// newline-separated (the engine restructures the multi-selection
     /// answer into the DCQL object, OpenID4VP §8.1), or a pre-formed
     /// JSON object, which passes through unchanged.
     ///
-    /// The default implementation refuses, so older hosts and adapters
-    /// keep working; a flow whose host cannot present ends with the
-    /// user's decline rather than a fabricated token.
+    /// The default implementation refuses with [`HostError::Cannot`].
     async fn request_vp(&self, _params: VpParams) -> Result<VpResult, HostError> {
         Err(HostError::Cannot(
             "presentation signing not supported by this host".to_owned(),
@@ -1168,9 +1164,9 @@ pub trait Host: Send + Sync {
         ))
     }
 
-    /// Asks the host for the wallet the presentation core reads: the credentials as the
-    /// wallet registered them, its wording, and what its profiles read (design §10.4). The
-    /// default answers [`HostError::Unsupported`], and the flow runs `main`'s engine path.
+    /// Supplies the registered credentials, wallet wording and profile state for
+    /// presentation (design §10.4). The default [`HostError::Unsupported`] stops the
+    /// flow before it contacts the verifier.
     async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
         Err(HostError::Unsupported)
     }
@@ -1195,18 +1191,17 @@ pub trait Host: Send + Sync {
         Err(HostError::Unsupported)
     }
 
-    /// Asks the End-User to act on a reply the engine holds: return to the Verifier, or
-    /// dismiss (OpenID4VP 1.0 §15.4.1, §15.9.2). The default answers
-    /// [`HostError::Unsupported`].
+    /// Asks the End-User to return a held reply to the verifier or dismiss it
+    /// (OpenID4VP 1.0 §15.4.1, §15.9.2). The presentation core treats the default
+    /// [`HostError::Unsupported`] as dismissal and withholds the reply.
     async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
         Err(HostError::Unsupported)
     }
 
-    /// Whether the host answers [`Host::request_seed`] and [`Host::request_proof`]: it proves
-    /// the presentations of the `zkp_req` format on the presentation core's path (design §10.4).
-    /// The default answers `false`. The core path then registers no `zkp_req` format, and a
-    /// request that holds a `zkp_req` query runs `main`'s path, whose `request_vp` the host
-    /// answers.
+    /// Whether the host implements both [`Host::request_seed`] and [`Host::request_proof`]
+    /// (design §10.4). The engine registers the `zkp_req` format only when this returns
+    /// `true`. With the default `false`, a request containing a `zkp_req` query that
+    /// passes the initial request checks ends locally with a missing prover error.
     fn proves(&self) -> bool {
         false
     }

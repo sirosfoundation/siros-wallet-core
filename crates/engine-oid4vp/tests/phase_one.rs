@@ -1,5 +1,4 @@
-//! Phase 1 on the engine: what the consent offers, and the request rules that run before any
-//! restart on `main`'s path.
+//! Phase 1 on the engine: what the consent offers, and the request rules that run before checking host capabilities.
 
 mod common;
 
@@ -10,8 +9,8 @@ use base64::Engine;
 use common::zkp::{nym_host, zkp_metadata, zkp_query};
 use common::{
     context, context_at, flow, link, ok, payload, pid, pid_query, signed_object, start,
-    verifier_key, wallet, Acts, Http, Legacy, Log, Permitting, Sink, Trust, WalletHost, NONCE,
-    REQUEST_URI, RESPONSE_URI, SAN, STATE,
+    verifier_key, wallet, Acts, Http, Log, Permitting, Sink, Trust, WalletHost, NONCE, REQUEST_URI,
+    RESPONSE_URI, SAN, STATE,
 };
 use engine_core::runtime::FlowHandler;
 use serde_json::{json, Value};
@@ -46,13 +45,10 @@ async fn the_consent_offers_no_credential_the_wallet_found_unusable() {
     held.credentials[0].usable = false;
     let host = Arc::new(WalletHost::new(Arc::clone(&log), Some(held), Acts::Return));
     let ctx = context(Arc::clone(&host), http, Arc::new(Sink::default()));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::new(Legacy::default()),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow ends");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow ends");
     let consents = host.consents.lock().expect("consents").clone();
     let [screens] = consents.as_slice() else {
         panic!("one consent: {:?}", log.lines())
@@ -79,14 +75,12 @@ fn options(screens: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Catches a `zkp_req` request that reaches `main`'s path past a rule phase 1 refuses it under. A
-/// host that does not prove keeps `main`'s path for such a request; the core's request rules run
-/// before the restart, so each refusal stays final, as on a host that proves (design §10.4). The
+/// Phase 1 refuses invalid requests even on a host without a prover. The
 /// oracles: the nym_auth rulebook's "Non-disclosure" ("A query that asks for either is invalid"),
 /// and OpenID4VP 1.0 §5.1's transaction data, whose `type` the wallet must support and whose
 /// `credential_ids` reference requested Credentials.
 #[tokio::test]
-async fn phase_ones_request_rules_run_before_the_zkp_req_restart() {
+async fn phase_one_checks_requests_before_host_proof_capabilities() {
     let vector = &vectors()[0];
     let bsc = json!({"id": "mdoc", "format": "mso_mdoc",
         "meta": {"doctype_value": "eu.europa.ec.eudi.pid.1"},
@@ -133,7 +127,6 @@ async fn phase_ones_request_rules_run_before_the_zkp_req_restart() {
                 (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
             ],
         ));
-        let legacy = Arc::new(Legacy::default());
         let sink = Arc::new(Sink::default());
         let ctx = context_at(
             Arc::new(nym_host(&log, vector, None)),
@@ -143,19 +136,10 @@ async fn phase_ones_request_rules_run_before_the_zkp_req_restart() {
             engine_ports::RegistrationPolicyMode::Notify,
             vector.proof_time().unix(),
         );
-        flow(
-            Arc::new(Trust::permitting(Arc::clone(&log))),
-            Arc::clone(&legacy),
-        )
-        .start_flow(&ctx, &start(json!(link(SAN))))
-        .await
-        .unwrap_or_else(|e| panic!("{row}: {e:?}"));
-        assert_eq!(
-            *legacy.starts.lock().expect("starts"),
-            0,
-            "{row}: {:?}",
-            log.lines()
-        );
+        flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+            .start_flow(&ctx, &start(json!(link(SAN))))
+            .await
+            .unwrap_or_else(|e| panic!("{row}: {e:?}"));
         let completion = sink.completion().unwrap_or(Value::Null);
         assert_eq!(completion["refused"], json!(true), "{row}: {completion}");
         assert_eq!(log.posts(), 1, "{row}: {:?}", log.lines());

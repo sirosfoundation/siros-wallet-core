@@ -265,20 +265,18 @@ Every behaviour carries a **provenance tag**. The tag decides how much weight it
 | Response modes | `direct_post`, `direct_post.jwt` (encrypted to the verifier's key; algorithm and encryption mapping; the JWE is validated), fragment and query redirects. | `submitResponse`, `submitDirectPostJWT`, `resolveResponseEncryption` | spec |
 | Decline | The engine posts a decline as a plain form (`application/x-www-form-urlencoded`) to the response URI; query and fragment modes get an error redirect. Under `direct_post.jwt` a decline is encrypted to the verifier's key when the request names one, and plain otherwise. A `direct_post.jwt` response the engine cannot encrypt is refused, and the verifier gets a plain `invalid_request` (OpenID4VP 1.0 §8.3.1; engine-vectors `d.vp.jarm-refusal-not-sent`). The Go engine sends nothing in jwt mode, and the verifier times out. | `submitErrorResponse`, `failTransactionData`, `refuseVerifierOnEncryptionError` | policy |
 
-The Rust engine runs these rows on two paths (design §10.4). The core path, engine-oid4vp, takes
-a host that gives the core its wallet:
-- a signed Request Object by reference;
-- the prefixes `x509_san_dns`, `x509_san_uri`, `x509_hash` and `decentralized_identifier`;
-- the modes `direct_post.jwt`, `dc_api` and `dc_api.jwt`.
+The host registers one presentation handler at construction (design §10.4). The browser
+and mobile SDK use `engine-oid4vp` for every presentation. Wallet data, trust, consent,
+authentication and the release of an error come through host callbacks. Missing capabilities
+fail locally. A verifier-facing refusal waits for the user (§15.4.1).
 
-Every other request restarts on the engine's own flow, engine-oid4vp-legacy, before any reply.
-So does every flow of a host without the core's asks. The core path holds each reply until the
-End-User acts (§15.4.1). The legacy flow holds its pre-interaction refusals when the host answers
-the act ask.
+The WMP server explicitly registers `engine-oid4vp-legacy` for clients using its match,
+consent and presentation ports, including the headless holder. Its vector suite covers this
+deployment. A wallet request never enters it.
 
-| Protocol | The core path's dimensions |
+| Protocol | Wallet engine coverage |
 | --- | --- |
-| OpenID4VP (wallet) | the four prefixes above; signed requests by reference; `direct_post.jwt`, `dc_api` and `dc_api.jwt`; DCQL queries; TS12 and PaSO transaction data |
+| OpenID4VP | Signed Request Objects by reference, the unsigned `redirect_uri` profile and DC API. X.509, DID and redirect prefixes. DCQL, TS12 and PaSO. Modes include `direct_post`, `direct_post.jwt`, `direct_post.cwt`, `dc_api` and `dc_api.jwt` subject to the selected profile. |
 
 ### Cross-cutting
 

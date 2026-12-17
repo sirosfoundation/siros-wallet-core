@@ -15,9 +15,7 @@ type, or an unknown value, and the message names the accepted values.
 | | `true` | Requires `iss` in every authorization response. |
 | `opportunisticRequestEncryption` | `true` (default) | Encrypts each Credential Request when the issuer publishes `credential_request_encryption`. |
 | | `false` | Encrypts a Credential Request when the issuer requires it, or when the request offers a response key. |
-| `consentCheck` | `"warn"` (default; `""` names it too) | Records a `match` answer that does not fit the DCQL query, and proceeds. |
-| | `"enforce"` | Refuses such an answer with `access_denied`, before anything is signed. |
-| | `"off"` | Skips the check. |
+| `consentCheck` | `"warn"` (default), `""`, `"off"` or `"enforce"` | Accepted for compatibility. The presentation core validates every selection. |
 | `registrationPolicy` | `"notify"` (default) | Records a verifier's request beyond its registration, and proceeds. |
 | | `"enforce"` | Refuses such a request with `access_denied`, before the user is asked. |
 | | `"off"` | Skips the check. |

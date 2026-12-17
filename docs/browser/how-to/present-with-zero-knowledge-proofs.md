@@ -9,7 +9,7 @@ steps 1 and 4, and then
 
 Before you start, you need:
 
-- a host with the four standard-flow callbacks. Follow
+- a host with the four presentation callbacks. Follow
   [Connect your wallet's screens and keys](connect-screens-and-keys.md);
 - the prover package `siros-zkp-req-wasm`, built from source. Follow
   [Build the packages from source](build-from-source.md);
@@ -122,7 +122,7 @@ export const proofs: Pick<WalletHost, "seed" | "prove"> = {
 };
 ```
 
-Add `proofs` to your host beside the four standard-flow callbacks.
+Add `proofs` to your host beside the four presentation callbacks.
 
 ## 4. Carry the licence notices
 

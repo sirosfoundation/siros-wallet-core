@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
     context, flow, link, ok, payload, pid, pid_query, signed_object, start, verifier_key, wallet,
-    Acts, Http, Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
+    Acts, Http, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
 };
 use engine_core::runtime::FlowHandler;
 use serde_json::{json, Value};
@@ -53,17 +53,12 @@ async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri()
         Some(wallet(&[pid("1990-01-01")])),
         Acts::Return,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow completes");
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow completes");
 
     let posted = http.posted();
     let [form] = posted.as_slice() else {
@@ -139,17 +134,12 @@ async fn x1_a_direct_post_request_posts_its_answer_in_the_clear_on_the_core_path
         Some(wallet(&[pid("1990-01-01")])),
         Acts::Return,
     ));
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::clone(&legacy),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow completes");
-    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+    flow(Arc::new(Trust::permitting(Arc::clone(&log))))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("the flow completes");
 
     let posted = http.posted();
     let [form] = posted.as_slice() else {

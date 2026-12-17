@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use common::{
     context_with, flow, leaf, link, ok, payload, pid, pid_query, start, verifier_key, wallet, Acts,
-    Http, Legacy, Log, Recording, Sink, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    Http, Log, Recording, Sink, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_oid4vp::PdpTrust;
@@ -22,12 +22,11 @@ use serde_json::{json, Value};
 use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
 use siros_testkit::x509::{header, x5c};
 
-/// What a flow left: the completion, the log, `main`'s starts, the consent screens and the port's
+/// What a flow left: the completion, the log, the consent screens and the port's
 /// evaluations.
 struct Ran {
     completion: Value,
     log: Vec<String>,
-    legacy: usize,
     consents: Vec<Value>,
     subjects: Vec<(String, Option<String>)>,
 }
@@ -58,7 +57,6 @@ async fn run(policy: RegistrationPolicyMode, acts: Acts) -> Ran {
         acts,
     ));
     let pdp = Arc::new(Recording::default());
-    let legacy = Arc::new(Legacy::default());
     let sink = Arc::new(Sink::default());
     let ctx = context_with(
         Arc::clone(&host),
@@ -67,7 +65,7 @@ async fn run(policy: RegistrationPolicyMode, acts: Acts) -> Ran {
         Arc::clone(&pdp) as Arc<dyn engine_ports::Pdp>,
         policy,
     );
-    flow(Arc::new(PdpTrust), Arc::clone(&legacy))
+    flow(Arc::new(PdpTrust))
         .start_flow(&ctx, &start(json!(link(SAN))))
         .await
         .expect("the flow ends");
@@ -79,11 +77,9 @@ async fn run(policy: RegistrationPolicyMode, acts: Acts) -> Ran {
         .map(|request| (request.subject.clone(), request.resource_type.clone()))
         .collect();
     let consents = host.consents.lock().expect("consents").clone();
-    let legacy = *legacy.starts.lock().expect("starts");
     Ran {
         completion: sink.completion().unwrap_or(Value::Null),
         log: log.lines(),
-        legacy,
         consents,
         subjects,
     }
@@ -92,7 +88,6 @@ async fn run(policy: RegistrationPolicyMode, acts: Acts) -> Ran {
 #[tokio::test]
 async fn the_pdp_port_decides_the_core_paths_verifier_under_the_registration_policy() {
     let notify = run(RegistrationPolicyMode::Notify, Acts::Return).await;
-    assert_eq!(notify.legacy, 0, "the core path: {:?}", notify.log);
     assert_eq!(
         notify.subjects,
         [(SAN.to_owned(), Some("credential-verifier".to_owned()))],
@@ -112,7 +107,6 @@ async fn the_pdp_port_decides_the_core_paths_verifier_under_the_registration_pol
     );
 
     let enforce = run(RegistrationPolicyMode::Enforce, Acts::Return).await;
-    assert_eq!(enforce.legacy, 0, "the core path: {:?}", enforce.log);
     assert_eq!(
         enforce.completion["reason"],
         json!("access_denied"),
@@ -139,16 +133,16 @@ async fn the_pdp_port_decides_the_core_paths_verifier_under_the_registration_pol
     assert!(act < posts[0], "§15.9.2: the error leaves after the act");
 }
 
-/// Catches #332's defect class on `main`'s path: a key that no signature proves reaching the PDP.
+/// Catches #332's defect class: a key that no signature proves reaching the PDP.
 /// RFC 9101 §6.2 binds a Request Object to its Verifier by its signature alone, so an unsigned
 /// request's `client_metadata.jwks` is anyone's. The PDP judges the identifier alone.
 #[tokio::test]
-async fn mains_path_sends_the_pdp_no_key_of_an_unsigned_request() {
+async fn an_unsigned_request_cannot_supply_a_key_to_the_pdp() {
     let log = Arc::new(Log::default());
     let http = Arc::new(Http::new(Arc::clone(&log), Vec::new()));
-    let host = Arc::new(WalletHost::legacy(
+    let host = Arc::new(WalletHost::new(
         Arc::clone(&log),
-        "1985-05-05",
+        Some(wallet(&[])),
         Acts::Dismiss,
     ));
     let pdp = Arc::new(Recording::default());
@@ -160,23 +154,27 @@ async fn mains_path_sends_the_pdp_no_key_of_an_unsigned_request() {
         RegistrationPolicyMode::Notify,
     );
     let params = json!({
-        "client_id": "https://verifier.example",
+        "client_id": "redirect_uri:https://verifier.example/response",
         "response_type": "vp_token",
         "response_mode": "direct_post",
         "response_uri": "https://verifier.example/response",
         "nonce": "n-1",
-        "client_metadata": {"jwks": {"keys": [verifier_key()]}},
-        "dcql_query": pid_query(),
+        "client_metadata": json!({"jwks": {"keys": [verifier_key()]}}).to_string(),
+        "dcql_query": pid_query().to_string(),
     });
-    engine_oid4vp::Oid4vpFlow::new(None)
+    flow(Arc::new(PdpTrust))
         .start_flow(&ctx, &start(params))
         .await
         .expect("the flow ends");
+    assert!(!log.lines().iter().any(|line| line.starts_with("http POST")));
     let asked = pdp.asked.lock().expect("asked").clone();
     let [evaluation] = asked.as_slice() else {
         panic!("one evaluation: {asked:?}")
     };
-    assert_eq!(evaluation.subject, "https://verifier.example");
+    assert_eq!(
+        evaluation.subject,
+        "redirect_uri:https://verifier.example/response"
+    );
     assert!(
         evaluation.key_material.is_empty(),
         "{}",
