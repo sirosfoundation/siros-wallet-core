@@ -100,7 +100,7 @@ pub use {
         Presentation, SdJwtKb,
     },
     process::MAX_DEPTH,
-    registration::{DOCUMENT, Registered, Resolved, SdJwtVcTyp},
+    registration::{BindingKey, DOCUMENT, Registered, RegistrationView, Resolved, SdJwtVcTyp},
     sd_jwt::{IssuerJwt, JwtType, SdJwt},
     tree::{ClaimValue, Disclosure, DisclosureId, Element, IssuedClaim, Object},
 };

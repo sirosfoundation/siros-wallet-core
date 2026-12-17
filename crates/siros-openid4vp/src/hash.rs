@@ -408,7 +408,7 @@ impl RequestRule for HashesAlgRule {
 /// array of strings naming a registered algorithm.
 #[must_use]
 pub fn rule(entry: &Entry<'_>, hashes: Hashes<'_>) -> Option<HashesAlgRule> {
-    listed(entry).and_then(|_| match allowed(entry) {
+    listed(entry).and_then(|_| match allowed(entry, hashes) {
         Err(rule) => Some(rule),
         Ok(names) if names.iter().all(|name| hashes.named(name).is_none()) => {
             Some(HashesAlgRule::Unknown {
@@ -421,10 +421,15 @@ pub fn rule(entry: &Entry<'_>, hashes: Hashes<'_>) -> Option<HashesAlgRule> {
 
 #[cfg(feature = "transaction-data")]
 /// The names the entry allows: its `transaction_data_hashes_alg`, else sha-256 alone.
-fn allowed<'e>(entry: &'e Entry<'_>) -> Result<Vec<&'e str>, HashesAlgRule> {
+fn allowed<'e>(entry: &'e Entry<'_>, hashes: Hashes<'_>) -> Result<Vec<&'e str>, HashesAlgRule> {
     let Some(value) = listed(entry) else {
         return Ok(vec!["sha-256"]);
     };
+    if let Some(name) = value.as_str()
+        && hashes.singleton_types.contains(&entry.kind().as_str())
+    {
+        return Ok(vec![name]);
+    }
     value
         .as_array()
         .filter(|items| !items.is_empty())
@@ -449,9 +454,9 @@ pub fn algorithm<'h>(
     };
     let others = others
         .iter()
-        .map(|entry| allowed(entry))
+        .map(|entry| allowed(entry, hashes))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(allowed(first)?.into_iter().find_map(|name| {
+    Ok(allowed(first, hashes)?.into_iter().find_map(|name| {
         hashes
             .named(name)
             .filter(|_| others.iter().all(|other| other.contains(&name)))

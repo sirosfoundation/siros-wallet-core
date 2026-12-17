@@ -35,9 +35,9 @@
 //! - whether it is usable now: inside its `nbf` and `exp`, or its MSO's `validFrom` and
 //!   `validUntil`.
 //!
-//! The wallet-state path registers one instance per batch, the least used (C5). A host that
-//! registers each credential itself calls [`register`], with what it resolved beside the
-//! credential ([`Resolved`]): engine-adapter-sdk and engine-adapter-wasm export it to their apps.
+//! The wallet-state path registers one instance per batch, the least used (C5). A host with resolved
+//! documents uses [`Registrar::project`] for a batch or [`Registrar::register`] for one record.
+//! Both adapters use that single-record operation.
 
 #![cfg_attr(
     not(test),
@@ -57,13 +57,16 @@ pub mod signature;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use engine_ports::{HeldAuthority, RegisteredCredential, RegisteredDocument};
+use engine_ports::{
+    CredentialRegistration, HeldAuthority, RegisteredCredential, RegisteredDocument,
+    StoredCredential,
+};
 use siros_mdoc::stored::StoredMdoc;
 use siros_openid4vp::claims::kit::IssuedMetadata;
 use siros_openid4vp::host::{HolderKey, Timestamp};
 use siros_openid4vp::ids::{AuthorityType, CredentialType};
 use siros_openid4vp::jose::{PublicJwk, VerificationKey};
-use siros_openid4vp::json::{JsonError, Node, Object};
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::wallet::{DerCertificate, Holder};
 use siros_syntax::Keyed;
 use siros_trust::{ChainError, IssuerChain, IssuerFacts, StoreType, TrustStore};
@@ -320,6 +323,83 @@ pub enum ProjectionError {
     },
 }
 
+/// A trust and time snapshot shared by all credentials of one registration pass (design §10.3).
+/// Each credential carries its own resolved metadata.
+pub struct Registrar {
+    trust: TrustStore,
+    now: Timestamp,
+}
+
+/// Why the host could not start a registration pass.
+#[derive(Debug, thiserror::Error)]
+pub enum ProvisionError {
+    /// The issuer trust store breaks a rule of TR1.
+    #[error("the trust store: {0}")]
+    TrustStore(#[from] siros_trust::StoreError),
+    /// The supplied Unix timestamp predates the epoch.
+    #[error("{0} lies before the Unix epoch")]
+    BeforeEpoch(i64),
+}
+
+impl Registrar {
+    /// Parse the host's trust store once. Without one no issuer chain reaches a Trusted List.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError`] for an invalid store or negative Unix timestamp.
+    pub fn new(trust_store: Option<&str>, now: i64) -> Result<Self, ProvisionError> {
+        Ok(Self {
+            trust: TrustStore::parse(trust_store.unwrap_or("[]"))?,
+            now: Timestamp(u64::try_from(now).map_err(|_| ProvisionError::BeforeEpoch(now))?),
+        })
+    }
+
+    /// Register the store in order. Unsupported formats are skipped. A refusal affects only
+    /// that credential or form (design, decision 22).
+    pub fn project(&self, store: &[StoredCredential]) -> Projection {
+        store.iter().filter_map(|record| self.one(record)).collect()
+    }
+
+    /// The registration returned by both host adapters, or `None` for an unsupported format.
+    pub fn register(&self, record: &StoredCredential) -> Option<CredentialRegistration> {
+        Some(match self.one(record)? {
+            Registration::Registered(mut forms) => CredentialRegistration::Registered {
+                refused: std::mem::take(&mut forms.refused)
+                    .into_iter()
+                    .map(|error| engine_ports::RefusedForm {
+                        form: error.form().to_owned(),
+                        reason: error.to_string(),
+                    })
+                    .collect(),
+                registered: forms.into_iter().collect(),
+            },
+            Registration::Unusable(error) => CredentialRegistration::Unusable {
+                unusable: error.to_string(),
+            },
+        })
+    }
+
+    fn one(&self, record: &StoredCredential) -> Option<Registration> {
+        Registration::of(registered(
+            &record.id,
+            &record.format,
+            &record.data,
+            record.key_id.is_some(),
+            &Resolved {
+                type_metadata: record.type_metadata.as_deref(),
+                extends: &record.extends,
+                issuer_display: record.issuer_display.as_deref(),
+                configuration: record.configuration.as_deref(),
+                response: record.response.as_deref(),
+            },
+            Provisioned {
+                trust: &self.trust,
+                now: self.now,
+            },
+        ))
+    }
+}
+
 /// The store's credentials as the core's wallet, each its own batch. A credential that does not
 /// register is unusable, and the others register.
 pub fn store_wallet(store: &[StoreCredential], provisioned: Provisioned<'_>) -> Projection {
@@ -564,51 +644,54 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
         extends,
         issuer_curve: None,
     };
-    let registered = siros_sdjwt::Registered::of(data, &resolved).map_err(refused)?;
     let parsed = siros_sdjwt::SdJwt::parse(data).map_err(|e| refused(e.into()))?;
+    let registered = parsed.registration(&resolved).map_err(refused)?;
     let chain = match parsed.x5c() {
         Some(certificates) => chain(id, certificates)?,
         None => None,
     };
-    let view = registered.view().as_bytes().to_vec();
-    let validity = view_validity(id, &view)?;
-    let mut documents = vec![(
-        siros_sdjwt::DOCUMENT,
-        registered.document().as_bytes().to_vec(),
-    )];
-    // A `ts12` document siros-ts12 refuses to compose gives way to the reserving document, which
-    // lists no type, and the refusal travels with the registration. The SCA attestation stays
-    // reserved for TS12's entries and answers none (rb-sca-iban §9).
+
+    let mut documents = vec![(siros_sdjwt::DOCUMENT, data.as_bytes().to_vec())];
     let mut refused = Vec::new();
-    if let Some(metadata) = &resolved.metadata {
-        match ts12(id, &view, metadata)? {
-            Ts12::Other => {}
-            Ts12::Composed(composed) => documents.push((siros_ts12::DOCUMENT, composed)),
-            Ts12::Uncomposed {
-                reserving,
-                refused: ts12_refused,
-            } => {
-                documents.push((siros_ts12::DOCUMENT, reserving));
-                refused.push(ts12_refused);
-            }
+    let sources = resolved.issued.sources(resolved.metadata.as_ref());
+    if let Some(sca) = siros_ts12::document::register(sources, &Keyed::empty()) {
+        documents.push((
+            siros_ts12::DOCUMENT,
+            sca.document.content().as_bytes().to_vec(),
+        ));
+        if let Some(cause) = sca.refusal {
+            refused.push(RefusedForm::Ts12 {
+                credential: id.to_owned(),
+                cause,
+            });
         }
     }
-    let signs = match registered.holder() {
-        Holder::Bound => Some(kb_signs(id, &view, &parsed)?),
-        Holder::Unbound => None,
-    };
+    let signs = registered
+        .key
+        .as_ref()
+        .map(|key| {
+            let jwk = PublicJwk::parse(key.jwk()).map_err(|e| ProjectionError::View {
+                credential: id.to_owned(),
+                cause: e.to_string(),
+            })?;
+            Ok::<_, ProjectionError>(Signs {
+                alg: key.algorithm.to_owned(),
+                key: HolderKey::Jwk(VerificationKey::of(jwk)),
+            })
+        })
+        .transpose()?;
     Ok(Parts {
         form: Form {
             format: SD_JWT_VC,
             documents,
-            view,
+            view: registered.view.json_compact().to_string().into_bytes(),
             signs,
         },
         zkp_req: None,
         refused,
         holder: registered.holder(),
         chain,
-        validity,
+        validity: (registered.not_before, registered.not_after),
     })
 }
 
@@ -640,9 +723,9 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
         Some(validity.valid_until().seconds() as f64),
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
-    let (form, zkp_req) = match nym_auth::Registered::of(data) {
+    let (form, zkp_req) = match nym_auth::Registered::from_parsed(&stored) {
         Ok(nym) if nym.registers_in_own_format() => (
-            own_mdoc(id, data, resolved, &stored)?,
+            own_mdoc(id, resolved, &stored)?,
             Some(nym_form(&nym, &stored)),
         ),
         Ok(nym) => {
@@ -660,9 +743,7 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
             }
             (nym_form(&nym, &stored), None)
         }
-        Err(nym_auth::RegistrationError::NoLayout) => {
-            (own_mdoc(id, data, resolved, &stored)?, None)
-        }
+        Err(nym_auth::RegistrationError::NoLayout) => (own_mdoc(id, resolved, &stored)?, None),
         Err(cause) => {
             return Err(ProjectionError::NymAuth {
                 credential: id.to_owned(),
@@ -680,70 +761,9 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
     })
 }
 
-/// The `ts12` document of an SD-JWT VC, by what its Type Metadata makes of it (TS12 §3).
-enum Ts12 {
-    /// No SCA attestation.
-    Other,
-    /// An SCA attestation whose types compose: siros-ts12's document.
-    Composed(Vec<u8>),
-    /// An SCA attestation whose types do not compose: siros-ts12's reserving document, which
-    /// lists no type, and siros-ts12's refusal.
-    Uncomposed {
-        reserving: Vec<u8>,
-        refused: RefusedForm,
-    },
-}
-
-/// The `ts12` document of an SD-JWT VC whose Type Metadata `metadata` makes it an SCA attestation
-/// (TS12 §3): siros-ts12's composition over the types its view names, its `vct` and each type it
-/// extends, or its reserving document when they do not compose. The host serves TS12 for every
-/// SCA attestation (`Served::Every`), as `main`'s hosts did.
-fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Ts12, ProjectionError> {
-    let unreadable = |cause: String| ProjectionError::View {
-        credential: id.to_owned(),
-        cause,
-    };
-    let text = std::str::from_utf8(view).map_err(|e| unreadable(e.to_string()))?;
-    let node = Node::parse(text).map_err(|e: JsonError| unreadable(e.to_string()))?;
-    let kind = node
-        .get("type")
-        .and_then(Node::as_str)
-        .ok_or_else(|| unreadable("no type".to_owned()))?;
-    let extends = match node.get("extends") {
-        None => Vec::new(),
-        Some(extends) => extends
-            .as_array()
-            .and_then(|types| types.iter().map(Node::as_str).collect::<Option<Vec<_>>>())
-            .ok_or_else(|| unreadable("extends is no array of types".to_owned()))?,
-    };
-    let types: Vec<&str> = std::iter::once(kind).chain(extends).collect();
-    let own = Node::Object(metadata.clone());
-    let served = siros_ts12::Served::Every;
-    match siros_ts12::compose(&own, &types, served, &Keyed::empty()) {
-        Ok(None) => Ok(Ts12::Other),
-        Ok(Some(document)) => Ok(Ts12::Composed(document.content().as_bytes().to_vec())),
-        Err(cause) => {
-            // siros-ts12 refuses the types of an SCA attestation the wallet serves alone.
-            let reserving = siros_ts12::reserving(&own, &types, served).ok_or_else(|| {
-                unreadable(format!(
-                    "siros-ts12 refused the types of no SCA attestation: {cause}"
-                ))
-            })?;
-            Ok(Ts12::Uncomposed {
-                reserving: reserving.content().as_bytes().to_vec(),
-                refused: RefusedForm::Ts12 {
-                    credential: id.to_owned(),
-                    cause,
-                },
-            })
-        }
-    }
-}
-
 /// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.
 fn own_mdoc(
     id: &str,
-    data: &str,
     resolved: &Resolved<'_>,
     stored: &StoredMdoc,
 ) -> Result<Form, ProjectionError> {
@@ -752,7 +772,7 @@ fn own_mdoc(
         ..siros_mdoc::registration::Resolved::default()
     };
     let registered =
-        siros_mdoc::registration::Registered::of(data, &resolved).map_err(|cause| {
+        siros_mdoc::registration::Registered::from_parsed(stored, &resolved).map_err(|cause| {
             ProjectionError::Mdoc {
                 credential: id.to_owned(),
                 cause,
@@ -789,32 +809,6 @@ fn nym_form(nym: &nym_auth::Registered, stored: &StoredMdoc) -> Form {
     }
 }
 
-/// The Key Binding JWT's signature of a bound SD-JWT VC (RFC 9901 §4.3): its algorithm, the
-/// view's `key_alg`, and its key, `cnf.jwk` (RFC 7800 §3.2), as siros-sdjwt's presentation asks
-/// it.
-fn kb_signs(id: &str, view: &[u8], sd_jwt: &siros_sdjwt::SdJwt) -> Result<Signs, ProjectionError> {
-    let unreadable = |cause: String| ProjectionError::View {
-        credential: id.to_owned(),
-        cause,
-    };
-    let text = std::str::from_utf8(view).map_err(|e| unreadable(e.to_string()))?;
-    let node = Node::parse(text).map_err(|e: JsonError| unreadable(e.to_string()))?;
-    let alg = node
-        .get("key_alg")
-        .and_then(Node::as_str)
-        .ok_or_else(|| unreadable("a bound credential's view states no key_alg".to_owned()))?;
-    let values = sd_jwt.values();
-    let jwk = values
-        .get("cnf")
-        .and_then(|cnf| cnf.get("jwk"))
-        .ok_or_else(|| unreadable("a bound credential holds no cnf.jwk".to_owned()))?;
-    let jwk = PublicJwk::parse(jwk.clone()).map_err(|e| unreadable(e.to_string()))?;
-    Ok(Signs {
-        alg: alg.to_owned(),
-        key: HolderKey::Jwk(VerificationKey::of(jwk)),
-    })
-}
-
 /// The issuer chain of `certificates`, the signer's first; `None` without one.
 fn chain<'c>(
     id: &str,
@@ -829,26 +823,4 @@ fn chain<'c>(
             credential: id.to_owned(),
             cause,
         })
-}
-
-/// The view's `validity`: `not_before` and `not_after`, each a NumericDate, when the view states
-/// it.
-fn view_validity(id: &str, view: &[u8]) -> Result<(Option<f64>, Option<f64>), ProjectionError> {
-    let unreadable = |cause: String| ProjectionError::View {
-        credential: id.to_owned(),
-        cause,
-    };
-    let text = std::str::from_utf8(view).map_err(|e| unreadable(e.to_string()))?;
-    let node = Node::parse(text).map_err(|e: JsonError| unreadable(e.to_string()))?;
-    let date = |name: &str| -> Result<Option<f64>, ProjectionError> {
-        match node.get("validity").and_then(|validity| validity.get(name)) {
-            None => Ok(None),
-            Some(Node::Number(number)) => number
-                .to_double()
-                .map(Some)
-                .ok_or_else(|| unreadable(format!("validity.{name} is no finite number"))),
-            Some(_) => Err(unreadable(format!("validity.{name} is no number"))),
-        }
-    };
-    Ok((date("not_before")?, date("not_after")?))
 }

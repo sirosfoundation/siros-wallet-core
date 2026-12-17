@@ -189,6 +189,13 @@ pub const SCHEME: Scheme = Scheme {
     elements: None,
     rules: &[
         Rule::Hashes,
+        // CS-12 §8.1 examples use a string. Keep the exception local to §4.3.
+        Rule::SingletonHashNames(&[
+            "urn:eudi:sca:payment:1",
+            "urn:eudi:sca:login_risk_transaction:1",
+            ACCOUNT_ACCESS,
+            EMANDATE,
+        ]),
         Rule::OneEntry,
         Rule::OneCredential,
         Rule::OnePresentation,

@@ -202,13 +202,6 @@ impl WasmEngine {
             Err(err) => return Err(err),
         };
 
-        // The kv member is an object of callbacks. A config without it
-        // keeps the flow stash and the session records in memory.
-        let kv = match present(&config, "kv")? {
-            Some(kv) => page_kv(&kv)?,
-            None => JsKeyValue::memory(),
-        };
-
         // Each request reads the page's clock at its start, and a failed read answers -32603. With
         // the page's `now`, the flows read the request's time too.
         let (page_clock, clock): (dispatch::PageClock, std::sync::Arc<dyn engine_ports::Clock>) =
@@ -233,6 +226,13 @@ impl WasmEngine {
                     std::sync::Arc::new(JsClock),
                 ),
             };
+
+        // The kv member is an object of callbacks. A config without it
+        // keeps the flow stash and the session records in memory.
+        let kv = match present(&config, "kv")? {
+            Some(kv) => page_kv(&kv, clock.clone())?,
+            None => JsKeyValue::with_clock(clock.clone()),
+        };
 
         let policy = member(&config, "policy")?;
         let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
@@ -440,14 +440,17 @@ fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
 /// partial set is refused at construction, naming each member it lacks. It would keep the records
 /// of the missing callbacks in memory alone: a `kv` without `del` restores a closed session after a
 /// reload.
-fn page_kv(kv: &JsValue) -> Result<JsKeyValue, JsValue> {
+fn page_kv(
+    kv: &JsValue,
+    clock: std::sync::Arc<dyn engine_ports::Clock>,
+) -> Result<JsKeyValue, JsValue> {
     match (
         optional(kv, "get")?,
         optional(kv, "put")?,
         optional(kv, "del")?,
     ) {
         (Some(get), Some(put), Some(del)) => Ok(JsKeyValue::Page { get, put, del }),
-        (None, None, None) => Ok(JsKeyValue::memory()),
+        (None, None, None) => Ok(JsKeyValue::with_clock(clock)),
         (get, put, del) => Err(partial_set(
             "kv",
             &[

@@ -6,18 +6,18 @@
 //! commits to the request the matcher displayed, so a request that differs between the matcher
 //! and phase 2 makes them differ.
 //!
-//! Its steps: [`Prepared::prepare`] derives and checks the records and asks for the resources
-//! their profiles revalidate with; the caller fetches each of [`Prepared::questions`];
-//! [`Prepared::respond`] takes the fetches and writes the presentations; the caller signs each of
-//! [`Signing::asks`] and answers each of [`Signing::format_asks`]; [`Signing::answer`] takes the
-//! answers, and builds the response once no presentation waits on a further ask.
+//! [`Prepared::prepare`] checks the records and exposes their credentials through
+//! [`Prepared::selected`]. The caller can recheck those registrations after the user's
+//! prompt and fetch [`Prepared::questions`]. [`Prepared::respond`] takes the fetches and
+//! writes the presentations. Use [`Signing::step`] for one prompt at a time, or
+//! [`Signing::complete`] for synchronous callbacks. Both stop at the first failed effect.
 
 mod prepared;
 mod response;
 mod route;
 mod selection;
 
-pub use prepared::{Prepared, Round, Signing};
+pub use prepared::{Pending, Prepared, Round, Signing, SigningStep};
 pub use response::{
     AnswerContent, AuthorizationResponse, Body, Built, DcApiData, Delivery, ErrorContent,
     ErrorResponse, FormMedia, ModeRoute, NotObject, PostBody, ResponseMember, RouteKey, VpToken,

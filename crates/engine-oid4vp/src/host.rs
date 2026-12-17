@@ -26,13 +26,14 @@ use siros_zkp_req::cwt::CwtEncrypt;
 use crate::cwt::EngineCwtEncrypt;
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::haip::EngineHaip;
+use crate::wallet::{RegistrationKey, WalletData};
 
 /// The wallet app as the engine knows it for one flow: the clock read when the step began, the
 /// credentials the wallet found usable, and the End-User's authentication once the host gave it.
 #[derive(Debug)]
 pub(crate) struct EnginePlatform {
     now: Timestamp,
-    usable: Vec<String>,
+    usable: Vec<RegistrationKey>,
     authentication: Option<Authentication>,
 }
 
@@ -45,7 +46,7 @@ impl Platform for EnginePlatform {
     fn usable<'c>(&self, credential: &'c Credential<'c>) -> Option<Usable<'c>> {
         self.usable
             .iter()
-            .any(|id| id.as_str() == credential.id.as_str())
+            .any(|key| key.matches(credential.id.as_str(), credential.format.as_str()))
             .then(|| Usable::checked(credential))
     }
 
@@ -151,11 +152,11 @@ impl IssuerTrust for EngineIssuerTrust {
 /// The seeds the host gave for the `zkp_req` credentials the End-User chose, each through
 /// `Host::request_seed` before phase 2 (nym_auth 0.7, "Issuance of the seeds").
 #[derive(Debug, Default)]
-pub(crate) struct EngineSecrets(Vec<(String, SecretSeed)>);
+pub(crate) struct EngineSecrets(Vec<(CredentialId<'static>, SecretSeed)>);
 
 impl EngineSecrets {
     /// The seeds of the credentials `seeds` names.
-    pub(crate) fn of(seeds: Vec<(String, SecretSeed)>) -> Self {
+    pub(crate) fn of(seeds: Vec<(CredentialId<'static>, SecretSeed)>) -> Self {
         Self(seeds)
     }
 }
@@ -166,7 +167,7 @@ impl NymSecrets for EngineSecrets {
     fn secret_seed(&self, credential: &CredentialId<'_>) -> Result<SecretSeed, Fault> {
         self.0
             .iter()
-            .find(|(id, _)| id.as_str() == credential.as_str())
+            .find(|(id, _)| id == credential)
             .map(|(_, seed)| seed.clone())
             .ok_or_else(|| {
                 crate::fault::fault(siros_openid4vp::detail!(
@@ -192,42 +193,48 @@ pub(crate) struct EngineHost {
     secrets: EngineSecrets,
 }
 
-/// What a flow's hosts share: the module's randomness, the keys it drew, the wallet's PaSO state
-/// and trust store.
+/// Only the flow's randomness and request keys outlive a wallet snapshot.
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub(crate) random: Arc<Random>,
     pub(crate) decryption: Arc<EngineRequestDecryption>,
-    pub(crate) paso: Option<PasoData>,
-    pub(crate) issuers: Option<TrustStore>,
-    pub(crate) usable: Vec<String>,
 }
 
 impl EngineHost {
-    /// The host of a step that began at `now`, the End-User's authentication and the chosen
-    /// credentials' seeds once given.
-    pub(crate) fn of(
-        shared: &Shared,
-        now: Timestamp,
-        authentication: Option<Authentication>,
-        secrets: EngineSecrets,
-    ) -> Self {
+    /// The host of a step that began at `now`.
+    pub(crate) fn of(shared: &Shared, wallet: &WalletData, now: Timestamp) -> Self {
         Self {
             platform: EnginePlatform {
                 now,
-                usable: shared.usable.clone(),
-                authentication,
+                usable: Vec::new(),
+                authentication: None,
             },
             decryption: Arc::clone(&shared.decryption),
             cwt: EngineCwtEncrypt::new(Arc::clone(&shared.random)),
             random_ids: EngineRandomIds(Arc::clone(&shared.random)),
             paso: EnginePaso {
                 now,
-                state: shared.paso.clone(),
+                state: wallet.paso.clone(),
             },
-            issuers: EngineIssuerTrust(shared.issuers.clone()),
-            secrets,
+            issuers: EngineIssuerTrust(wallet.issuers.clone()),
+            secrets: EngineSecrets::default(),
         }
+    }
+
+    /// Permit only the selected registrations checked against the fresh wallet.
+    pub(crate) fn authenticated(
+        mut self,
+        authentication: Authentication,
+        selected: &[&Credential<'_>],
+        secrets: EngineSecrets,
+    ) -> Self {
+        self.platform.authentication = Some(authentication);
+        self.platform.usable = selected
+            .iter()
+            .map(|held| RegistrationKey::of(held))
+            .collect();
+        self.secrets = secrets;
+        self
     }
 }
 

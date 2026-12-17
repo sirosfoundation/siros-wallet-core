@@ -1,4 +1,4 @@
-//! The wallet the host gave the core path (`Host::request_wallet`), read once into the data the
+//! The wallet the host gave the core path (`Host::request_wallet`), read into the data the
 //! core and its plug-ins read: the credentials as the wallet registered them, the wallet's
 //! context and configuration, PaSO's state and the issuers' trust store.
 //!
@@ -101,9 +101,30 @@ pub(crate) struct Excluded {
     pub(crate) failure: SignedFailure,
 }
 
+/// A single wallet registration. One credential may be offered under several formats.
+#[derive(Debug)]
+pub(crate) struct RegistrationKey {
+    id: CredentialId<'static>,
+    format: FormatId<'static>,
+}
+
+impl RegistrationKey {
+    pub(crate) fn of(credential: &Credential<'_>) -> Self {
+        Self {
+            id: credential.id.clone().into_owned(),
+            format: credential.format.clone().into_owned(),
+        }
+    }
+
+    pub(crate) fn matches(&self, id: &str, format: &str) -> bool {
+        self.id.as_str() == id && self.format.as_str() == format
+    }
+}
+
 /// A credential as the wallet registered it, its bytes owned.
 #[derive(Debug, Clone)]
 struct Registered {
+    usable: bool,
     id: String,
     format: String,
     view: Vec<u8>,
@@ -125,8 +146,6 @@ pub(crate) struct WalletData {
     pub(crate) paso: Option<PasoData>,
     /// The issuers' trust store, when the wallet gave it.
     pub(crate) issuers: Option<TrustStore>,
-    /// The credentials the wallet found usable now.
-    pub(crate) usable: Vec<String>,
     /// The credentials left out for their signed PaSO metadata.
     pub(crate) excluded: Vec<Excluded>,
 }
@@ -144,11 +163,6 @@ impl WalletData {
             paso,
             issuer_trust_store,
         } = answer;
-        let usable: Vec<String> = credentials
-            .iter()
-            .filter(|credential| credential.usable)
-            .map(|credential| credential.id.clone())
-            .collect();
         let credentials = credentials
             .into_iter()
             .map(|credential| {
@@ -166,6 +180,7 @@ impl WalletData {
                     })
                     .collect::<Result<_, _>>()?;
                 Ok(Registered {
+                    usable: credential.usable,
                     id: credential.id,
                     format: credential.format,
                     view: credential.view.into_bytes(),
@@ -231,22 +246,23 @@ impl WalletData {
             .map(|record| TrustStore::parse(&record))
             .transpose()?;
         let (credentials, excluded) = verified(credentials, issuers.as_ref(), now)?;
-        let usable = usable
-            .into_iter()
-            .filter(|id| !excluded.iter().any(|left| left.credential == *id))
-            .collect();
         let data = Self {
             credentials,
             sources: wording.sources,
             env,
             paso,
             issuers,
-            usable,
             excluded,
         };
         drop(data.offered(|_| true)?);
         drop(data.context()?);
         Ok(data)
+    }
+
+    /// Wording and trust are part of what the user approved. Changes to
+    /// unrelated stored credentials do not invalidate a selected record.
+    pub(crate) fn same_context(&self, other: &Self) -> bool {
+        self.env == other.env && self.sources == other.sources && self.issuers == other.issuers
     }
 
     /// The wallet's context: siros-i18n-formats' numbers, the schemas of the ISO kinds and of
@@ -266,13 +282,15 @@ impl WalletData {
             .try_fold(context, |context, source| context.module(source))?)
     }
 
-    /// The core's wallet: the credentials the wallet found usable, those `left_out` names left
-    /// out under each format they register under. Phase 1 offers no credential the wallet found
-    /// unusable, as `main`'s matcher left it out before matching; phase 2's `Platform::usable`
-    /// checks again. `left_out` names those phase 2 found it can no longer present, for the
-    /// re-run of phase 1.
-    pub(crate) fn wallet(&self, left_out: &[String]) -> Result<Wallet<'_>, WalletError> {
-        self.offered(|held| self.usable.contains(&held.id) && !left_out.contains(&held.id))
+    /// Offer only usable registrations. On a re-run, a phase-two finding
+    /// leaves out the affected format of the credential.
+    pub(crate) fn wallet(&self, left_out: &[RegistrationKey]) -> Result<Wallet<'_>, WalletError> {
+        self.offered(|held| {
+            held.usable
+                && !left_out
+                    .iter()
+                    .any(|key| key.matches(&held.id, &held.format))
+        })
     }
 
     /// The core's wallet of the credentials `offered` keeps.

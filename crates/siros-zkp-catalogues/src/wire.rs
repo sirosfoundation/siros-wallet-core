@@ -36,7 +36,7 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, StoredMdoc};
+use siros_mdoc::stored::StoredMdoc;
 use siros_mdoc::SessionTranscript;
 use siros_openid4vp::cbor::{self, CborError, Value};
 use siros_zkp_req::{ProofBackend, SystemId, ZkProof};
@@ -278,10 +278,14 @@ impl ProofJob<NymAuthRulebook> {
             return Err(JobUnread::Layout);
         }
         let (seed, _) = OpenedSeed::open(credential, &secret_seed).map_err(|_| JobUnread::Seed)?;
-        let data_to_sign = device_signing_input(
-            &session_transcript,
+        let (statement, data_to_sign) = Statement::for_mdoc(
+            (system, proof_backend),
+            credential.signer().clone(),
+            proof_time,
+            (earliest, cutoff),
+            verifier_input,
+            session_transcript,
             mdoc.doc_type(),
-            &DeviceNameSpaces::empty(),
         )
         .map_err(|_| JobUnread::Transcript)?;
         if !verifies(
@@ -291,17 +295,6 @@ impl ProofJob<NymAuthRulebook> {
         ) {
             return Err(JobUnread::DeviceBinding);
         }
-        let statement = Statement {
-            system,
-            proof_backend,
-            issuer: credential.signer().clone(),
-            proof_time,
-            earliest,
-            cutoff,
-            verifier_input,
-            session_transcript,
-            challenge_digest: data_to_sign.digest(),
-        };
         Ok(Self::new(
             statement,
             credential.attested().clone(),

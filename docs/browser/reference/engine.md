@@ -11,6 +11,7 @@ give the shape of every type that this page names.
 | `init` | default export, async function | Fetches and compiles the WebAssembly binary. |
 | `initSync` | function | Compiles a binary that the page already holds. |
 | `WasmEngine` | class | The engine. |
+| `registerCredentials` | function | Registers a batch with a shared trust store and timestamp. |
 | `registerCredential` | function | Registers a stored credential for the standard presentation flow. |
 | `WasmEngineConfig`, `WalletHost`, `TrustPdp`, `FlowStash`, `EnginePolicy` and the ask and answer types | TypeScript types | The shapes of the configuration and of each callback. |
 
@@ -26,7 +27,7 @@ declare function init(input?: { module_or_path: InitInput | Promise<InitInput> }
 - `module_or_path` loads the binary from elsewhere: a URL, a `Response`, the bytes or a
   `WebAssembly.Module`. A bare `InitInput` still works, and logs a deprecation warning.
 - A second call answers the first call's instance.
-- `new WasmEngine` and `registerCredential` need a completed `init`.
+- `new WasmEngine` and both registration functions need a completed `init`.
 - A server that sends the binary under another media type than `application/wasm` slows the
   compilation, and `init` logs a warning.
 
@@ -132,6 +133,18 @@ The demo host reads these members of the config:
   the PID.
 
 The engine ignores these members with a page's own host.
+
+## `registerCredentials(credentials, trustStore, now)`
+
+```ts
+import type { Registration, StoredCredential } from "@sirosfoundation/siros-wallet-core";
+
+declare function registerCredentials(credentials: StoredCredential[], trustStore: string | null | undefined, now: number): (Registration | null)[];
+```
+
+Returns one result per input in order, with the same fields and errors as the single-record
+function below. A bad trust store or timestamp fails the batch. A credential that cannot
+register has its own `unusable` result. An unsupported format gives `null` in its position.
 
 ## `registerCredential(credential, trustStore, now)`
 

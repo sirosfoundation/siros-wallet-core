@@ -68,6 +68,8 @@ const MEMBERS: [&str; 4] = [
 pub enum Rule {
     /// Each entry holds `transaction_data_hashes_alg`.
     Hashes,
+    /// Accept a single hash name on exactly these transaction types.
+    SingletonHashNames(&'static [&'static str]),
     /// A request holds at most one entry of the scheme.
     OneEntry,
     /// Each entry's `credential_ids` holds one id.
@@ -227,6 +229,19 @@ impl Scheme {
         self.rules.contains(&rule)
     }
 
+    /// One interpretation of the allowed hash names for request validation,
+    /// binding and response construction. The wire entry is always hashed as received.
+    #[must_use]
+    pub fn hashes<'r>(&self, request: &'r Request<'_>) -> hash::Hashes<'r> {
+        let hashes = request.envelope().hashes();
+        for rule in self.rules {
+            if let Rule::SingletonHashNames(types) = rule {
+                return hashes.with_singleton_names(types);
+            }
+        }
+        hashes
+    }
+
     /// The type identifier with the rulebook that renders it: View, or Payment for a type whose
     /// metadata holds a `payment` parameter ([`Typed::scheme`]).
     fn rendered<'k>(kind: &'k str) -> PasoType<'k> {
@@ -237,7 +252,7 @@ impl Scheme {
     /// position past the first, its `transaction_data_hashes_alg`, its `credential_ids`, then each
     /// query it names that takes several presentations.
     fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
-        let hashes = request.envelope().hashes();
+        let hashes = self.hashes(request);
         let own = request
             .indexed_entries()
             .filter(|(index, _)| entries.contains(index));
@@ -533,11 +548,15 @@ impl Profile for SchemeProfile {
         }
         let node = self.document(binding.credential)?;
         let types = node.as_ref().map(Self::types).transpose()?;
-        every_match(&binding, &mut |entry| {
-            Ok(self
-                .render(entry, types, env, context)?
-                .map(|view| (view, Attested::default())))
-        })
+        every_match(
+            &binding,
+            self.scheme.hashes(binding.request),
+            &mut |entry| {
+                Ok(self
+                    .render(entry, types, env, context)?
+                    .map(|view| (view, Attested::default())))
+            },
+        )
     }
 
     /// [`Rule::Reserves`]: a credential that holds the scheme's metadata.
@@ -671,7 +690,7 @@ impl<H> ProfileHost<H> for SchemeProfile {
                     .ok_or_else(|| fault(detail!("a bound entry the request lacks")))
             })
             .collect::<Result<Vec<_>, Fault>>()?;
-        hash::members(&entries, request.envelope().hashes())
+        hash::members(&entries, self.scheme.hashes(request))
             .map_err(|e| caused(detail!("B.3.3.1 hashes"), e))
     }
 }

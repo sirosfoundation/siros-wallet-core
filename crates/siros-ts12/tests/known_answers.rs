@@ -131,12 +131,17 @@ fn ka22_cs12s_login_presents_its_rows() {
 /// KA23: the test bed's payment, its `amount` the JSON number 42.5, shows its amount with EUR's
 /// two minor digits (ISO 4217).
 #[test]
-fn ka23_the_test_beds_payment_hides_its_internal_fields() {
+fn ka23_the_test_beds_payment_shows_its_labelled_fields() {
     let bound = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, &["en-GB", "en"]).expect("offered");
     assert_eq!(header(&bound), pair("Demo Merchant", "42.50 EUR"));
-    // Level 4's `transaction_id`, and `date_time` and `payee.id` without metadata, show nowhere.
-    // `payee.name` and `amount` show in the header, and `currency` (at level 2) in the items.
-    assert_eq!(rows(&bound), [pair("Currency", "EUR")]);
+    // The test bed labels the transaction ID even though it sets `visualisation` to 4.
+    assert_eq!(
+        rows(&bound),
+        [
+            pair("Transaction ID", "0d8a4b9e-3e8e-4b9c-8e6b-2f1a7c5d9e01"),
+            pair("Currency", "EUR"),
+        ]
+    );
     assert_eq!(
         bound.transaction.ui_labels.confirm().to_string(),
         "Confirm payment"
@@ -179,22 +184,72 @@ fn an_amount_shows_its_exact_decimal_value_in_its_currencys_minor_digits() {
     }
 }
 
-/// Section 4.10.2's display table: a payment's `amount` and `payee.name` and an action's `action`
-/// show at level 4, TS12 §3.3.1's level that hides (RTS Art. 5(1)(a)).
+/// Only a configured URN the credential lists can supply a PaSO type. The issuer provides
+/// the labels while the bundled configuration defines the header, value types and templates.
 #[test]
-fn level_4_leaves_the_fields_a_type_always_shows_on_screen() {
-    let own = TESTBED_IBAN.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
-    let bound = bound_entry(&own, TESTBED_PAYMENT, &["en"]).expect("offered");
-    assert_eq!(header(&bound), pair("Demo Merchant", "42.50 EUR"));
-    let own = CS12_USER.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
-    let bound = bound_entry(&own, CS12_LOGIN, &["en"]).expect("offered");
-    assert_eq!(
-        rows(&bound),
-        [
-            pair("Service", "Example Bank Online Banking"),
-            pair("Action", "Update postal address"),
-        ]
-    );
+fn the_issuer_can_label_a_configured_type_but_cannot_replace_or_add_one() {
+    use serde_json::{Value, json};
+
+    let kind = "urn:eudi:sca:payment:1";
+    let mut own: Value = serde_json::from_str(CS12_IBAN).expect("metadata");
+    let mut payment = own["transaction_data_types"][kind].take();
+    payment["claims"][0]["display"][0]["label"] = json!("Total");
+    payment["claims"][0]["value_type"] = json!("boolean");
+    payment["claims"][0]["value_template"] = json!("{0}");
+    payment["payment"] = json!({"counterparty": ["payee", "id"]});
+    own["transaction_data_types"] = json!({
+        kind: payment,
+        "urn:eudi:sca:payment:2": {"claims_uri": "https://example.com/other"}
+    });
+    let metadata = own.to_string();
+    let document: Value = serde_json::from_slice(&common::document(&metadata)).expect("PaSO");
+    let types = document["transaction_data_types"]
+        .as_object()
+        .expect("types");
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[kind]["claims"][0]["display"][0]["name"], "Total");
+    let bound = bound_entry(&metadata, CS12_PAYMENT, &["en"]).expect("offered");
+    assert_eq!(header(&bound), pair("Example Merchant B.V.", "129.95 EUR"));
+}
+
+/// Section 4.10.2: PaSO decides visibility. An absent, invalid or unexpected
+/// `visualisation` must produce the same PaSO document as any numbered level.
+#[test]
+fn visualisation_is_ignored_with_or_without_display_labels() {
+    use serde_json::{Value, json};
+
+    let kind = "urn:eudi:sca:login_risk_transaction:1";
+    let action = pair("Action", "Update postal address");
+    let service = pair("Service", "Example Bank Online Banking");
+    let mut own: Value = serde_json::from_str(CS12_USER).expect("metadata");
+    for (claim, expected) in [
+        (
+            json!({"path": ["payload", "service"]}),
+            vec![action.clone()],
+        ),
+        (
+            json!({"path": ["payload", "service"], "display": [{"lang": "en", "label": "Service"}]}),
+            vec![service, action],
+        ),
+    ] {
+        own["transaction_data_types"][kind]["claims"][0] = claim;
+        let metadata = own.to_string();
+        let bound = bound_entry(&metadata, CS12_LOGIN, &["en"]).expect("offered");
+        assert_eq!(rows(&bound), expected);
+        let baseline = common::document(&metadata);
+        for value in [
+            json!(1),
+            json!(2),
+            json!(3),
+            json!(4),
+            json!(5),
+            json!("ignored"),
+            Value::Null,
+        ] {
+            own["transaction_data_types"][kind]["claims"][0]["visualisation"] = value;
+            assert_eq!(common::document(&own.to_string()), baseline);
+        }
+    }
 }
 
 #[cfg(feature = "resolve")]

@@ -35,6 +35,7 @@
 )]
 
 pub mod claims_path;
+pub mod memory;
 pub mod oid4vci;
 pub mod runtime;
 pub mod setting;

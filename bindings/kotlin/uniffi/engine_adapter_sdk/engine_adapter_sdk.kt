@@ -1095,6 +1095,8 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1193,6 +1195,8 @@ internal interface UniffiLib : Library {
     fun uniffi_engine_adapter_sdk_fn_func_ping(
     ): Long
     fun uniffi_engine_adapter_sdk_fn_func_register_credential(`credential`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_engine_adapter_sdk_fn_func_register_credentials(`credentials`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_run_pre_authorized_flow(`http`: Long,`host`: Long,`issuerUrl`: RustBuffer.ByValue,
     ): Long
@@ -1324,6 +1328,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_register_credential(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_register_credentials(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready(
@@ -1438,10 +1444,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 25425.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 5387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146.toShort()) {
@@ -1457,6 +1463,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credentials() != 5206.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542.toShort()) {
@@ -3449,10 +3458,8 @@ data class EngineConfig (
      */
     var `maxConcurrentFlows`: kotlin.ULong, 
     /**
-     * The presentation consent check's mode (`warn`, `enforce`,
-     * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. The empty value is warn; any other value
-     * fails the construction, as the Go engine refuses it at startup.
+     * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+     * The presentation core always validates the selected consent options.
      */
     var `consentCheck`: kotlin.String
 ) {
@@ -8183,7 +8190,7 @@ public object FfiConverterTypePdp: FfiConverterCallbackInterface<Pdp>()
 
 
 /**
- * The presentation core's asks: an optional second host, given to
+ * The four callbacks required for OpenID4VP, given to
  * [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
  * Each ask and each answer is JSON text in engine-ports' serde shape.
  * A host that gives this interface answers all four asks.
@@ -8402,10 +8409,8 @@ public object FfiConverterTypePresentationHost: FfiConverterCallbackInterface<Pr
  * The `zkp_req` format's asks: an optional third host, given to
  * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
  * beside the [`PresentationHost`]. Each ask and each answer is JSON text
- * in engine-ports' serde shape. An engine with it registers the `zkp_req`
- * format on the presentation core's path; an engine without it runs a
- * request with a `zkp_req` query on `main`'s path, through
- * [`Host::request_vp`].
+ * in engine-ports' serde shape. A proof request requires this interface.
+ * If it is absent, the request ends before consent or signing.
  */
 public interface ProofHost {
     
@@ -9083,6 +9088,34 @@ public object FfiConverterSequenceTypeRefusedForm: FfiConverterRustBuffer<List<R
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeStoredCredential: FfiConverterRustBuffer<List<StoredCredential>> {
+    override fun read(buf: ByteBuffer): List<StoredCredential> {
+        val len = buf.getInt()
+        return List<StoredCredential>(len) {
+            FfiConverterTypeStoredCredential.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<StoredCredential>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeStoredCredential.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<StoredCredential>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeStoredCredential.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<VpSelection>> {
     override fun read(buf: ByteBuffer): List<VpSelection> {
         val len = buf.getInt()
@@ -9101,6 +9134,34 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeVpSelection.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceOptionalTypeRegistration: FfiConverterRustBuffer<List<Registration?>> {
+    override fun read(buf: ByteBuffer): List<Registration?> {
+        val len = buf.getInt()
+        return List<Registration?>(len) {
+            FfiConverterOptionalTypeRegistration.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<Registration?>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterOptionalTypeRegistration.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<Registration?>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterOptionalTypeRegistration.write(it, buf)
         }
     }
 }
@@ -9154,6 +9215,11 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * - `issuance` (optional): the asks of a key attestation, a holder
          * commitment and auxiliary data. `None` answers each `Unsupported`.
          *
+         * Use this constructor for issuance and notifications. For OpenID4VP choose
+         * [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+         * `oid4vp` without a presentation host returns `-31006` with the reason
+         * `request_wallet unavailable` before the engine contacts the verifier.
+         *
          * # Errors
          *
          * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
@@ -9174,7 +9240,7 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * Creates the engine as [`create_engine`] does, with `presentation`
          * answering the presentation core's asks: the wallet's credentials, the
          * core consent, the End-User's authentication and the act on a held
-         * error. An engine without it runs every presentation on `main`'s path.
+         * error. The core matches credentials and builds every presentation.
          *
          * # Errors
          *
@@ -9288,6 +9354,25 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
     )
     }
     
+
+        /**
+         * Register all stored credentials with one issuer trust store and timestamp.
+         * One result per input, in order. Unsupported formats have a null result.
+         * The app still checks current revocation status before returning its wallet.
+         *
+         * # Errors
+         *
+         * [`RegistrationError`] for invalid time, trust store or output encoding.
+         */
+    @Throws(RegistrationException::class) fun `registerCredentials`(`credentials`: List<StoredCredential>, `trustStore`: kotlin.String?, `now`: kotlin.Long): List<Registration?> {
+            return FfiConverterSequenceOptionalTypeRegistration.lift(
+    uniffiRustCallWithError(RegistrationException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_register_credentials(
+        FfiConverterSequenceTypeStoredCredential.lower(`credentials`),FfiConverterOptionalString.lower(`trustStore`),FfiConverterLong.lower(`now`),_status)
+}
+    )
+    }
+
 
         /**
          * Drives one flow through both ports, end to end. This is the P0.4

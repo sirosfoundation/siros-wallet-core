@@ -28,7 +28,19 @@ pub struct IssuedMetadata<'a> {
     pub response: Option<Object<'a>>,
 }
 
-impl IssuedMetadata<'_> {
+impl<'a> IssuedMetadata<'a> {
+    /// Metadata for this credential, most specific first (design §10.4).
+    /// The caller resolves the leaf type and its ancestors under the format's
+    /// inheritance rules. Issuer display describes the issuer alone.
+    pub fn sources<'s>(
+        &'s self,
+        format: Option<&'s Object<'a>>,
+    ) -> impl Iterator<Item = &'s Object<'a>> {
+        [self.response.as_ref(), self.configuration.as_ref(), format]
+            .into_iter()
+            .flatten()
+    }
+
     /// The value of the view's `issuer_display` member, [`IssuedMetadata::issuer_display`] without
     /// secrets; `None` when absent.
     ///
@@ -98,9 +110,9 @@ pub enum MergeError {
 
 /// The `metadata` of a credential's view. `auxiliary_data` leaves first, at every depth of every
 /// input: the response's goes to the secret store. A configuration holding it as a member of its
-/// own is refused. The response's members then replace the configuration's by name. The format's
-/// display entries come first, and an OpenID4VCI entry follows for a language they do not answer
-/// (OpenID4VCI §12.2.4).
+/// own is refused. Resolve response before configuration by claim path and locale.
+/// Format-specific display has priority under OpenID4VCI 1.0 §12.2.4. Keep localized
+/// entries for lookup even when a higher-priority source supplies a default.
 ///
 /// # Errors
 ///
@@ -109,19 +121,29 @@ pub fn merge_metadata<S: IssuedShape>(
     format: Option<&Object<'_>>,
     issued: &IssuedMetadata<'_>,
 ) -> Result<Object<'static>, MergeError> {
-    let format = format.map(object_without_secrets);
-    match (format, issued_object::<S>(issued)?) {
-        (None, None) => Ok(Object::default()),
-        (Some(one), None) | (None, Some(one)) => {
-            check(&one)?;
-            Ok(one)
-        }
-        (Some(format), Some(credential)) => {
-            check(&format)?;
-            check(&credential)?;
-            combined(&format, &credential, S::LABEL)
-        }
+    if issued
+        .configuration
+        .as_ref()
+        .is_some_and(|metadata| metadata.get(AUXILIARY_DATA).is_some())
+    {
+        return Err(MergeError::AuxiliaryDataPublished);
     }
+    let mut layers = issued.sources(None).map(|source| {
+        let layer = issued_object::<S>(source)?;
+        check(&layer)?;
+        Ok::<_, MergeError>(layer)
+    });
+    let mut credential = layers.next().transpose()?.unwrap_or_default();
+    for layer in layers {
+        combine(&mut credential, &layer?, S::LABEL)?;
+    }
+    let Some(format) = format else {
+        return Ok(credential);
+    };
+    let mut format = object_without_secrets(format);
+    check(&format)?;
+    combine(&mut format, &credential, S::LABEL)?;
+    Ok(format)
 }
 
 /// `node` with each object member named [`AUXILIARY_DATA`] left out, at every depth.
@@ -146,24 +168,9 @@ fn object_without_secrets(object: &Object<'_>) -> Object<'static> {
     kept
 }
 
-/// The configuration's members with the response's over them, in the format's shape; `None` when
-/// OpenID4VCI states neither.
-fn issued_object<S: IssuedShape>(
-    issued: &IssuedMetadata<'_>,
-) -> Result<Option<Object<'static>>, MergeError> {
-    let (configuration, response) = (issued.configuration.as_ref(), issued.response.as_ref());
-    if configuration.is_some_and(|metadata| metadata.get(AUXILIARY_DATA).is_some()) {
-        return Err(MergeError::AuxiliaryDataPublished);
-    }
-    if configuration.is_none() && response.is_none() {
-        return Ok(None);
-    }
-    let mut merged = configuration.map_or_else(Object::default, object_without_secrets);
-    if let Some(response) = response {
-        for member in object_without_secrets(response).members() {
-            merged.set(member.name.clone(), member.value.clone());
-        }
-    }
+/// One OpenID4VCI metadata document in the format's display shape.
+fn issued_object<S: IssuedShape>(source: &Object<'_>) -> Result<Object<'static>, MergeError> {
+    let merged = object_without_secrets(source);
     let mut shaped = Object::default();
     for member in merged.members() {
         let value = match member.name.as_ref() {
@@ -173,7 +180,7 @@ fn issued_object<S: IssuedShape>(
         };
         shaped.set(member.name.clone(), value);
     }
-    Ok(Some(shaped))
+    Ok(shaped)
 }
 
 /// An array with `shape` applied to each object; any other value as it stands, which [`check`]
@@ -278,129 +285,104 @@ fn path_of<'n>(claim: &'n Node<'_>) -> Option<ClaimPath<'n>> {
     claim.get("path").and_then(ClaimPath::parse)
 }
 
-/// The format's document with OpenID4VCI's after it, both read by [`check`].
-fn combined(
-    format: &Object<'static>,
-    issued: &Object<'static>,
+/// Combine checked documents by claim path, preserving the preferred order.
+fn combine(
+    preferred: &mut Object<'static>,
+    other: &Object<'static>,
     label: &str,
-) -> Result<Object<'static>, MergeError> {
-    fn list(document: &Object<'static>, name: &str) -> Vec<Node<'static>> {
-        document
-            .get(name)
-            .and_then(Node::as_array)
-            .map_or_else(Vec::new, <[Node<'static>]>::to_vec)
-    }
-    let mut merged = Object::default();
-    for member in format.members() {
-        let value = match member.name.as_ref() {
-            "display" => Node::Array(per_language(
-                &list(format, "display"),
-                &list(issued, "display"),
-                "name",
-            )?),
-            "claims" => Node::Array(claims(
-                &list(format, "claims"),
-                &list(issued, "claims"),
-                label,
-            )?),
-            _ => member.value.clone(),
-        };
-        merged.set(member.name.clone(), value);
-    }
-    for member in issued.members() {
-        if format.get(&member.name).is_none() {
-            merged.set(member.name.clone(), member.value.clone());
+) -> Result<(), MergeError> {
+    if let Some((claims, fallback)) = arrays(preferred, other, "claims") {
+        let mut out = claims.to_vec();
+        for entry in fallback {
+            let matching = out
+                .iter_mut()
+                .find(|claim| path_of(claim) == path_of(entry));
+            if let (Some(Node::Object(claim)), Node::Object(extra)) = (matching, entry) {
+                fill_display(claim, extra, label)?;
+            } else {
+                out.push(entry.clone());
+            }
         }
+        preferred.set(Cow::Borrowed("claims"), Node::Array(out));
     }
-    Ok(merged)
+    fill_display(preferred, other, "name")
 }
 
-/// The format's claims, each with the display of OpenID4VCI's claim of the same pointer after its
-/// own and the members it leaves out, then OpenID4VCI's other claims.
-fn claims(
-    format: &[Node<'static>],
-    issued: &[Node<'static>],
-    label: &str,
-) -> Result<Vec<Node<'static>>, MergeError> {
-    let mut out = Vec::with_capacity(format.len());
-    for claim in format {
-        let same = issued.iter().find(|other| path_of(other) == path_of(claim));
-        out.push(match same {
-            Some(other) => one_claim(claim, other, label)?,
-            None => claim.clone(),
-        });
+/// Card titles and claim labels share the same locale and field rules.
+fn fill_display(
+    preferred: &mut Object<'static>,
+    other: &Object<'static>,
+    text: &str,
+) -> Result<(), MergeError> {
+    if let Some((display, fallback)) = arrays(preferred, other, "display") {
+        let merged = per_language(display, fallback, text)?;
+        preferred.set(Cow::Borrowed("display"), Node::Array(merged));
     }
-    out.extend(
-        issued
-            .iter()
-            .filter(|claim| !format.iter().any(|known| path_of(known) == path_of(claim)))
-            .cloned(),
-    );
-    Ok(out)
-}
-
-fn one_claim(
-    claim: &Node<'static>,
-    other: &Node<'static>,
-    label: &str,
-) -> Result<Node<'static>, MergeError> {
-    let display = |of: &Node<'static>| {
-        of.get("display")
-            .and_then(Node::as_array)
-            .map_or_else(Vec::new, <[Node<'static>]>::to_vec)
-    };
-    let merged = per_language(&display(claim), &display(other), label)?;
-    let mut members = Object::default();
-    for member in claim.as_object().map_or(&[][..], Object::members) {
-        if member.name != "display" {
-            members.set(member.name.clone(), member.value.clone());
+    for member in other.members() {
+        if preferred.get(&member.name).is_none() {
+            preferred.set(member.name.clone(), member.value.clone());
         }
     }
-    for member in other.as_object().map_or(&[][..], Object::members) {
-        if member.name != "display" && claim.get(&member.name).is_none() {
-            members.set(member.name.clone(), member.value.clone());
-        }
-    }
-    if !merged.is_empty() {
-        members.set(Cow::Borrowed("display"), Node::Array(merged));
-    }
-    Ok(Node::Object(members))
+    Ok(())
 }
 
-/// The format's entries stating `text`, then the OpenID4VCI entries of a language those do not
-/// answer: they hold no entry without a locale, and RFC 4647 Lookup over their tags finds none for
-/// the entry's. The format's entries with no `text` follow, where they give way to the kit's next
-/// choice. The kit's Lookup over the result gives the format's entry for every language the format's
-/// entries answer.
-///
-/// An entry without `name` breaks OpenID4VCI 1.0 §12.2.4 and SD-JWT VC §8, which make it REQUIRED.
-/// The kit composes the display, so it skips such an entry, and the credential stays usable (V15).
+fn arrays<'a>(
+    preferred: &'a Object<'static>,
+    other: &'a Object<'static>,
+    name: &str,
+) -> Option<(&'a [Node<'static>], &'a [Node<'static>])> {
+    Some((
+        preferred.get(name)?.as_array()?,
+        other.get(name)?.as_array()?,
+    ))
+}
+
+/// Fill missing display fields at a matching locale. A localized entry remains
+/// selectable alongside an untagged default (RFC 4647 §3.4). A more specific
+/// language the preferred format already answers uses that format's text (D3).
 fn per_language(
-    format: &[Node<'static>],
-    issued: &[Node<'static>],
+    preferred: &[Node<'static>],
+    fallback: &[Node<'static>],
     text: &str,
 ) -> Result<Vec<Node<'static>>, MergeError> {
-    let (stating, silent): (Vec<_>, Vec<_>) = format.iter().cloned().partition(|entry| {
+    let states = |entry: &Node<'_>| {
         entry
             .get(text)
             .and_then(Node::as_str)
-            .is_some_and(|written| !written.trim().is_empty())
-    });
-    let mut tags = Vec::with_capacity(stating.len());
-    for entry in &stating {
-        match tag_of(entry)? {
-            Some(tag) => tags.push(tag),
-            None => return Ok(stating.into_iter().chain(silent).collect()),
-        }
-    }
-    let mut out = stating;
-    for entry in issued {
-        let answered = tag_of(entry)?
-            .is_some_and(|tag| tag.truncations().iter().any(|range| tags.contains(range)));
-        if !answered {
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let mut out = preferred.to_vec();
+    let tags = preferred
+        .iter()
+        .map(tag_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    for entry in fallback {
+        let tag = tag_of(entry)?;
+        if let Some(position) = tags.iter().position(|known| *known == tag) {
+            if let (Some(Node::Object(target)), Node::Object(other)) =
+                (out.get_mut(position), entry)
+            {
+                for member in other.members() {
+                    let current = target.get(&member.name);
+                    if current.is_none()
+                        || (member.name == text
+                            && current
+                                .and_then(Node::as_str)
+                                .is_none_or(|s| s.trim().is_empty()))
+                    {
+                        target.set(member.name.clone(), member.value.clone());
+                    }
+                }
+            }
+        } else if !tag.is_some_and(|tag| {
+            tag.truncations().iter().any(|range| {
+                tags.iter()
+                    .zip(preferred)
+                    .any(|(known, item)| known.as_ref() == Some(range) && states(item))
+            })
+        }) {
             out.push(entry.clone());
         }
     }
-    out.extend(silent);
     Ok(out)
 }

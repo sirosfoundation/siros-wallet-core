@@ -36,9 +36,10 @@ mod presentation;
 pub use presentation::{
     Act, ActParams, ActResult, AttackDetectionReport, AuthenticationFactor, AuthenticationParams,
     AuthenticationResult, AuthenticationStrength, CoreConsentParams, CoreConsentResult,
-    HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder, KnowledgeMethod, PasoState,
-    ProofParams, ProofResult, Recipient, RegisteredCredential, RegisteredDocument, SeedParams,
-    SeedResult, SignalMeasurement, SignalReading, WalletParams, WalletResult, Wording,
+    CredentialRegistration, HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder,
+    KnowledgeMethod, PasoState, ProofParams, ProofResult, Recipient, RefusedForm,
+    RegisteredCredential, RegisteredDocument, SeedParams, SeedResult, SignalMeasurement,
+    SignalReading, StoredCredential, WalletParams, WalletResult, Wording,
 };
 
 // ─── HttpRequest / HttpResponse ──────────────────────────────────────────

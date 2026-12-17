@@ -12,23 +12,20 @@
 //! chain over the same vectors and fixtures; the registry selects between the two, with
 //! this one the default.
 
-use crate::date::Date;
 #[cfg(feature = "request")]
 use crate::signature::Signature;
 use siros_mdoc::stored::DigestAlgorithm;
 use siros_openid4vp::json::Node;
-use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
+use siros_zkp_req::{CredentialType, InputName};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
 
-use crate::artifact::{ArtifactPin, CircuitArtifact};
 #[cfg(feature = "request")]
 use crate::attestation::OpenedSeed;
 use crate::catalogue::{
     CatalogueRule, Config, ContextFault, Form, ParamFault, Prf, VerifierContext, BBS_SCHEMA_ID,
     MDOC_DOCTYPE,
 };
-use crate::curve::CircuitCurves;
 use crate::layout::Attested;
 use crate::mdoc::{FormError, NymAuthMdoc};
 use crate::pattern::features::Feature;
@@ -82,72 +79,24 @@ const FEATURES: &[Feature] = &[
     },
 ];
 
-/// Longfellow's pinned circuit artifact (the system rulebook's Section 8).
-const LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
-    compressed: ArtifactPin {
-        name: "circuits.zst",
-        len: 395_608,
-        sha256: [
-            0x6c, 0x4b, 0x96, 0xed, 0x43, 0x1e, 0xe5, 0x47, 0xa3, 0xa2, 0xe5, 0xb6, 0x26, 0x21,
-            0x94, 0x3a, 0x9a, 0x0a, 0x44, 0x64, 0x62, 0x67, 0x65, 0x3b, 0xf2, 0xdb, 0x0f, 0xcc,
-            0x26, 0x9b, 0x5c, 0x3b,
-        ],
-    },
-    content: ArtifactPin {
-        name: "circuits.zst, decompressed",
-        len: 1_062_842,
-        sha256: [
-            0x92, 0xdd, 0x42, 0xfd, 0xf9, 0x96, 0x73, 0x24, 0x9e, 0xec, 0x33, 0xc7, 0xd0, 0x78,
-            0x50, 0xbd, 0x9d, 0xa6, 0x6f, 0xbd, 0xab, 0x01, 0xef, 0x26, 0x39, 0x1e, 0x04, 0xc8,
-            0x34, 0x1c, 0x1b, 0x7f,
-        ],
-    },
-};
-
-/// Vega's pinned circuit artifact (the system rulebook's Section 8).
-const VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
-    compressed: ArtifactPin {
-        name: "shapes.zst",
-        len: 361_395,
-        sha256: [
-            0xb4, 0x57, 0xba, 0x53, 0x82, 0xeb, 0x76, 0x04, 0xef, 0x03, 0x5e, 0x79, 0x0f, 0x2c,
-            0xb2, 0x4f, 0x0c, 0xd5, 0xfd, 0xcd, 0x06, 0x5f, 0x38, 0x3f, 0xf1, 0xc2, 0xc4, 0x9f,
-            0xab, 0x1b, 0xb4, 0xdf,
-        ],
-    },
-    content: ArtifactPin {
-        name: "shapes.zst, decompressed",
-        len: 12_205_144,
-        sha256: [
-            0x4d, 0xa5, 0xe7, 0x3a, 0xfb, 0x9b, 0xe2, 0x68, 0x2e, 0x70, 0xbe, 0x79, 0x3c, 0x99,
-            0x56, 0xa7, 0x33, 0x04, 0xe2, 0x1f, 0x31, 0x24, 0x6a, 0xa1, 0x0d, 0xa0, 0xd3, 0xe9,
-            0x5c, 0x92, 0x64, 0x25,
-        ],
-    },
-};
-
-/// The systems of the rulebook, with the requests each supports (system rulebooks,
-/// Sections 1 to 3; the artifact pins of Section 8).
+/// The v1 item grammar uses these two systems. The native reader also accepts the 0.7 layouts.
 static SYSTEMS: [SystemSpec<NymAuthSystem>; 2] = [
-    SystemSpec {
-        tag: NymAuthSystem::LongfellowV1,
-        id: SystemId::from_static("urn:circuits:longfellow:nym_auth:v1"),
-        backends: &[ProofBackend::from_static("longfellow-libzk-v1")],
-        artifact: LONGFELLOW_ARTIFACT,
-        curves: CircuitCurves::P256,
-        zk_proof_len: None,
-        window: (Date::FIRST, Date::LAST),
-    },
-    SystemSpec {
-        tag: NymAuthSystem::VegaV1,
-        id: SystemId::from_static("urn:circuits:vega:nym_auth:v1"),
-        backends: &[ProofBackend::from_static("vega-v1")],
-        artifact: VEGA_ARTIFACT,
-        curves: CircuitCurves::P256,
-        zk_proof_len: Some(96_079),
-        window: (Date::FIRST, Date::LAST),
-    },
+    spec(NymAuthSystem::LongfellowV1),
+    spec(NymAuthSystem::VegaV1),
 ];
+
+/// System rulebooks, Sections 1–3 and 8. Both paths use the same backend limits and pins.
+const fn spec(tag: NymAuthSystem) -> SystemSpec<NymAuthSystem> {
+    SystemSpec {
+        tag,
+        id: tag.id(),
+        backends: tag.backends(),
+        artifact: *tag.circuit_artifact(),
+        curves: tag.curves(),
+        zk_proof_len: tag.zk_proof_len(),
+        window: tag.bound_window(),
+    }
+}
 
 impl Rulebook for NymAuthRulebook {
     type Form = Form;

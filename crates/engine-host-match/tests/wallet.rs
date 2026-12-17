@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_host_match::{
     register, state_wallet, store_wallet, Projection, ProjectionError, Provisioned, RefusedForm,
-    Registration, Resolved, StoreCredential,
+    Registrar, Registration, Resolved, StoreCredential,
 };
 use engine_ports::RegisteredCredential;
 use serde_json::{json, Value};
@@ -687,6 +687,63 @@ fn the_trust_store_admits_the_issuer_a_query_names() {
     );
 }
 
+/// A bad document only excludes its own credential (design, decision 22). The credentials on
+/// either side keep their own metadata (SD-JWT VC §8) and the same provisioned issuer facts.
+#[test]
+fn batch_registration_keeps_documents_and_failures_with_their_own_records() {
+    let source = stored(
+        &Held {
+            label: "held",
+            mdoc: false,
+            kind: IDC,
+            values: r#"{"given_name":"Jane"}"#,
+        },
+        true,
+    );
+    let held = |id: &str, metadata: &str| engine_ports::StoredCredential {
+        id: id.into(),
+        format: source.format.clone(),
+        data: source.data.clone(),
+        key_id: source.binding_kid.clone(),
+        type_metadata: Some(metadata.into()),
+        extends: Vec::new(),
+        issuer_display: None,
+        configuration: None,
+        response: None,
+    };
+    let trust = json!([{
+        "type":"etsi_tl","value":"https://tl.example",
+        "certificates":[base64::engine::general_purpose::STANDARD.encode(ca_root().unwrap())],
+    }])
+    .to_string();
+    let registrar = Registrar::new(Some(&trust), NOW.0.try_into().unwrap()).unwrap();
+    let batch = registrar.project(&[
+        held(
+            "first",
+            r#"{"display":[{"locale":"en","name":"Personal"}]}"#,
+        ),
+        held("broken", "[]"),
+        held("last", r#"{"display":[{"locale":"en","name":"Business"}]}"#),
+    ]);
+    assert!(matches!(
+        batch.unusable.as_slice(),
+        [ProjectionError::Resolved { credential, member: "type_metadata", .. }]
+            if credential == "broken"
+    ));
+    let [first, last] = batch.credentials.as_slice() else {
+        panic!("both valid credentials register")
+    };
+    for (form, id, label) in [(first, "first", "Personal"), (last, "last", "Business")] {
+        assert_eq!(form.id, id);
+        let view: Value = serde_json::from_str(&form.view).unwrap();
+        assert_eq!(view["metadata"]["display"][0]["name"], label);
+        assert!(form
+            .authorities
+            .iter()
+            .any(|a| a.values.iter().any(|v| v == "https://tl.example")));
+    }
+}
+
 /// C5: the wallet state registers one instance per batch, the one the fewest presentation
 /// records name.
 #[test]
@@ -956,24 +1013,67 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_registers_reserved() 
         &format!(r#""claims_uri": "{URL}""#),
         r#""claims": [{"path": ["payload", "description"], "display": [{"lang": "en", "label": "Access"}]}]"#,
     );
-    let resolved = Resolved {
-        type_metadata: Some(&resolved),
-        ..Resolved::default()
+    let record = stored(&held, false);
+    let translated = |input: Resolved<'_>, refusals: usize| {
+        let Some(Registration::Registered(forms)) = register(&record, &input, provisioned) else {
+            panic!("the SCA attestation registers");
+        };
+        assert_eq!(forms.refused.len(), refusals);
+        assert!(forms.zkp_req.is_none());
+        let docs = documents(&forms.credential);
+        let [(sd, _), (ts, body)] = docs.as_slice() else {
+            panic!("the SD-JWT and its TS12 document");
+        };
+        assert_eq!(
+            (sd.as_str(), ts.as_str()),
+            (siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT)
+        );
+        serde_json::from_slice::<Value>(body).expect("translated document")
     };
-    let Some(Registration::Registered(registered)) =
-        register(&stored(&held, false), &resolved, provisioned)
-    else {
-        panic!("the resolved metadata registers");
-    };
-    assert!(
-        registered.zkp_req.is_none(),
-        "an SD-JWT VC has no zkp_req form"
+    let expected = translated(
+        Resolved {
+            type_metadata: Some(&resolved),
+            ..Resolved::default()
+        },
+        0,
     );
-    let keys: Vec<String> = documents(&registered.credential)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    assert_eq!(keys, [siros_sdjwt::DOCUMENT, siros_ts12::DOCUMENT]);
+    assert!(expected["transaction_data_types"]["urn:eudi:sca:account_access:1"].is_object());
+    for input in [
+        Resolved {
+            configuration: Some(&resolved),
+            ..Resolved::default()
+        },
+        Resolved {
+            response: Some(&resolved),
+            ..Resolved::default()
+        },
+        Resolved {
+            type_metadata: Some(&metadata),
+            configuration: Some(&resolved),
+            ..Resolved::default()
+        },
+        Resolved {
+            configuration: Some(&metadata),
+            response: Some(&resolved),
+            ..Resolved::default()
+        },
+    ] {
+        assert_eq!(translated(input, 0), expected);
+    }
+    // A source can narrow or replace the allowed set. Invalid definitions
+    // reserve the credential even when a lower layer has usable definitions.
+    for (response, refusals) in [
+        (r#"{"category":"other","transaction_data_types":{}}"#, 0),
+        (r#"{"transaction_data_types":null}"#, 1),
+        (metadata.as_str(), 1),
+    ] {
+        let input = Resolved {
+            configuration: Some(&resolved),
+            response: Some(response),
+            ..Resolved::default()
+        };
+        assert_eq!(translated(input, refusals), reserving);
+    }
 }
 
 /// A bound credential whose holder key does not read registers as unusable, naming the key: the

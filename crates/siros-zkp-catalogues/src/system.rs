@@ -280,6 +280,12 @@ pub static V07_ITEM_ARCHIVE: ArchivePin = ArchivePin {
     ],
 };
 
+/// Section 3 of each system rulebook limits the size of the proof on the wire.
+pub(crate) fn admits_length(exact: Option<usize>, proof: &ZkProof) -> bool {
+    let length = proof.as_bytes().len();
+    length <= MAX_ZK_PROOF && exact.is_none_or(|n| n == length)
+}
+
 impl NymAuthSystem {
     /// Every system of this crate.
     pub const ALL: [Self; 4] = [
@@ -291,7 +297,7 @@ impl NymAuthSystem {
 
     /// The system identifier.
     #[must_use]
-    pub fn id(self) -> SystemId {
+    pub const fn id(self) -> SystemId {
         match self {
             Self::LongfellowV1 => LONGFELLOW_ID,
             Self::VegaV1 => VEGA_ID,
@@ -308,7 +314,7 @@ impl NymAuthSystem {
 
     /// The proof backends the system runs on (Section 1).
     #[must_use]
-    pub fn backends(self) -> &'static [ProofBackend] {
+    pub const fn backends(self) -> &'static [ProofBackend] {
         match self {
             Self::LongfellowV1 | Self::LongfellowV07 | Self::LongfellowV07Item => {
                 LONGFELLOW_BACKENDS
@@ -365,7 +371,7 @@ impl NymAuthSystem {
     }
 
     /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for every system.
-    pub fn bound_window(self) -> (Date, Date) {
+    pub const fn bound_window(self) -> (Date, Date) {
         match self {
             Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 | Self::LongfellowV07Item => {
                 (Date::FIRST, Date::LAST)
@@ -383,7 +389,7 @@ impl NymAuthSystem {
     }
 
     /// The circuit artifact the system rulebook pins (Section 8).
-    pub fn circuit_artifact(self) -> &'static CircuitArtifact {
+    pub const fn circuit_artifact(self) -> &'static CircuitArtifact {
         match self {
             Self::LongfellowV1 => &LONGFELLOW_ARTIFACT,
             Self::VegaV1 => &VEGA_ARTIFACT,
@@ -405,7 +411,7 @@ impl NymAuthSystem {
 
     /// The exact length of `zk_proof` the system rulebook states, if it states one.
     #[must_use]
-    pub fn zk_proof_len(self) -> Option<usize> {
+    pub const fn zk_proof_len(self) -> Option<usize> {
         match self {
             Self::LongfellowV1 | Self::LongfellowV07 | Self::LongfellowV07Item => None,
             Self::VegaV1 => Some(96_079),
@@ -416,8 +422,7 @@ impl NymAuthSystem {
     /// [`MAX_ZK_PROOF`], and the rulebook's exact length where it states one.
     #[must_use]
     pub fn admits_zk_proof(self, zk_proof: &ZkProof) -> bool {
-        let length = zk_proof.as_bytes().len();
-        length <= MAX_ZK_PROOF && self.zk_proof_len().is_none_or(|n| n == length)
+        admits_length(self.zk_proof_len(), zk_proof)
     }
 
     /// Whether the system supports an option: its items, and E and C at the proof date

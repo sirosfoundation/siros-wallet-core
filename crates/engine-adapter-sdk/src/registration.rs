@@ -6,9 +6,8 @@
 
 use std::fmt;
 
-use engine_host_match::{register, Provisioned, Resolved, StoreCredential};
-use siros_openid4vp::host::Timestamp;
-use siros_trust::TrustStore;
+use engine_host_match::{ProvisionError, Registrar};
+use engine_ports::CredentialRegistration;
 
 /// A credential as the app stores it, with what the app resolved beside it.
 #[derive(uniffi::Record, Clone, Debug)]
@@ -43,6 +42,22 @@ pub struct StoredCredential {
     /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
     #[uniffi(default = None)]
     pub response: Option<String>,
+}
+
+impl From<StoredCredential> for engine_ports::StoredCredential {
+    fn from(record: StoredCredential) -> Self {
+        Self {
+            id: record.id,
+            format: record.format,
+            data: record.data,
+            key_id: record.key_id,
+            type_metadata: record.type_metadata,
+            extends: record.extends,
+            issuer_display: record.issuer_display,
+            configuration: record.configuration,
+            response: record.response,
+        }
+    }
 }
 
 /// What the registration makes of a credential of a format the core path reads.
@@ -119,58 +134,66 @@ pub fn register_credential(
     trust_store: Option<String>,
     now: i64,
 ) -> Result<Option<Registration>, RegistrationError> {
-    let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
-        .map_err(|e| RegistrationError::TrustStore(e.to_string()))?;
-    let now = u64::try_from(now)
-        .map(Timestamp)
-        .map_err(|_| RegistrationError::BeforeEpoch(now))?;
-    let StoredCredential {
-        id,
-        format,
-        data,
-        key_id,
-        type_metadata,
-        extends,
-        issuer_display,
-        configuration,
-        response,
-    } = credential;
-    let resolved = Resolved {
-        type_metadata: type_metadata.as_deref(),
-        extends: &extends,
-        issuer_display: issuer_display.as_deref(),
-        configuration: configuration.as_deref(),
-        response: response.as_deref(),
+    let registrar = Registrar::new(trust_store.as_deref(), now)?;
+    register(&registrar, credential)
+}
+
+/// Register all stored credentials with one issuer trust store and timestamp.
+/// One result per input, in order. Unsupported formats have a null result.
+/// The app still checks current revocation status before returning its wallet.
+///
+/// # Errors
+///
+/// [`RegistrationError`] for invalid time, trust store or output encoding.
+#[uniffi::export]
+pub fn register_credentials(
+    credentials: Vec<StoredCredential>,
+    trust_store: Option<String>,
+    now: i64,
+) -> Result<Vec<Option<Registration>>, RegistrationError> {
+    let registrar = Registrar::new(trust_store.as_deref(), now)?;
+    credentials
+        .into_iter()
+        .map(|record| register(&registrar, record))
+        .collect()
+}
+
+impl From<ProvisionError> for RegistrationError {
+    fn from(error: ProvisionError) -> Self {
+        match error {
+            ProvisionError::TrustStore(e) => Self::TrustStore(e.to_string()),
+            ProvisionError::BeforeEpoch(now) => Self::BeforeEpoch(now),
+        }
+    }
+}
+
+fn register(
+    registrar: &Registrar,
+    credential: StoredCredential,
+) -> Result<Option<Registration>, RegistrationError> {
+    let Some(answer) = registrar.register(&credential.into()) else {
+        return Ok(None);
     };
-    let store = StoreCredential {
-        store_id: id,
-        format,
-        data,
-        binding_kid: key_id,
-    };
-    register(&store, &resolved, Provisioned { trust: &trust, now })
-        .map(|registration| match registration {
-            engine_host_match::Registration::Registered(mut forms) => {
-                let refused = std::mem::take(&mut forms.refused)
-                    .into_iter()
-                    .map(|refused| RefusedForm {
-                        form: refused.form().to_owned(),
-                        reason: refused.to_string(),
-                    })
-                    .collect();
-                forms
-                    .into_iter()
-                    .map(|form| serde_json::to_string(&form))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|credentials| Registration::Registered {
-                        credentials,
-                        refused,
-                    })
-                    .map_err(|e| RegistrationError::Encoding(e.to_string()))
-            }
-            engine_host_match::Registration::Unusable(refusal) => Ok(Registration::Unusable {
-                reason: refusal.to_string(),
-            }),
-        })
-        .transpose()
+    Ok(Some(match answer {
+        CredentialRegistration::Registered {
+            registered,
+            refused,
+        } => Registration::Registered {
+            credentials: registered
+                .iter()
+                .map(serde_json::to_string)
+                .collect::<Result<_, _>>()
+                .map_err(|e| RegistrationError::Encoding(e.to_string()))?,
+            refused: refused
+                .into_iter()
+                .map(|form| RefusedForm {
+                    form: form.form,
+                    reason: form.reason,
+                })
+                .collect(),
+        },
+        CredentialRegistration::Unusable { unusable } => {
+            Registration::Unusable { reason: unusable }
+        }
+    }))
 }

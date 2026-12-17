@@ -38,6 +38,71 @@ pub struct WalletResult {
     pub issuer_trust_store: Option<String>,
 }
 
+/// A credential as the host stores it, with what the host resolved beside it. Each resolved
+/// document is JSON text, as the host received it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredCredential {
+    /// The host's id of the credential: its id in the wallet the core reads.
+    pub id: String,
+    /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+    /// or `mso_mdoc`.
+    pub format: String,
+    /// The compact SD-JWT, or the base64url of an mdoc's IssuerSigned, Document or one-document
+    /// DeviceResponse.
+    pub data: String,
+    /// The id of the key the credential binds, when the host holds it.
+    #[serde(default)]
+    pub key_id: Option<String>,
+    /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6).
+    #[serde(default)]
+    pub type_metadata: Option<String>,
+    /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+    #[serde(default)]
+    pub extends: Vec<String>,
+    /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    pub issuer_display: Option<String>,
+    /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    pub configuration: Option<String>,
+    /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3).
+    #[serde(default)]
+    pub response: Option<String>,
+}
+
+/// A stored credential registered for presentation (design §10.4).
+/// `{registered, refused?}` or `{unusable}`.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum CredentialRegistration {
+    /// The credential as the core reads it, under each format it registers under, its own
+    /// format's first.
+    Registered {
+        /// The forms.
+        registered: Vec<RegisteredCredential>,
+        /// The forms the registration left out, each with its reason.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<RefusedForm>,
+    },
+    /// The credential, or a document resolved beside it, does not register, so the credential
+    /// is unusable: the rule the registration found broken.
+    Unusable {
+        /// The rule.
+        unusable: String,
+    },
+}
+
+/// A form of a credential that the registration left out, as the host receives it: the form,
+/// `ts12` or `zkp_req`, and the rule the registration found broken.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RefusedForm {
+    /// The form the registration refused.
+    pub form: String,
+    /// The rule.
+    pub reason: String,
+}
+
 /// A credential as the wallet's registration holds it: the core's `Credential`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

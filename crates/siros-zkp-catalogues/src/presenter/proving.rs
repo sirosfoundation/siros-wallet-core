@@ -4,11 +4,9 @@
 use std::fmt;
 
 use crate::signature::{verifies, Signature};
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, SigStructure};
+use siros_mdoc::stored::SigStructure;
 use siros_openid4vp::cbor::Value as Cbor;
-use siros_zkp_req::{
-    PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
-};
+use siros_zkp_req::{PairRefusal, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation};
 
 use super::answer::{Answer, Unanswerable};
 use super::Session;
@@ -149,31 +147,24 @@ impl Prepared {
 fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> {
     let (pair, attestation, seed) = answer.into_parts();
     let pseudonym_item = pair.pseudonym().pseudonym;
-    let session_transcript = session.transcript.clone();
-    let data_to_sign = device_signing_input(
-        &session_transcript,
-        &pair
-            .option()
-            .query()
-            .doc_type()
-            .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?,
-        &DeviceNameSpaces::empty(),
-    )
-    .map_err(|_| ProveError::Encoding)?;
-    let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
+    let doc_type = pair
+        .option()
+        .query()
+        .doc_type()
+        .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?;
+    let dates = pair.bounds().dates().map_err(|Unencodable| {
         ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
     })?;
-    let statement = Statement {
-        system: pair.system(),
-        proof_backend: pair.backend().clone(),
-        issuer: attestation.credential().signer().clone(),
-        proof_time: attestation.proof_time(),
-        earliest,
-        cutoff,
-        verifier_input: verifier_input(pseudonym_item.config(), &session.verifier_id),
-        session_transcript,
-        challenge_digest: data_to_sign.digest(),
-    };
+    let (statement, data_to_sign) = Statement::for_mdoc(
+        (pair.system(), pair.backend().clone()),
+        attestation.credential().signer().clone(),
+        attestation.proof_time(),
+        dates,
+        verifier_input(pseudonym_item.config(), &session.verifier_id),
+        session.transcript.clone(),
+        &doc_type,
+    )
+    .map_err(|_| ProveError::Encoding)?;
     let pseudonym = pseudonym_value(
         pseudonym_item,
         seed.secret_seed(),
@@ -293,31 +284,15 @@ impl Prepared {
         if !self.statement.system.admits_zk_proof(&output.zk_proof) {
             return Err(ProveError::ZkProofLength);
         }
-        let envelope = ProofEnvelope {
-            inputs: vec![
-                (
-                    ISSUER_KEY_SET,
-                    Cbor::Array(vec![Cbor::Bytes(
-                        self.statement.issuer.certificate().der().to_vec(),
-                    )]),
-                ),
-                (
-                    PROOF_TIME,
-                    Cbor::Tag(
-                        0,
-                        Box::new(Cbor::Text(self.statement.proof_time.to_string())),
-                    ),
-                ),
-            ],
-            zk_proof: output.zk_proof.clone(),
-        };
-        Ok(ZkpPresentation {
-            system_id: self.statement.system.id(),
-            proof_backend: self.statement.proof_backend.clone(),
-            req_set: self.req_set,
-            proof: envelope.encode().map_err(|_| ProveError::Encoding)?,
-            results: self.results.clone(),
-        })
+        self.statement
+            .presentation(
+                self.statement.system.id(),
+                (ISSUER_KEY_SET, PROOF_TIME),
+                self.req_set,
+                &self.results,
+                &output.zk_proof,
+            )
+            .map_err(|_| ProveError::Encoding)
     }
 }
 

@@ -43,9 +43,6 @@ siros-zkp-catalogues = { workspace = true, features = ["request"] }
 siros-zkp-req = { workspace = true }
 # The registration of the app's stored credentials, and the trust store and time it reads.
 engine-host-match = { path = "../engine-host-match" }
-siros-trust = { workspace = true }
-siros-openid4vp = { workspace = true }
-rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uniffi = { version = "0.28", features = ["tokio"] }
@@ -60,6 +57,7 @@ uniffi = { version = "0.28", features = ["build"] }
 workspace = true
 
 [dev-dependencies]
+siros-trust = { workspace = true }
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread", "macros"] }
 # The circuit test: the SHA-256 of the answered file, computed apart from the pin check.
 sha2 = { workspace = true }

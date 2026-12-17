@@ -128,6 +128,115 @@ pub struct Registered {
     typ: SdJwtVcTyp,
 }
 
+/// The processed view and facts extracted while registering a credential.
+pub struct RegistrationView<'a> {
+    /// The credential view consumed by the matcher.
+    pub view: Node<'static>,
+    /// The holder's signing key, when the credential is bound.
+    pub key: Option<BindingKey<'a>>,
+    /// The issuer's `nbf` in Unix seconds, including fractional seconds.
+    pub not_before: Option<f64>,
+    /// The issuer's `exp` in Unix seconds, including fractional seconds.
+    pub not_after: Option<f64>,
+    /// The media type of the Issuer-signed JWT.
+    pub typ: SdJwtVcTyp,
+}
+
+/// The signing algorithm and issuer-designated JWK for key binding.
+pub struct BindingKey<'a> {
+    /// The JWS algorithm the credential requests.
+    pub algorithm: &'a str,
+    curve: Option<&'a str>,
+    jwk: &'a Object,
+}
+
+impl BindingKey<'_> {
+    /// The processed `cnf.jwk`, for verification by the host.
+    #[must_use]
+    pub fn jwk(&self) -> Node<'static> {
+        self.jwk.node()
+    }
+}
+
+impl RegistrationView<'_> {
+    /// Whether this credential requires key binding.
+    #[must_use]
+    pub fn holder(&self) -> Holder {
+        if self.key.is_some() {
+            Holder::Bound
+        } else {
+            Holder::Unbound
+        }
+    }
+}
+
+impl SdJwt {
+    /// Register an already parsed SD-JWT. A host that needs the issuer chain can read
+    /// it from the same credential, keeping the original compact document intact.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistrationError`] if the credential breaks SD-JWT VC's registration rules.
+    pub fn registration(
+        &self,
+        resolved: &Resolved<'_>,
+    ) -> Result<RegistrationView<'_>, RegistrationError> {
+        let typ = SdJwtVcTyp::of(self.typ()).ok_or(RegistrationError::Typ)?;
+        if let Some(claim) = PermanentClaim::ALL
+            .into_iter()
+            .find(|claim| self.claims().get(claim.name()).is_some_and(disclosed))
+        {
+            return Err(RegistrationError::SelectivelyDisclosed { claim });
+        }
+        let claims = self.claims();
+        let kind = string(claims.get("vct")).ok_or(RegistrationError::Vct)?;
+        let metadata = resolved.view_metadata()?;
+        let issuer = match claims.get("iss") {
+            None => None,
+            Some(iss) => Some(string(Some(iss)).ok_or(RegistrationError::Iss)?),
+        };
+        let curve = issuer_curve(self.signing_alg(), resolved.issuer_curve)?;
+        let key = holder_key(claims)?;
+        let (nbf, not_before) = date(claims, ValidityClaim::Nbf)?.unzip();
+        let (exp, not_after) = date(claims, ValidityClaim::Exp)?.unzip();
+        let validity = (nbf.is_some() || exp.is_some()).then(|| {
+            Node::Object(known_object! {
+                "not_before" => nbf,
+                "not_after" => exp,
+            })
+        });
+        let extends = (!resolved.extends.is_empty()).then(|| {
+            Node::Array(
+                resolved
+                    .extends
+                    .iter()
+                    .map(|kind| text(kind.as_str()))
+                    .collect(),
+            )
+        });
+        let view = Node::Object(known_object! {
+            "type" => Some(text(kind)),
+            "metadata" => Some(Node::Object(metadata)),
+            "values" => Some(self.values()),
+            "issuer" => issuer.map(text),
+            "alg" => Some(text(self.signing_alg().as_str())),
+            "curve" => curve.map(|curve| text(curve.as_str())),
+            "key_alg" => key.as_ref().map(|key| text(key.algorithm)),
+            "key_curve" => key.as_ref().and_then(|key| key.curve).map(text),
+            "extends" => extends,
+            "validity" => validity,
+            "issuer_display" => resolved.issued.issuer_display_member()?,
+        });
+        Ok(RegistrationView {
+            view,
+            key,
+            not_before,
+            not_after,
+            typ,
+        })
+    }
+}
+
 impl Registered {
     /// The registration of the compact SD-JWT `issued`.
     ///
@@ -137,23 +246,12 @@ impl Registered {
     /// claims make no view.
     pub fn of(issued: &str, resolved: &Resolved<'_>) -> Result<Self, RegistrationError> {
         let sd_jwt = SdJwt::parse(issued)?;
-        let typ = SdJwtVcTyp::of(sd_jwt.typ()).ok_or(RegistrationError::Typ)?;
-        if let Some(claim) = PermanentClaim::ALL
-            .into_iter()
-            .find(|claim| sd_jwt.claims().get(claim.name()).is_some_and(disclosed))
-        {
-            return Err(RegistrationError::SelectivelyDisclosed { claim });
-        }
-        let view = view(&sd_jwt, resolved)?;
-        let holder = match sd_jwt.claims().get("cnf") {
-            Some(_) => Holder::Bound,
-            None => Holder::Unbound,
-        };
+        let registration = sd_jwt.registration(resolved)?;
         Ok(Self {
-            view: view.json_compact().to_string().into_bytes(),
+            view: registration.view.json_compact().to_string().into_bytes(),
             document: issued.as_bytes().to_vec(),
-            holder,
-            typ,
+            holder: registration.holder(),
+            typ: registration.typ,
         })
     }
 
@@ -199,42 +297,6 @@ fn disclosed(claim: &IssuedClaim) -> bool {
 
 fn text(value: &str) -> Node<'static> {
     Node::String(Cow::Owned(value.to_owned()))
-}
-
-/// The view of the processed claims.
-fn view(sd_jwt: &SdJwt, resolved: &Resolved<'_>) -> Result<Node<'static>, RegistrationError> {
-    let claims = sd_jwt.claims();
-    let kind = string(claims.get("vct")).ok_or(RegistrationError::Vct)?;
-    let metadata = resolved.view_metadata()?;
-    let issuer = match claims.get("iss") {
-        None => None,
-        Some(iss) => Some(string(Some(iss)).ok_or(RegistrationError::Iss)?),
-    };
-    let curve = issuer_curve(sd_jwt.signing_alg(), resolved.issuer_curve)?;
-    let (key_alg, key_curve) = holder_key(claims)?.unzip();
-    let key_curve = key_curve.flatten();
-    let extends = (!resolved.extends.is_empty()).then(|| {
-        Node::Array(
-            resolved
-                .extends
-                .iter()
-                .map(|kind| text(kind.as_str()))
-                .collect(),
-        )
-    });
-    Ok(Node::Object(known_object! {
-        "type" => Some(text(kind)),
-        "metadata" => Some(Node::Object(metadata)),
-        "values" => Some(sd_jwt.values()),
-        "issuer" => issuer.map(text),
-        "alg" => Some(text(sd_jwt.signing_alg().as_str())),
-        "curve" => curve.map(|curve| text(curve.as_str())),
-        "key_alg" => key_alg.map(text),
-        "key_curve" => key_curve.map(text),
-        "extends" => extends,
-        "validity" => validity(claims)?,
-        "issuer_display" => resolved.issued.issuer_display_member()?,
-    }))
 }
 
 fn string(claim: Option<&IssuedClaim>) -> Option<&str> {
@@ -319,7 +381,7 @@ impl KeyShape {
 /// without a `cnf`. No other confirmation method names a key the Key Binding JWT's signature
 /// answers to (SD-JWT VC §3.2.2.2). An AKP key names its algorithm and no curve
 /// ([`akp_algorithm`]).
-fn holder_key(claims: &Object) -> Result<Option<(&str, Option<&str>)>, HolderKeyFault> {
+fn holder_key(claims: &Object) -> Result<Option<BindingKey<'_>>, HolderKeyFault> {
     let Some(cnf) = claims.get("cnf") else {
         return Ok(None);
     };
@@ -331,7 +393,11 @@ fn holder_key(claims: &Object) -> Result<Option<(&str, Option<&str>)>, HolderKey
         return Err(HolderKeyFault::Jwk);
     };
     if string(jwk.get("kty")) == Some("AKP") {
-        return akp_algorithm(jwk).map(|alg| Some((alg, None)));
+        return Ok(Some(BindingKey {
+            algorithm: akp_algorithm(jwk)?,
+            curve: None,
+            jwk,
+        }));
     }
     let curve = string(jwk.get("crv")).ok_or(HolderKeyFault::Curve)?;
     let shape = KeyShape::of(curve).ok_or(HolderKeyFault::Curve)?;
@@ -351,7 +417,11 @@ fn holder_key(claims: &Object) -> Result<Option<(&str, Option<&str>)>, HolderKey
             .filter(|alg| *alg == shape.alg || fixed_curve(alg) == Some(curve))
             .ok_or(HolderKeyFault::Alg)?,
     };
-    Ok(Some((alg, Some(curve))))
+    Ok(Some(BindingKey {
+        algorithm: alg,
+        curve: Some(curve),
+        jwk,
+    }))
 }
 
 /// An AKP key's algorithm (RFC 9964 §3): its required `alg`, an ML-DSA parameter set, whose public
@@ -373,29 +443,19 @@ fn akp_algorithm(jwk: &Object) -> Result<&str, HolderKeyFault> {
     Ok(alg)
 }
 
-/// `{"not_before": nbf, "not_after": exp}`, each a NumericDate as the issuer wrote it (SD-JWT VC
-/// §3.2.2.2, RFC 7519 §2), which a finite double holds. `None` when the processed payload states
-/// neither: SD-JWT VC makes both optional, and RFC 9901 §9.7 leaves which validity claims a
-/// credential needs to the operating environment's rules, which the wallet applies with
-/// `Platform::usable` (§7.1, step 6). A digest with no disclosure hides no claim this view could
-/// report: a decoy (§4.2.5) reads the same, and [`PermanentClaim`] refuses `exp` and `nbf` once
-/// they are disclosed.
-fn validity(claims: &Object) -> Result<Option<Node<'static>>, RegistrationError> {
-    let date = |claim: ValidityClaim| -> Result<Option<Node<'static>>, RegistrationError> {
-        match claims.get(claim.name()).map(IssuedClaim::value) {
-            None => Ok(None),
-            Some(ClaimValue::Number(number)) if number.to_double().is_some_and(f64::is_finite) => {
-                Ok(Some(Node::Number(number.clone())))
-            }
-            Some(_) => Err(RegistrationError::Validity { claim }),
-        }
-    };
-    let (not_before, not_after) = (date(ValidityClaim::Nbf)?, date(ValidityClaim::Exp)?);
-    if not_before.is_none() && not_after.is_none() {
+/// Preserve the issuer's NumericDate spelling in the view while the host
+/// compares the finite value in seconds (RFC 7519 §2).
+fn date(
+    claims: &Object,
+    claim: ValidityClaim,
+) -> Result<Option<(Node<'static>, f64)>, RegistrationError> {
+    let Some(value) = claims.get(claim.name()) else {
         return Ok(None);
+    };
+    if let ClaimValue::Number(number) = value.value()
+        && let Some(seconds) = number.to_double().filter(|n| n.is_finite())
+    {
+        return Ok(Some((Node::Number(number.clone()), seconds)));
     }
-    Ok(Some(Node::Object(known_object! {
-        "not_before" => not_before,
-        "not_after" => not_after,
-    })))
+    Err(RegistrationError::Validity { claim })
 }

@@ -2195,10 +2195,8 @@ public struct EngineConfig {
      */
     public var maxConcurrentFlows: UInt64
     /**
-     * The presentation consent check's mode (`warn`, `enforce`,
-     * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. The empty value is warn; any other value
-     * fails the construction, as the Go engine refuses it at startup.
+     * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+     * The presentation core always validates the selected consent options.
      */
     public var consentCheck: String
 
@@ -2216,10 +2214,8 @@ public struct EngineConfig {
          * capability.
          */maxConcurrentFlows: UInt64, 
         /**
-         * The presentation consent check's mode (`warn`, `enforce`,
-         * `off`): how a match answer that does not fit the DCQL query it
-         * was sent is treated. The empty value is warn; any other value
-         * fails the construction, as the Go engine refuses it at startup.
+         * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+         * The presentation core always validates the selected consent options.
          */consentCheck: String) {
         self.maxMessageSize = maxMessageSize
         self.defaultSessionTtlSecs = defaultSessionTtlSecs
@@ -9636,7 +9632,7 @@ extension FfiConverterCallbackInterfacePdp : FfiConverter {
 
 
 /**
- * The presentation core's asks: an optional second host, given to
+ * The four callbacks required for OpenID4VP, given to
  * [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
  * Each ask and each answer is JSON text in engine-ports' serde shape.
  * A host that gives this interface answers all four asks.
@@ -9914,10 +9910,8 @@ extension FfiConverterCallbackInterfacePresentationHost : FfiConverter {
  * The `zkp_req` format's asks: an optional third host, given to
  * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
  * beside the [`PresentationHost`]. Each ask and each answer is JSON text
- * in engine-ports' serde shape. An engine with it registers the `zkp_req`
- * format on the presentation core's path; an engine without it runs a
- * request with a `zkp_req` query on `main`'s path, through
- * [`Host::request_vp`].
+ * in engine-ports' serde shape. A proof request requires this interface.
+ * If it is absent, the request ends before consent or signing.
  */
 public protocol ProofHost : AnyObject {
     
@@ -10531,6 +10525,31 @@ fileprivate struct FfiConverterSequenceTypeRefusedForm: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeStoredCredential: FfiConverterRustBuffer {
+    typealias SwiftType = [StoredCredential]
+
+    public static func write(_ value: [StoredCredential], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStoredCredential.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StoredCredential] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StoredCredential]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStoredCredential.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer {
     typealias SwiftType = [VpSelection]
 
@@ -10548,6 +10567,31 @@ fileprivate struct FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeVpSelection.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceOptionTypeRegistration: FfiConverterRustBuffer {
+    typealias SwiftType = [Registration?]
+
+    public static func write(_ value: [Registration?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionTypeRegistration.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Registration?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Registration?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionTypeRegistration.read(from: &buf))
         }
         return seq
     }
@@ -10705,6 +10749,11 @@ public func circuitArtifact(systemId: String, files: CircuitFiles?, download: Ci
  * - `issuance` (optional): the asks of a key attestation, a holder
  * commitment and auxiliary data. `None` answers each `Unsupported`.
  *
+ * Use this constructor for issuance and notifications. For OpenID4VP choose
+ * [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+ * `oid4vp` without a presentation host returns `-31006` with the reason
+ * `request_wallet unavailable` before the engine contacts the verifier.
+ *
  * # Errors
  *
  * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
@@ -10726,7 +10775,7 @@ public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp
  * Creates the engine as [`create_engine`] does, with `presentation`
  * answering the presentation core's asks: the wallet's credentials, the
  * core consent, the End-User's authentication and the act on a held
- * error. An engine without it runs every presentation on `main`'s path.
+ * error. The core matches credentials and builds every presentation.
  *
  * # Errors
  *
@@ -10841,6 +10890,24 @@ public func registerCredential(credential: StoredCredential, trustStore: String?
 })
 }
 /**
+ * Register all stored credentials with one issuer trust store and timestamp.
+ * One result per input, in order. Unsupported formats have a null result.
+ * The app still checks current revocation status before returning its wallet.
+ *
+ * # Errors
+ *
+ * [`RegistrationError`] for invalid time, trust store or output encoding.
+ */
+public func registerCredentials(credentials: [StoredCredential], trustStore: String?, now: Int64)throws  -> [Registration?] {
+    return try  FfiConverterSequenceOptionTypeRegistration.lift(try rustCallWithError(FfiConverterTypeRegistrationError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_register_credentials(
+        FfiConverterSequenceTypeStoredCredential.lower(credentials),
+        FfiConverterOptionString.lower(trustStore),
+        FfiConverterInt64.lower(now),$0
+    )
+})
+}
+/**
  * Drives one flow through both ports, end to end. This is the P0.4
  * smoke's target — the engine core's calling shape.
  */
@@ -10877,10 +10944,10 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 25425) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 5387) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146) {
@@ -10896,6 +10963,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_register_credentials() != 5206) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542) {

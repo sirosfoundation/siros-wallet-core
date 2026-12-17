@@ -150,6 +150,42 @@ impl ComposedDocument {
     }
 }
 
+/// A served SCA attestation always carries a document. On a refusal it
+/// reserves the credential for TS12 while enabling no transaction type.
+pub struct Registration {
+    /// PaSO metadata for the supported types, empty on refusal.
+    pub document: ComposedDocument,
+    /// Why the selected definitions could not be translated.
+    pub refusal: Option<ComposeError>,
+}
+
+/// Register when serving every SCA attestation. Pass resolved credential
+/// metadata most specific first, excluding ancestor documents (TS12 §3).
+/// Any SCA designation reserves the credential. The first declared set of
+/// transaction types is authoritative, even if empty or invalid. Combining
+/// partial sets could enable a type the issuer deliberately omitted.
+pub fn register<'a>(
+    sources: impl IntoIterator<Item = &'a Object<'a>>,
+    fetched: &Keyed<HttpsUrl, FetchedDocument>,
+) -> Option<Registration> {
+    let mut sca = false;
+    let mut definitions = None;
+    for source in sources {
+        sca |= source.get("category").and_then(Node::as_str) == Some(SCA_CATEGORY);
+        definitions = definitions.or_else(|| source.get("transaction_data_types"));
+    }
+    sca.then(|| match translate(definitions, fetched) {
+        Ok(document) => Registration {
+            document,
+            refusal: None,
+        },
+        Err(error) => Registration {
+            document: reservation(),
+            refusal: Some(error),
+        },
+    })
+}
+
 /// The document of a credential from its own type metadata `own`, its types (its `vct` and each
 /// type it extends), the SCA attestations the wallet serves, and the documents fetched, one per
 /// URL; `None` for a credential that is no SCA attestation (TS12 §3), or none the wallet serves.
@@ -171,33 +207,36 @@ pub fn compose(
     if !served_sca(own, types, served) {
         return Ok(None);
     }
-    let entries = own
-        .get("transaction_data_types")
+    translate(own.get("transaction_data_types"), fetched).map(Some)
+}
+
+fn translate(
+    definitions: Option<&Node<'_>>,
+    fetched: &Keyed<HttpsUrl, FetchedDocument>,
+) -> Result<ComposedDocument, ComposeError> {
+    let entries = definitions
         .and_then(Node::as_object)
         .ok_or(ComposeError::Types)?;
-    let bases = base::types()?;
-    let based = |kind: &str| bases.iter().find(|base| base.kind == kind);
-    let mut written = entries.clone().into_owned();
-    written.retain(|member| based(&member.name).is_some());
-    for member in entries.members() {
-        let Some(base) = based(&member.name) else {
+    // Only the bundled configurations define PaSO types. An issuer supplies their display
+    // definitions for the subset its credential supports.
+    let mut written = Object::default();
+    for base in base::types()? {
+        let Some(entry) = entries.get(&base.kind) else {
             continue;
         };
-        let entry = composed_type(&member.value, fetched)?;
-        written.set(
-            Cow::Owned(base.kind.clone()),
-            Node::Object(written_type(base, &entry)?),
-        );
+        let entry = composed_type(entry, fetched)?;
+        let metadata = written_type(&base, &entry)?;
+        written.set(Cow::Owned(base.kind), Node::Object(metadata));
     }
     let document = known_object! {
         "transaction_data_types" => Some(Node::Object(written)),
     };
-    Ok(Some(ComposedDocument(
+    Ok(ComposedDocument(
         JsonText::from(&Node::Object(document))
             .as_str()
             .as_bytes()
             .to_vec(),
-    )))
+    ))
 }
 
 /// The document of an SCA attestation whose types [`compose`] refuses: it lists no type, so no
@@ -208,17 +247,11 @@ pub fn compose(
 /// wallet serves.
 #[must_use]
 pub fn reserving(own: &Node<'_>, types: &[&str], served: Served<'_>) -> Option<ComposedDocument> {
-    served_sca(own, types, served).then(|| {
-        let document = known_object! {
-            "transaction_data_types" => Some(Node::Object(Object::default())),
-        };
-        ComposedDocument(
-            JsonText::from(&Node::Object(document))
-                .as_str()
-                .as_bytes()
-                .to_vec(),
-        )
-    })
+    served_sca(own, types, served).then(reservation)
+}
+
+fn reservation() -> ComposedDocument {
+    ComposedDocument(br#"{"transaction_data_types":{}}"#.to_vec())
 }
 
 /// Whether the Type Metadata `own` makes the credential an SCA attestation the wallet serves:

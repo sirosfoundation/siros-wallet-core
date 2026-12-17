@@ -16,8 +16,9 @@ use crate::authenticate::{Authenticated, Verifier};
 use crate::detail;
 use crate::effects::{Fetch, Filled, Resource, Resources, Slots};
 use crate::host::{
-    AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, Categories, CoreHost,
-    FormatAsk, Host, Platform, PresentError, Presented, SignAsk, SignFailed, Signature, Usable,
+    AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, Awaiting, Categories,
+    CoreHost, FormatAsk, Host, Platform, PresentError, Presented, SignAsk, SignFailed, Signature,
+    Unsigned, Usable,
 };
 use crate::ids::CredentialId;
 use crate::matching::{Accepted, EntryView, Match, ReturnedRecord, TransactionBinding, Views};
@@ -175,6 +176,14 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         })
     }
 
+    /// The credential of each checked record in selection order, including repeated
+    /// uses of one credential. A caller can refresh the selected registrations, resolve
+    /// a finding by its record index and request format-specific effects without
+    /// interpreting an opaque option id. The query and disclosure stay in this preparation.
+    pub fn selected(&self) -> impl ExactSizeIterator<Item = &'p Credential<'p>> + '_ {
+        self.records.iter().map(|record| record.credential)
+    }
+
     /// The resources the caller fetches, one per slot, in order.
     #[must_use]
     pub fn questions(&self) -> &[Resource] {
@@ -200,9 +209,8 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     /// registered response parameters' members after `vp_token` and `state`, and the delivery
     /// through [`AnswerRoute::answer`](super::AnswerRoute::answer).
     ///
-    /// A proof the credential's key signs waits on its signature, and a proof the caller makes
-    /// waits on the format's ask: [`Signing::answer`] writes the response once the caller answers
-    /// each of [`Signing::asks`] and [`Signing::format_asks`].
+    /// The returned [`Signing`] waits for the caller's signatures and format-specific proofs.
+    /// Each effect may ask for a further round before the response is ready.
     ///
     /// # Errors
     ///
@@ -289,8 +297,8 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
 
 /// Phase 2 once its presentations are written: the effects their proofs wait on (design decision
 /// D2), then the response. Each effect is a signature ([`SignAsk`]) or a format's own ask
-/// ([`FormatAsk`]). Only [`Prepared::respond`] makes one, and [`Signing::answer`] consumes it. The
-/// caller may hold it while it performs the effects.
+/// ([`FormatAsk`]). [`Prepared::respond`] starts the first round. Use [`Signing::step`]
+/// for asynchronous prompts or [`Signing::answer`] to complete a round synchronously.
 #[must_use]
 pub struct Signing<'p, H: CoreHost> {
     authenticated: &'p Authenticated<'p>,
@@ -310,6 +318,119 @@ pub enum Round<'p, H: CoreHost> {
     Built(Box<Built<'p>>),
     /// The presentations wait on further effects.
     Waiting(Box<Signing<'p, H>>),
+}
+
+/// One effect of a presentation, or the end of the current round (design decision D2).
+/// Answering the pending effect consumes it. The next one is exposed only if the
+/// format accepted its answer.
+#[must_use]
+pub enum SigningStep<'p, H: CoreHost> {
+    /// The credential's key signs.
+    Sign(Pending<'p, H, Unsigned>),
+    /// The format's host module answers.
+    Format(Pending<'p, H, Awaiting>),
+    /// All presentations took their answers for this round.
+    Done(Round<'p, H>),
+}
+
+/// A single outstanding effect, paired with the presentation that asked for it.
+#[must_use]
+pub struct Pending<'p, H: CoreHost, T> {
+    progress: Box<Progress<'p, H>>,
+    query: QueryIndex,
+    waiting: T,
+}
+
+impl<'p, H: CoreHost> Pending<'p, H, Unsigned> {
+    /// What the credential's key signs.
+    #[must_use]
+    pub const fn ask(&self) -> &SignAsk {
+        self.waiting.ask()
+    }
+
+    /// Resume the round with the signature.
+    ///
+    /// # Errors
+    ///
+    /// Cancellation, a failed presentation or a fault, as in [`Signing::answer`].
+    pub fn answer(
+        self,
+        signature: Result<Signature, SignFailed>,
+        host: &H,
+    ) -> Result<SigningStep<'p, H>, Outcome> {
+        let presented = signature
+            .map_err(PresentError::from)
+            .and_then(|signature| self.waiting.finish(signature))
+            .map_err(not_presented)?;
+        self.progress.resume(self.query, presented, host)
+    }
+}
+
+impl<'p, H: CoreHost> Pending<'p, H, Awaiting> {
+    /// What the format asks its host module.
+    #[must_use]
+    pub const fn ask(&self) -> &FormatAsk {
+        self.waiting.ask()
+    }
+
+    /// Resume the round with the format's answer.
+    ///
+    /// # Errors
+    ///
+    /// Cancellation, a failed presentation or a fault, as in [`Signing::answer`].
+    pub fn answer(
+        self,
+        output: Result<Vec<u8>, SignFailed>,
+        host: &H,
+    ) -> Result<SigningStep<'p, H>, Outcome> {
+        let presented = output
+            .map_err(PresentError::from)
+            .and_then(|output| self.waiting.resume(output))
+            .map_err(not_presented)?;
+        self.progress.resume(self.query, presented, host)
+    }
+}
+
+/// One round in response order. Follow-up effects belong to the next round.
+struct Progress<'p, H: CoreHost> {
+    signing: Signing<'p, H>,
+    remaining: std::vec::IntoIter<(QueryIndex, Presented)>,
+}
+
+impl<'p, H: CoreHost> Progress<'p, H> {
+    fn resume(
+        mut self: Box<Self>,
+        query: QueryIndex,
+        presented: Presented,
+        host: &H,
+    ) -> Result<SigningStep<'p, H>, Outcome> {
+        let checked = asked_by_query(&self.signing.request, query, presented)?;
+        self.signing.written.push((query, checked));
+        self.advance(host)
+    }
+
+    fn advance(mut self: Box<Self>, host: &H) -> Result<SigningStep<'p, H>, Outcome> {
+        for (query, presented) in self.remaining.by_ref() {
+            match presented {
+                ready @ Presented::Ready(_) => self.signing.written.push((query, ready)),
+                Presented::Unsigned(waiting) => {
+                    return Ok(SigningStep::Sign(Pending {
+                        progress: self,
+                        query,
+                        waiting,
+                    }));
+                }
+                Presented::Awaiting(waiting) => {
+                    return Ok(SigningStep::Format(Pending {
+                        progress: self,
+                        query,
+                        waiting,
+                    }));
+                }
+            }
+        }
+        self.signing.finish(host).map(SigningStep::Done)
+    }
 }
 
 impl<'p, H: CoreHost> Signing<'p, H> {
@@ -335,6 +456,23 @@ impl<'p, H: CoreHost> Signing<'p, H> {
             })
     }
 
+    /// Begin a round one effect at a time. A caller that waits on each prompt answers
+    /// its [`Pending`] before opening the next one, so a decline ends all further asks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Signing::answer`] for a round with nothing left to ask.
+    pub fn step(mut self, host: &H) -> Result<SigningStep<'p, H>, Outcome> {
+        let capacity = self.written.len();
+        let remaining =
+            std::mem::replace(&mut self.written, Vec::with_capacity(capacity)).into_iter();
+        Box::new(Progress {
+            signing: self,
+            remaining,
+        })
+        .advance(host)
+    }
+
     /// One round: `sign` answers every ask of [`Signing::asks`], and `format` every ask of
     /// [`Signing::format_asks`], each once, in order. Each waiting presentation takes its answer
     /// and writes the presentation or its next effect. Once every presentation is written, the
@@ -352,6 +490,30 @@ impl<'p, H: CoreHost> Signing<'p, H> {
         mut format: impl FnMut(&FormatAsk) -> Result<Vec<u8>, SignFailed>,
         host: &H,
     ) -> Result<Round<'p, H>, Outcome> {
+        let mut step = self.step(host)?;
+        loop {
+            step = match step {
+                SigningStep::Sign(pending) => {
+                    let signature = sign(pending.ask());
+                    pending.answer(signature, host)?
+                }
+                SigningStep::Format(pending) => {
+                    let output = format(pending.ask());
+                    pending.answer(output, host)?
+                }
+                SigningStep::Done(round) => return Ok(round),
+            };
+        }
+    }
+
+    fn finish(self, host: &H) -> Result<Round<'p, H>, Outcome> {
+        if self
+            .written
+            .iter()
+            .any(|(_, presented)| !matches!(presented, Presented::Ready(_)))
+        {
+            return Ok(Round::Waiting(Box::new(self)));
+        }
         let Self {
             authenticated,
             route,
@@ -361,41 +523,8 @@ impl<'p, H: CoreHost> Signing<'p, H> {
             used,
             audience,
         } = self;
-        let mut next = Vec::with_capacity(written.len());
-        for (query, presented) in written {
-            let presented = match presented {
-                ready @ Presented::Ready(_) => ready,
-                Presented::Unsigned(unsigned) => {
-                    let signature = sign(unsigned.ask())
-                        .map_err(PresentError::from)
-                        .map_err(not_presented)?;
-                    unsigned.finish(signature).map_err(not_presented)?
-                }
-                Presented::Awaiting(awaiting) => {
-                    let output = format(awaiting.ask())
-                        .map_err(PresentError::from)
-                        .map_err(not_presented)?;
-                    awaiting.resume(output).map_err(not_presented)?
-                }
-            };
-            next.push((query, asked_by_query(&request, query, presented)?));
-        }
-        let waiting = next
-            .iter()
-            .any(|(_, presented)| !matches!(presented, Presented::Ready(_)));
-        if waiting {
-            return Ok(Round::Waiting(Box::new(Self {
-                authenticated,
-                route,
-                request,
-                written: next,
-                members,
-                used,
-                audience,
-            })));
-        }
         let mut vp_token = VpToken::default();
-        for (query, presented) in next {
+        for (query, presented) in written {
             let Presented::Ready(presentation) = presented else {
                 return Err(Outcome::Fault(fault(detail!(
                     "a presentation waits after every one was written"

@@ -162,3 +162,42 @@ fn a_delivered_secret_reaches_no_view_at_any_depth() {
         }
     }
 }
+
+#[test]
+fn response_overrides_one_language_of_one_claim_in_both_formats() {
+    let configuration = json!({
+        "display": [{"locale":"de","name":"Ausweis"}, {"locale":"en","name":"Old"}],
+        "claims": [
+            {"path":["ns","a"], "mandatory":true, "display":[
+                {"locale":"en","name":"Old"}, {"locale":"de","name":"Name"}
+            ]},
+            {"path":["ns","b"], "display":[{"locale":"fr","name":"Prénom"}]}
+        ]
+    });
+    let response = json!({
+        "display": [{"locale":"en","name":"ID"}],
+        "claims": [{"path":["ns","a"], "display":[{"locale":"en","name":"Given name"}]}]
+    });
+    for (view, label) in views(Some(&configuration), &response)
+        .into_iter()
+        .zip(["label", "name"])
+    {
+        let metadata: Value = serde_json::from_str(
+            &view
+                .get("metadata")
+                .expect("metadata")
+                .json_compact()
+                .to_string(),
+        )
+        .expect("metadata JSON");
+        assert_eq!(
+            metadata["display"],
+            json!([{"locale":"en","name":"ID"},{"locale":"de","name":"Ausweis"}])
+        );
+        let claims = &metadata["claims"];
+        assert_eq!(claims[0]["mandatory"], true);
+        assert_eq!(claims[0]["display"][0][label], "Given name");
+        assert_eq!(claims[0]["display"][1][label], "Name");
+        assert_eq!(claims[1]["display"][0][label], "Prénom");
+    }
+}

@@ -261,9 +261,9 @@ fn dc_api_received(data: &str) -> Received<'_> {
 
 /// TS12 §3.6's claims: `jti` a version 4 UUID (RFC 9562 §5.4), `response_mode` as the request names
 /// it, `amr` one object per factor in the order applied, the entry's SHA-256 as received (B.3.3.1).
-fn assert_ts12_claims(vp_token: &Value, mode: &str, aud: &str) {
+fn assert_ts12_claims(vp_token: &Value, mode: &str, aud: &str, transaction: &str) {
     let payload = read_sd_jwt(&vp_token["sca_iban"][0])["kb_jwt"]["payload"].clone();
-    let entry = siros_testkit::verifier::encode(LOGIN).expect("the entry");
+    let entry = siros_testkit::verifier::encode(transaction).expect("the entry");
     assert_eq!(payload["aud"], json!(aud));
     assert_eq!(payload["nonce"], json!(NONCE));
     assert_eq!(payload["response_mode"], json!(mode));
@@ -308,7 +308,7 @@ fn f11_a_ts12_login_answers_by_uri_under_the_we_build_build() {
     let delivery = responded(&authenticated, &registry, &host).expect("phase 2");
     let response = sealed_form(&delivery);
     assert_eq!(response["state"], json!(STATE));
-    assert_ts12_claims(&response["vp_token"], "direct_post.jwt", &client_id);
+    assert_ts12_claims(&response["vp_token"], "direct_post.jwt", &client_id, LOGIN);
 
     // CS-02 §8.3: the Verifier's error answer.
     let Delivery::Post { redirects, .. } = &delivery else {
@@ -353,19 +353,26 @@ fn f12_a_ts12_login_answers_over_the_dc_api_under_the_we_build_build() {
     let registry = we_build_registry().expect("the WE BUILD build");
     let host = host();
     let client_id = x509_hash(&leaf());
-    let payload = dc_api_payload(LOGIN, &client_id);
-    let data = format!(r#"{{"request":"{}"}}"#, signed(&payload));
-    let received = dc_api_received(&data);
-    let envelope = Envelope::parse(&received, &registry).expect("an envelope");
-    let authenticated = authentic(&envelope, &registry, &requiring_registration(), &host);
-    let delivery = responded(&authenticated, &registry, &host).expect("phase 2");
-    let sealed = dc_api_data(&delivery);
-    let (_, response) = super::flows::opened(sealed["response"].as_str().expect("the JWE"));
-    assert_ts12_claims(
-        &response["vp_token"],
-        "dc_api.jwt",
-        &format!("origin:{ORIGIN}"),
-    );
+    // The KB-JWT covers the bytes on the wire, including the scalar
+    // spelling and whitespace of the CS-12 compatibility case.
+    let scalar = LOGIN.replace(r#"["sha-256"]"#, r#"  "sha-256" "#);
+    assert_ne!(scalar, LOGIN);
+    for transaction in [LOGIN, scalar.as_str()] {
+        let payload = dc_api_payload(transaction, &client_id);
+        let data = format!(r#"{{"request":"{}"}}"#, signed(&payload));
+        let received = dc_api_received(&data);
+        let envelope = Envelope::parse(&received, &registry).expect("an envelope");
+        let authenticated = authentic(&envelope, &registry, &requiring_registration(), &host);
+        let delivery = responded(&authenticated, &registry, &host).expect("phase 2");
+        let sealed = dc_api_data(&delivery);
+        let (_, response) = super::flows::opened(sealed["response"].as_str().expect("the JWE"));
+        assert_ts12_claims(
+            &response["vp_token"],
+            "dc_api.jwt",
+            &format!("origin:{ORIGIN}"),
+            transaction,
+        );
+    }
 }
 
 /// `Prepared::need`, which a host whose prompt runs before phase 2 reads first (design §10.4):
@@ -584,7 +591,7 @@ fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     );
     let metadata = METADATA.replacen(
         r#""claims": ["#,
-        r#""claims": [{"path": ["payload", "payee", "logo"], "display": [{"lang": "en", "label": "Logo"}]},"#,
+        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 4, "display": [{"lang": "en", "label": "Logo"}]},"#,
         1,
     );
     let card = held_under(&metadata);
@@ -636,8 +643,8 @@ fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     });
 }
 
-/// View §3: phase 2 fetches a displayed logo alone, so a logo at TS12 §3.3.1's level 4 sends nothing
-/// to the payee's host; here its host answers nothing.
+/// View §3 and design §4.10.2: a logo without display metadata stays internal even when
+/// `visualisation` is 1. Its host supplies no image.
 #[test]
 fn a_hidden_https_logo_is_not_fetched() {
     let registry = we_build_registry().expect("the WE BUILD build");
@@ -649,7 +656,7 @@ fn a_hidden_https_logo_is_not_fetched() {
     );
     let card = held_under(&METADATA.replacen(
         r#""claims": ["#,
-        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 4},"#,
+        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 1},"#,
         1,
     ));
     let payload = dc_api_payload(&payment, &client_id);

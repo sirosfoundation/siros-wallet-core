@@ -3,33 +3,33 @@
 //! only `req_set`, `results` and the prover-supplied values from the presentation, and hands
 //! the proof to a system's verifier.
 //!
-//! One half of the **native plugin** of the rulebook [`registry`](crate::registry) — the
-//! `native nym_auth` entry's verify path; [`crate::pattern::verify`] is the config-driven
-//! chain's (#198). The registry does not dispatch the verifier side: a verifier names its
-//! chain, as the verifier builds and the e2e differential drives both.
+//! Native nym_auth and [configured rulebooks](crate::pattern::verify) select their own
+//! option, system, bounds and derivation. They share the envelope checks, clock and trust
+//! policy and the final proof check. Each Verifier chooses the entry point directly.
 
 use crate::date::DateTime;
 use serde_json::value::RawValue;
 use serde_json::Value;
 use siros_explain::Explain;
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces};
+use siros_mdoc::stored::DocType;
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::request::{DcqlRule, Query};
 use siros_trust::{Certificate, IssuerChain, PathRefusal};
 use siros_zkp_req::{
     answered_option, EncodingError, InputName, ProofBackend, ProofEnvelope, QueryOption,
-    ReqSetIndex, ResultKey, StructureRejection, ZkProof, ZkpFormats, ZkpPresentation, ZkpReqQuery,
+    ReqSetIndex, ResultKey, ReturnHandle, StructureRejection, ZkProof, ZkpFormats, ZkpPresentation,
+    ZkpReqQuery,
 };
 
 use crate::age::{Bounds, Unencodable};
 use crate::attestation::{DocumentSigner, DocumentSignerError};
-use crate::catalogue::{has_result, NymAuthQuery, PseudonymItem};
+use crate::catalogue::{has_result, NymAuthQuery};
 use crate::outcome::InvalidRequest;
 use crate::presenter::Session;
 use crate::prover::{ProofFailure, ProofVerifier, Statement, ISSUER_KEY_SET, PROOF_TIME};
-use crate::system::{NymAuthSystem, Unsupported};
-use crate::verifier_id::{verifier_input, LengthError, PseudonymValue};
+use crate::system::{admits_length, NymAuthSystem, Unsupported};
+use crate::verifier_id::{verifier_input, LengthError, PseudonymValue, VerifierInput};
 
 /// How far `proof_time` may lie from the Verifier's clock, in whole seconds each way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -212,10 +212,18 @@ pub struct CheckedPresentation {
     query: NymAuthQuery,
     option: QueryOption,
     system: NymAuthSystem,
-    presentation: ZkpPresentation,
-    signer: DocumentSigner,
-    proof_time: DateTime,
-    bounds: Bounds,
+    proof: CheckedProof,
+}
+
+/// The mdoc proof shared by the native and rulebook verifiers. Keep the decoded
+/// proof once, dropping the encoded envelope after checking its inputs.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckedProof {
+    proof_backend: ProofBackend,
+    results: Vec<(ResultKey, Cbor)>,
+    pub(crate) signer: DocumentSigner,
+    pub(crate) proof_time: DateTime,
+    pub(crate) bounds: Bounds,
     pseudonym: PseudonymValue,
     zk_proof: ZkProof,
 }
@@ -230,7 +238,11 @@ pub fn check_presentation(
     client_metadata: &Value,
     presentation: &[u8],
 ) -> Result<CheckedPresentation, Rejection> {
-    let (query, formats) = own_query(query, client_metadata)?;
+    let (parsed, formats) = parse_query(query, client_metadata)?;
+    let query = NymAuthQuery::from_query(parsed)
+        .map_err(|r| Rejection::Request(OwnQueryFault::Invalid(r.into())))?
+        .nym_auth()
+        .ok_or(Rejection::Request(OwnQueryFault::OtherType))?;
     let presentation = ZkpPresentation::decode(presentation).map_err(Rejection::Presentation)?;
     let (option, system) = answered_option(
         query.query(),
@@ -241,31 +253,18 @@ pub fn check_presentation(
     )
     .map_err(Rejection::Structure)?;
     let option = option.clone();
-    let envelope = ProofEnvelope::decode(&presentation.proof)
-        .map_err(|e| encoding(ProofEncodingFault::Envelope(e)))?;
-    if !system.admits_zk_proof(&envelope.zk_proof) {
-        return Err(encoding(ProofEncodingFault::ZkProofLength));
-    }
-    if envelope.inputs.len() != 2 {
-        return Err(encoding(ProofEncodingFault::Inputs));
-    }
-    let signer = issuer_certificate(input_of(&envelope, &ISSUER_KEY_SET)?)?;
-    let proof_time = proof_time(input_of(&envelope, &PROOF_TIME)?)?;
-    let bounds = own_bounds(&query, &option, system, proof_time)?;
-    let pseudonym_item = query
-        .option_pseudonym(&option)
-        .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let pseudonym = pseudonym_result(pseudonym_item, &presentation)?;
+    let proof = CheckedProof::read(
+        presentation,
+        (ISSUER_KEY_SET, PROOF_TIME),
+        system.zk_proof_len(),
+        query.option_pseudonym(&option).map(|p| p.ret),
+        |time| own_bounds(&query, &option, system, time),
+    )?;
     Ok(CheckedPresentation {
         query,
         option,
         system,
-        presentation,
-        signer,
-        proof_time,
-        bounds,
-        pseudonym,
-        zk_proof: envelope.zk_proof,
+        proof,
     })
 }
 
@@ -279,61 +278,111 @@ pub fn verify(
     verifier: &dyn ProofVerifier<NymAuthSystem>,
 ) -> Result<Verified<NymAuthSystem>, Rejection> {
     let checked = check_presentation(input.query, input.client_metadata, input.presentation)?;
-    if !input.tolerance.admits(input.now, checked.proof_time) {
-        return Err(Rejection::ProofTime(ProofTimeError::Tolerance));
-    }
-    let chain = IssuerChain::new(checked.signer.certificate().clone(), Vec::new());
-    let now = u64::try_from(input.now.unix())
-        .map(Timestamp)
-        .map_err(|_| Rejection::Clock)?;
-    chain
-        .validate_path(input.trust_anchors, now)
-        .map(drop)
-        .map_err(|refusal| Rejection::IssuerKeySet(IssuerKeySetError::Untrusted(refusal)))?;
-    let (earliest, cutoff) = checked
-        .bounds
-        .dates()
-        .map_err(|Unencodable| Rejection::Unsupported(Unsupported::AgeBounds))?;
-    let pseudonym_item = checked
-        .query
-        .option_pseudonym(&checked.option)
-        .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let session_transcript = input.session.transcript.clone();
-    let challenge_digest = device_signing_input(
-        &session_transcript,
-        &checked
-            .query
-            .doc_type()
-            .ok_or(Rejection::Request(OwnQueryFault::OtherType))?,
-        &DeviceNameSpaces::empty(),
+    checked.proof.verify(
+        input,
+        verifier,
+        checked.system,
+        checked.option.req_set(),
+        || {
+            let item = checked
+                .query
+                .option_pseudonym(&checked.option)
+                .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
+            let doc_type = checked
+                .query
+                .doc_type()
+                .ok_or(Rejection::Request(OwnQueryFault::OtherType))?;
+            Ok((
+                doc_type,
+                verifier_input(item.pseudonym.config(), &input.session.verifier_id),
+            ))
+        },
     )
-    .map_err(|_| Rejection::Transcript)?
-    .digest();
-    let statement = Statement {
-        system: checked.system,
-        proof_backend: checked.presentation.proof_backend.clone(),
-        issuer: checked.signer.clone(),
-        proof_time: checked.proof_time,
-        earliest,
-        cutoff,
-        verifier_input: verifier_input(
-            pseudonym_item.pseudonym.config(),
-            &input.session.verifier_id,
-        ),
-        session_transcript,
-        challenge_digest,
-    };
-    verifier
-        .verify(&statement, &checked.pseudonym, &checked.zk_proof)
-        .map_err(Rejection::Proof)?;
-    Ok(Verified {
-        system: checked.system,
-        proof_backend: checked.presentation.proof_backend,
-        req_set: checked.option.req_set(),
-        results: checked.presentation.results,
-        issuer: checked.signer,
-        proof_time: checked.proof_time,
-    })
+}
+
+impl CheckedProof {
+    /// Read the prover-supplied values. Each profile checks its own option and
+    /// derives the age bounds for the claimed proof date before reading results.
+    pub(crate) fn read(
+        presentation: ZkpPresentation,
+        names: (InputName, InputName),
+        exact_len: Option<usize>,
+        handle: Option<&ReturnHandle>,
+        own_bounds: impl FnOnce(DateTime) -> Result<Bounds, Rejection>,
+    ) -> Result<Self, Rejection> {
+        let envelope = ProofEnvelope::decode(&presentation.proof)
+            .map_err(|e| encoding(ProofEncodingFault::Envelope(e)))?;
+        if !admits_length(exact_len, &envelope.zk_proof) {
+            return Err(encoding(ProofEncodingFault::ZkProofLength));
+        }
+        if envelope.inputs.len() != 2 {
+            return Err(encoding(ProofEncodingFault::Inputs));
+        }
+        let (issuer_name, time_name) = names;
+        let signer = issuer_certificate(input_of(&envelope, &issuer_name)?)?;
+        let proof_time = proof_time(input_of(&envelope, &time_name)?)?;
+        let bounds = own_bounds(proof_time)?;
+        let handle = handle.ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
+        let pseudonym = pseudonym_result(handle, &presentation)?;
+        Ok(Self {
+            proof_backend: presentation.proof_backend,
+            results: presentation.results,
+            signer,
+            proof_time,
+            bounds,
+            pseudonym,
+            zk_proof: envelope.zk_proof,
+        })
+    }
+
+    /// Check freshness and trust before rebuilding the statement from the
+    /// Verifier's own option and session, in Section 4 order.
+    pub(crate) fn verify<S: Copy>(
+        self,
+        input: &VerifyInput<'_>,
+        verifier: &dyn ProofVerifier<S>,
+        system: S,
+        req_set: Option<ReqSetIndex>,
+        binding: impl FnOnce() -> Result<(DocType, VerifierInput), Rejection>,
+    ) -> Result<Verified<S>, Rejection> {
+        if !input.tolerance.admits(input.now, self.proof_time) {
+            return Err(Rejection::ProofTime(ProofTimeError::Tolerance));
+        }
+        let chain = IssuerChain::new(self.signer.certificate().clone(), Vec::new());
+        let now = u64::try_from(input.now.unix())
+            .map(Timestamp)
+            .map_err(|_| Rejection::Clock)?;
+        chain
+            .validate_path(input.trust_anchors, now)
+            .map(drop)
+            .map_err(|refusal| Rejection::IssuerKeySet(IssuerKeySetError::Untrusted(refusal)))?;
+        let dates = self
+            .bounds
+            .dates()
+            .map_err(|Unencodable| Rejection::Unsupported(Unsupported::AgeBounds))?;
+        let (doc_type, verifier_input) = binding()?;
+        let (statement, _) = Statement::for_mdoc(
+            (system, self.proof_backend),
+            self.signer,
+            self.proof_time,
+            dates,
+            verifier_input,
+            input.session.transcript.clone(),
+            &doc_type,
+        )
+        .map_err(|_| Rejection::Transcript)?;
+        verifier
+            .verify(&statement, &self.pseudonym, &self.zk_proof)
+            .map_err(Rejection::Proof)?;
+        Ok(Verified {
+            system,
+            proof_backend: statement.proof_backend,
+            req_set,
+            results: self.results,
+            issuer: statement.issuer,
+            proof_time: self.proof_time,
+        })
+    }
 }
 
 impl Tolerance {
@@ -356,10 +405,10 @@ fn encoding(fault: ProofEncodingFault) -> Rejection {
     Rejection::ProofEncoding(fault)
 }
 
-fn own_query(
+pub(crate) fn parse_query(
     query: &Value,
     client_metadata: &Value,
-) -> Result<(NymAuthQuery, ZkpFormats), Rejection> {
+) -> Result<(ZkpReqQuery, ZkpFormats), Rejection> {
     let invalid = |rule: InvalidRequest| Rejection::Request(OwnQueryFault::Invalid(rule));
     let refused = |id| Rejection::Request(OwnQueryFault::Dcql(id));
     let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string())
@@ -371,11 +420,7 @@ fn own_query(
     let parsed = ZkpReqQuery::parse(query).map_err(|r| invalid(r.into()))?;
     let formats =
         ZkpFormats::from_client_metadata(client_metadata).map_err(|r| invalid(r.into()))?;
-    let query = NymAuthQuery::from_query(parsed)
-        .map_err(|r| invalid(r.into()))?
-        .nym_auth()
-        .ok_or(Rejection::Request(OwnQueryFault::OtherType))?;
-    Ok((query, formats))
+    Ok((parsed, formats))
 }
 
 /// The input `name` of `Proof.inputs`.
@@ -393,17 +438,11 @@ fn issuer_certificate(value: &Cbor) -> Result<DocumentSigner, Rejection> {
     let Cbor::Array(set) = value else {
         return Err(encoding(ProofEncodingFault::IssuerKeySet));
     };
-    let ders = set
-        .iter()
-        .map(|c| match c {
-            Cbor::Bytes(der) => Ok(der),
-            _ => Err(encoding(ProofEncodingFault::IssuerKeySet)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let [der] = ders.as_slice() else {
-        return Err(Rejection::IssuerKeySet(IssuerKeySetError::Count(
-            ders.len(),
-        )));
+    let [Cbor::Bytes(der)] = set.as_slice() else {
+        if !set.iter().all(|c| matches!(c, Cbor::Bytes(_))) {
+            return Err(encoding(ProofEncodingFault::IssuerKeySet));
+        }
+        return Err(Rejection::IssuerKeySet(IssuerKeySetError::Count(set.len())));
     };
     DocumentSigner::parse(der)
         .map_err(|e| Rejection::IssuerKeySet(IssuerKeySetError::Certificate(e)))
@@ -436,13 +475,13 @@ fn own_bounds(
 
 /// The pseudonym of `results`: a 32-byte `bstr` under the `pseudonym` item's handle.
 fn pseudonym_result(
-    item: PseudonymItem<'_>,
+    handle: &ReturnHandle,
     presentation: &ZkpPresentation,
 ) -> Result<PseudonymValue, Rejection> {
     let value = presentation
         .results
         .iter()
-        .find(|(k, _)| k.as_str() == item.ret.as_str())
+        .find(|(k, _)| k.as_str() == handle.as_str())
         .map(|(_, v)| v)
         .ok_or(Rejection::Results(ResultsFault::Absent))?;
     let Cbor::Bytes(bytes) = value else {

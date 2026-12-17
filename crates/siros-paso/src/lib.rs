@@ -644,6 +644,7 @@ fn unrendered(outcomes: Vec<Outcome>) -> Result<Outcomes, Fault> {
 #[cfg(feature = "scheme")]
 pub(crate) fn every_match(
     binding: &Binding<'_>,
+    hashes: siros_openid4vp::hash::Hashes<'_>,
     render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
 ) -> Result<Bound, NoCandidate> {
     let mut rendered = Vec::with_capacity(binding.entries.len());
@@ -676,7 +677,7 @@ pub(crate) fn every_match(
     }
     // Phase 1's hash rule refuses an entry whose list breaks its form, so a refusal here is the
     // wallet's fault.
-    if siros_openid4vp::hash::algorithm(&entries, binding.request.envelope().hashes())
+    if siros_openid4vp::hash::algorithm(&entries, hashes)
         .map_err(|rule| caused(detail!("a bound entry's transaction_data_hashes_alg"), rule))?
         .is_none()
     {

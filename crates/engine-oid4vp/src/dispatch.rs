@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use engine_core::runtime::{FlowContext, FlowHandler};
-use engine_ports::{HostError, WalletParams};
 use siros_openid4vp::recourse::DcApiErrors;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::{
@@ -15,7 +14,6 @@ use wmp_core::methods::{
 
 use crate::flow::{self, flow_error, Setup};
 use crate::trust::TrustService;
-use crate::wallet::WalletData;
 
 /// The engine's OpenID4VP flow. The presentation core decides each request once.
 pub struct Oid4vpFlow {
@@ -64,17 +62,7 @@ impl FlowHandler for Oid4vpFlow {
             .trust
             .as_deref()
             .ok_or_else(|| flow_error("trust service unavailable"))?;
-        let answer = ctx
-            .host()
-            .request_wallet(WalletParams {
-                flow_id: params.flow_id.clone(),
-            })
-            .await
-            .map_err(|error| match error {
-                HostError::Unsupported => flow_error("request_wallet unavailable"),
-                other => flow_error(other),
-            })?;
-        let wallet = WalletData::of(answer, flow::now(ctx)?).map_err(flow_error)?;
+        let wallet = flow::read_wallet(ctx).await?;
         let setup = Setup {
             trust,
             dc_api_errors: self.dc_api_errors,

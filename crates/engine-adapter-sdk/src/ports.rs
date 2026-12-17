@@ -8,8 +8,6 @@
 //! The engine core sees only `engine-ports`; the SDK sees only the
 //! UniFFI types; the adapter maps between them.
 
-use std::sync::Mutex;
-
 use crate::{
     AttestationParams, ConsentParams, ConsentResult, CredentialSelectionParams,
     DecryptCredentialResponseParams, DpopProofParams, EvaluationRequest, Host, HttpClient,
@@ -604,6 +602,7 @@ impl engine_ports::Pdp for PdpBridge {
 // ─── The built-ins ───────────────────────────────────────────────────────
 
 /// The system clock: the OS's own time, what a mobile app has.
+#[derive(Default)]
 pub struct SystemClock;
 
 #[async_trait::async_trait]
@@ -633,59 +632,8 @@ impl engine_ports::Rng for OsRng {
     }
 }
 
-/// One stored entry: the value and its TTL.
-type StoredEntry = (Vec<u8>, Option<i64>);
-
-/// The in-memory persistence: the default; nothing the SDK persists
-/// through this port survives the process.
-pub struct InMemoryKv(Mutex<rustc_hash::FxHashMap<String, StoredEntry>>);
-
-impl Default for InMemoryKv {
-    fn default() -> Self {
-        Self(Mutex::new(rustc_hash::FxHashMap::default()))
-    }
-}
-
-#[async_trait::async_trait]
-impl engine_ports::KeyValue for InMemoryKv {
-    async fn get(
-        &self,
-        key: &str,
-    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
-            .get(key)
-            .map(|(value, _)| engine_ports::KeyValueEntry {
-                value: value.clone(),
-                ttl_secs: None,
-            }))
-    }
-
-    async fn put(
-        &self,
-        key: &str,
-        entry: engine_ports::KeyValueEntry,
-    ) -> Result<(), engine_ports::KeyValueError> {
-        self.0
-            .lock()
-            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
-            .insert(
-                key.to_owned(),
-                (entry.value, entry.ttl_secs.map(|secs| secs as i64)),
-            );
-        Ok(())
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
-        self.0
-            .lock()
-            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
-            .remove(key);
-        Ok(())
-    }
-}
+/// Volatile SDK storage, using the device's Unix clock.
+pub type InMemoryKv = engine_core::memory::InMemoryKv<SystemClock>;
 
 /// The no-op telemetry.
 pub struct NoopTelemetry;

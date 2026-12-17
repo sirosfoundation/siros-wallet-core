@@ -184,7 +184,7 @@ where
                 MemberValue::Json(JsonText::from(&amr_claim(authentication))),
             ),
         ];
-        let hashes = hash::members(&[the_entry(&record)?], record.request().envelope().hashes())
+        let hashes = hash::members(&[the_entry(&record)?], SCHEME.hashes(record.request()))
             .map_err(|e| caused(detail!("B.3.3.1 hashes"), e))?;
         members.extend(hashes.iter().cloned());
         Members::new(members).map_err(|e| caused(detail!("TS12's claims"), e))

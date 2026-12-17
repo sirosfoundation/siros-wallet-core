@@ -7,6 +7,18 @@ All notable changes to this workspace. The format follows
 
 ### Presentation migration
 
+- Register a wallet with `registerCredentials` in Wasm or `register_credentials` in the
+  native adapter. Both share one trust and time snapshot and preserve result order.
+- Return a fresh wallet on each request. The engine rechecks the approved records after
+  authentication and stops signing at the first decline or invalid signature.
+- Credential display merges by path and language. TS12 takes the first declared transaction
+  set from the response, configuration or effective type. Its four types also accept CS-12's
+  single hash name and hash the original entry.
+- Native and configured ZKP catalogues share circuit pins, mdoc statements and proof checks.
+- In-memory storage expires entries on the host clock. Dropping the SDK releases its callbacks.
+- TS12 uses the bundled PaSO configuration for each supported URN and ignores `visualisation`.
+  PaSO renders labelled claims, keeps claims without `display` internal and rejects an empty
+  `display` array. The `MetadataError::Level` variant was removed.
 - **Breaking for browser and native presentations.** Use the wallet, core consent,
   authentication and user action callbacks. An issuance-only host can keep using its existing
   constructor. Missing capabilities and unsupported requests end on the shared engine. This

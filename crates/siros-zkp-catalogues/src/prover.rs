@@ -14,9 +14,16 @@
 
 use crate::date::{Date, DateTime};
 use crate::signature::Signature;
-use siros_mdoc::stored::MessageDigest;
+use siros_mdoc::stored::{
+    device_signing_input, DeviceNameSpaces, DocType, MessageDigest, SigStructure,
+};
 use siros_mdoc::SessionTranscript;
+use siros_openid4vp::cbor::CborError;
+#[cfg(feature = "request")]
+use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_req::{InputName, ProofBackend, ZkProof};
+#[cfg(feature = "request")]
+use siros_zkp_req::{ProofEnvelope, ReqSetIndex, ResultKey, SystemId, ZkpPresentation};
 
 use crate::attestation::{DocumentSigner, OpenedSeed, Opening};
 use crate::pattern::Rulebook;
@@ -52,6 +59,72 @@ pub struct Statement<S> {
     pub session_transcript: SessionTranscript,
     /// e2: the SHA-256 of the message the device key signed.
     pub challenge_digest: MessageDigest,
+}
+
+impl<S> Statement<S> {
+    /// System rulebooks, Sections 4–5. Derive e2 from the exact COSE input for this
+    /// transcript and docType. The wallet and verifier each supply their own session,
+    /// selected system, admitted signer, bounds and verifier-scoped derivation.
+    pub(crate) fn for_mdoc(
+        pair: (S, ProofBackend),
+        issuer: DocumentSigner,
+        proof_time: DateTime,
+        dates: (Option<Date>, Option<Date>),
+        verifier_input: VerifierInput,
+        session_transcript: SessionTranscript,
+        doc_type: &DocType,
+    ) -> Result<(Self, SigStructure), CborError> {
+        let data_to_sign =
+            device_signing_input(&session_transcript, doc_type, &DeviceNameSpaces::empty())?;
+        let (system, proof_backend) = pair;
+        let (earliest, cutoff) = dates;
+        let statement = Self {
+            system,
+            proof_backend,
+            issuer,
+            proof_time,
+            earliest,
+            cutoff,
+            verifier_input,
+            session_transcript,
+            challenge_digest: data_to_sign.digest(),
+        };
+        Ok((statement, data_to_sign))
+    }
+
+    /// The two mdoc proof inputs (system rulebooks, Section 3) and the response
+    /// (`zkp_req`, Section 4) once the system has accepted the prover output.
+    #[cfg(feature = "request")]
+    pub(crate) fn presentation(
+        &self,
+        system_id: SystemId,
+        names: (InputName, InputName),
+        req_set: Option<ReqSetIndex>,
+        results: &[(ResultKey, Cbor)],
+        zk_proof: &ZkProof,
+    ) -> Result<ZkpPresentation, CborError> {
+        let (issuer_key_set, proof_time) = names;
+        let envelope = ProofEnvelope {
+            inputs: vec![
+                (
+                    issuer_key_set,
+                    Cbor::Array(vec![Cbor::Bytes(self.issuer.certificate().der().to_vec())]),
+                ),
+                (
+                    proof_time,
+                    Cbor::Tag(0, Box::new(Cbor::Text(self.proof_time.to_string()))),
+                ),
+            ],
+            zk_proof: zk_proof.clone(),
+        };
+        Ok(ZkpPresentation {
+            system_id,
+            proof_backend: self.proof_backend.clone(),
+            req_set,
+            proof: envelope.encode()?,
+            results: results.to_vec(),
+        })
+    }
 }
 
 /// What a prover needs to prove a [`Statement`] (system rulebooks, Section 7), over the

@@ -773,8 +773,20 @@ fn the_verify_refusals_agree() {
     let trust_anchors = [Certificate::parse(&ds.der).unwrap()];
     let metadata = client_metadata();
 
-    // G5's tamper cases: the proof check refuses each after every earlier check
-    // passed (the Verifier built its statement from the changed value).
+    use siros_zkp_catalogues::prover::ProofFailure;
+    use siros_zkp_catalogues::verify::ProofEncodingFault;
+    use siros_zkp_req::StructureRejection;
+
+    // Check both paths against the specified failure, even for shared checks.
+    let rejected = |bytes: &[u8], nonce: &str, expected: &Rejection| {
+        let session = session(&query, nonce);
+        let input = verify_input(&query, &metadata, &trust_anchors, bytes, &session);
+        assert_eq!(&verify(&input, &TestVerifier).unwrap_err(), expected);
+        let configured = config_verify::verify::<NymAuthRulebook>(&input, &TestVerifier);
+        assert_eq!(&configured.unwrap_err(), expected);
+    };
+
+    // G5. A changed public input or session must reach the proof check.
     let later_proof_time = |p: &mut ZkpPresentation| {
         let mut envelope = ProofEnvelope::decode(&p.proof).unwrap();
         for (name, value) in &mut envelope.inputs {
@@ -791,74 +803,49 @@ fn the_verify_refusals_agree() {
             }
         }
     };
-    /// One tamper case: its name, the edit it applies, and the session nonce it verifies in.
-    type Edit = (&'static str, fn(&mut ZkpPresentation), &'static str);
-    let edits: [Edit; 3] = [
-        ("proof_time", later_proof_time, NONCE),
-        ("result", flipped_pseudonym, NONCE),
-        ("other_request", |_| {}, "aNotherNonce-0123456789"),
-    ];
-    for (name, edit, nonce) in edits {
+    for edit in [
+        later_proof_time as fn(&mut ZkpPresentation),
+        flipped_pseudonym,
+    ] {
         let mut p = ZkpPresentation::decode(&honest).unwrap();
         edit(&mut p);
-        let bytes = p.encode().unwrap();
-        let session = session(&query, nonce);
-        let reference = verify(
-            &verify_input(&query, &metadata, &trust_anchors, &bytes, &session),
-            &TestVerifier,
-        )
-        .unwrap_err();
-        let config = config_verify::verify::<NymAuthRulebook>(
-            &verify_input(&query, &metadata, &trust_anchors, &bytes, &session),
-            &TestVerifier,
-        )
-        .unwrap_err();
-        assert_eq!(
-            rejection_code(&config),
-            rejection_code(&reference),
-            "{name}"
+        rejected(
+            &p.encode().unwrap(),
+            NONCE,
+            &Rejection::Proof(ProofFailure::Invalid),
         );
     }
+    rejected(
+        &honest,
+        "aNotherNonce-0123456789",
+        &Rejection::Proof(ProofFailure::Invalid),
+    );
 
-    // One structural refusal: a result the query does not know is `result_keys`, at
-    // both the structure check and the full verify.
+    let malformed = |p: &ZkpPresentation, expected: Rejection| {
+        let bytes = p.encode().unwrap();
+        let native = check_presentation(&query, &metadata, &bytes);
+        let configured =
+            config_verify::check_presentation::<NymAuthRulebook>(&query, &metadata, &bytes);
+        assert_eq!(native.unwrap_err(), expected);
+        assert_eq!(configured.unwrap_err(), expected);
+        rejected(&bytes, NONCE, &expected);
+    };
+
     let mut p = ZkpPresentation::decode(&honest).unwrap();
     p.results.push((ResultKey::new("extra"), Cbor::Bool(true)));
-    let bytes = p.encode().unwrap();
-    let reference_session = session(&query, NONCE);
-    let reference = check_presentation(&query, &metadata, &bytes).unwrap_err();
-    let config = config_verify::check_presentation::<NymAuthRulebook>(&query, &metadata, &bytes)
-        .unwrap_err();
-    assert_eq!(
-        rejection_code(&config),
-        rejection_code(&reference),
-        "result_keys"
-    );
-    let reference = verify(
-        &verify_input(
-            &query,
-            &metadata,
-            &trust_anchors,
-            &bytes,
-            &reference_session,
-        ),
-        &TestVerifier,
-    )
-    .unwrap_err();
-    let config = config_verify::verify::<NymAuthRulebook>(
-        &verify_input(
-            &query,
-            &metadata,
-            &trust_anchors,
-            &bytes,
-            &reference_session,
-        ),
-        &TestVerifier,
-    )
-    .unwrap_err();
-    assert_eq!(
-        rejection_code(&config),
-        rejection_code(&reference),
-        "result_keys"
+    malformed(&p, Rejection::Structure(StructureRejection::ResultKeys));
+
+    // An ill-typed issuer list fails encoding before certificate count or trust.
+    let mut p = ZkpPresentation::decode(&honest).unwrap();
+    let mut envelope = ProofEnvelope::decode(&p.proof).unwrap();
+    for (name, value) in &mut envelope.inputs {
+        if name.as_str() == "issuer_key_set" {
+            *value = Cbor::Array(vec![Cbor::Bytes(ds.der.clone()), Cbor::Null]);
+        }
+    }
+    p.proof = envelope.encode().unwrap();
+    malformed(
+        &p,
+        Rejection::ProofEncoding(ProofEncodingFault::IssuerKeySet),
     );
 }

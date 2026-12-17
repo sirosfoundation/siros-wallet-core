@@ -261,3 +261,54 @@ fn a_format_without_a_plug_in_gives_no_registration() {
     );
     assert_eq!(registered, Ok(None));
 }
+
+#[test]
+fn the_batch_uses_one_trust_store_and_preserves_partial_success() {
+    use engine_adapter_sdk::registration::{register_credentials, RegistrationError};
+    let good = StoredCredential {
+        id: "valid".to_owned(),
+        format: "dc+sd-jwt".to_owned(),
+        data: siros_testkit::sd_jwt_issuer::issue_chained(&view(false), &chain()).unwrap(),
+        key_id: Some("key".to_owned()),
+        type_metadata: Some(TYPE_METADATA.to_owned()),
+        extends: Vec::new(),
+        issuer_display: None,
+        configuration: None,
+        response: None,
+    };
+    let other = StoredCredential {
+        id: "unknown".to_owned(),
+        format: "example".to_owned(),
+        ..good.clone()
+    };
+    let bad = StoredCredential {
+        id: "bad".to_owned(),
+        data: "invalid".to_owned(),
+        ..good.clone()
+    };
+    let batch = register_credentials(vec![other, bad, good], Some(trust_store()), NOW).unwrap();
+    let [None, Some(Registration::Unusable { .. }), Some(Registration::Registered {
+        credentials,
+        refused,
+    })] = batch.as_slice()
+    else {
+        panic!("one outcome per input")
+    };
+    assert!(refused.is_empty());
+    let form: Value = serde_json::from_str(&credentials[0]).unwrap();
+    assert_eq!(form["id"], "valid");
+    assert_eq!(form["usable"], true);
+    assert_eq!(form["bound"], true);
+    assert!(form["view"].as_str().unwrap().contains("Identity"));
+    assert!(form["authorities"]
+        .to_string()
+        .contains("https://tl.example"));
+    assert!(matches!(
+        register_credentials(vec![], Some("invalid".to_owned()), NOW),
+        Err(RegistrationError::TrustStore(_))
+    ));
+    assert_eq!(
+        register_credentials(vec![], None, -1),
+        Err(RegistrationError::BeforeEpoch(-1))
+    );
+}

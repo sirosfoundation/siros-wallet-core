@@ -56,7 +56,17 @@ impl Registered {
     /// attestation.
     pub fn of(stored: &str) -> Result<Self, RegistrationError> {
         let mdoc = StoredMdoc::parse(stored).map_err(RegistrationError::Stored)?;
-        let Some(layout) = Layout::of(&mdoc) else {
+        Self::from_parsed(&mdoc)
+    }
+
+    /// Register an mdoc already parsed for its issuer, device key or other forms.
+    /// The document always comes from this same parsed IssuerSigned.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistrationError`] when the mdoc cannot register under this format.
+    pub fn from_parsed(mdoc: &StoredMdoc) -> Result<Self, RegistrationError> {
+        let Some(layout) = Layout::of(mdoc) else {
             return Err(RegistrationError::NoLayout);
         };
         let own_format = layout == Layout::Item && *mdoc.doc_type() != MDOC_DOCTYPE;

@@ -1668,19 +1668,33 @@ impl<H: Build> Registry<H> {
 /// The registered algorithms, in registration order, as the request carries them from the
 /// registry its envelope was read with.
 #[derive(Clone, Copy)]
-pub struct Hashes<'r>(&'r [Box<dyn HashAlgorithm>]);
+pub struct Hashes<'r> {
+    algorithms: &'r [Box<dyn HashAlgorithm>],
+    pub(crate) singleton_types: &'static [&'static str],
+}
 
 #[cfg(feature = "transaction-data")]
 impl<'r> Hashes<'r> {
     /// The registry's algorithms.
     pub(crate) const fn of(algorithms: &'r [Box<dyn HashAlgorithm>]) -> Self {
-        Self(algorithms)
+        Self {
+            algorithms,
+            singleton_types: &[],
+        }
+    }
+
+    /// Interpret a single hash name as a one-element list for these exact
+    /// transaction types. The original signed entry and algorithms stay intact.
+    #[must_use]
+    pub const fn with_singleton_names(mut self, types: &'static [&'static str]) -> Self {
+        self.singleton_types = types;
+        self
     }
 
     /// The algorithm of a Hash Name String.
     #[must_use]
     pub fn named(&self, name: &str) -> Option<&'r dyn HashAlgorithm> {
-        self.0
+        self.algorithms
             .iter()
             .find(|algorithm| algorithm.name().as_str() == name)
             .map(AsRef::as_ref)
@@ -1691,7 +1705,7 @@ impl<'r> Hashes<'r> {
 impl fmt::Debug for Hashes<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
-            .entries(self.0.iter().map(|algorithm| algorithm.name()))
+            .entries(self.algorithms.iter().map(|algorithm| algorithm.name()))
             .finish()
     }
 }
