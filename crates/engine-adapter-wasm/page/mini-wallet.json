@@ -3,7 +3,10 @@
   "trustProxyUrl": "http://localhost:9095/evaluation",
   "suiteVerifier": {
     "clientId": "x509_san_dns:conformance.example.com",
-    "responseUri": "https://localhost.emobix.co.uk:8443/test/a/siros-wallet-vp-test/responseuri"
+    "endpoints": [
+      "https://localhost.emobix.co.uk:8443/test/a/siros-wallet-vp-test/responseuri",
+      "https://localhost.emobix.co.uk:8443/test/a/siros-wallet-vp-mdoc-test/responseuri"
+    ]
   },
   "txCode": "123456",
   "//": "Plain values only: JSON cannot carry the engine's callbacks. wallet.js builds the fetch, pdp and kv callbacks from these endpoints when the page loads.",

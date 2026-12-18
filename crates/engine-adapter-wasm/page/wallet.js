@@ -48,7 +48,7 @@ async function engineConfig() {
     return { status: response.status, headers: flat, body: Array.from(body) };
   };
 
-  // The suite hosts its callback separately from its certificate DNS name.
+  // The suite hosts the SD-JWT and mDL callbacks separately from its certificate DNS name.
   // The test wallet knows this registration independently of the request.
   const evaluate = (request) =>
     fetch(endpoints.trustProxyUrl, {
@@ -72,7 +72,7 @@ async function engineConfig() {
         const context = answer.context ?? {};
         if (trusted && request.resource_type === 'credential-verifier' &&
             verifier && request.subject === verifier.clientId && !('endpoints' in context)) {
-          context.endpoints = [verifier.responseUri];
+          context.endpoints = verifier.endpoints;
         }
         return {
           trusted,

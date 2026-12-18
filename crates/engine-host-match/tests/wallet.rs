@@ -518,9 +518,10 @@ fn held<'a>(
 /// claims paths of each option it answers, sorted within an option.
 fn answered(
     dcql: &str,
+    extra: &str,
     registered: &[RegisteredCredential],
 ) -> Vec<(String, String, Vec<Vec<String>>)> {
-    let text = parameters(dcql, "");
+    let text = parameters(dcql, extra);
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("the request");
     let registry = registry();
@@ -628,11 +629,40 @@ fn the_store_answers_the_dcql_examples_as_the_specification_states() {
         let registered = every(store_wallet(&store, provisioned));
         let dcql = spec_vector(row.vector).expect("a published vector");
         assert_eq!(
-            answered(&dcql, &registered),
+            answered(&dcql, "", &registered),
             expected(row),
             "{}",
             row.vector
         );
+    }
+}
+
+/// The same ES256 algorithm can describe both P-256 and brainpoolP256r1 (B.2.4).
+#[test]
+fn the_document_signer_key_selects_the_fully_specified_algorithm() {
+    let mdl = Held {
+        label: "mdl",
+        mdoc: true,
+        kind: MDL,
+        values: r#"{"org.iso.18013.5.1":{"family_name":"Doe"}}"#,
+    };
+    let trust = TrustStore::parse("[]").unwrap();
+    let registered = every(store_wallet(
+        &[stored(&mdl, true)],
+        Provisioned {
+            trust: &trust,
+            now: NOW,
+        },
+    ));
+    let dcql = json!({"credentials": [{
+        "id":"licence", "format":"mso_mdoc", "meta":{"doctype_value":MDL},
+        "claims":[{"path":["org.iso.18013.5.1","family_name"],"intent_to_retain":false}]
+    }]})
+    .to_string();
+    for (alg, count) in [(-7, 1), (-9, 1), (-265, 0)] {
+        let metadata = json!({"vp_formats_supported":{"mso_mdoc":{"issuerauth_alg_values":[alg]}}});
+        let extra = format!(r#""client_metadata":{metadata}"#);
+        assert_eq!(answered(&dcql, &extra, &registered).len(), count, "{alg}");
     }
 }
 
@@ -671,7 +701,7 @@ fn the_trust_store_admits_the_issuer_a_query_names() {
             now: NOW,
         },
     ));
-    let admitted: Vec<String> = answered(&dcql, &registered)
+    let admitted: Vec<String> = answered(&dcql, "", &registered)
         .into_iter()
         .map(|(id, ..)| id)
         .collect();
@@ -685,7 +715,7 @@ fn the_trust_store_admits_the_issuer_a_query_names() {
         },
     ));
     assert!(
-        answered(&dcql, &registered).is_empty(),
+        answered(&dcql, "", &registered).is_empty(),
         "an empty store admits no issuer"
     );
 }

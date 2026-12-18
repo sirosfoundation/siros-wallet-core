@@ -69,7 +69,7 @@ use engine_ports::{
     CredentialRegistration, HeldAuthority, RegisteredCredential, RegisteredDocument,
     StoredCredential,
 };
-use siros_mdoc::stored::StoredMdoc;
+use siros_mdoc::stored::{Curve, StoredMdoc};
 use siros_openid4vp::claims::kit::IssuedMetadata;
 use siros_openid4vp::host::{HolderKey, Timestamp};
 use siros_openid4vp::ids::AuthorityType;
@@ -900,9 +900,18 @@ fn mdoc(id: &str, stored: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Parts,
         Some(validity.valid_until().seconds() as f64),
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
+    // A polymorphic COSE algorithm alone cannot establish the Document Signer's curve.
+    let issuer_curve = chain.as_ref().and_then(|chain| {
+        let signer = chain.leaf();
+        match (signer.p256_key(), signer.p384_key()) {
+            (Some(_), _) => Some(Curve::P256),
+            (None, Some(_)) => Some(Curve::P384),
+            (None, None) => None,
+        }
+    });
     let (form, zkp_req) = match nym_auth::Registered::from_parsed(stored) {
         Ok(nym) if nym.registers_in_own_format() => (
-            own_mdoc(id, resolved, stored)?,
+            own_mdoc(id, resolved, stored, issuer_curve)?,
             Some(nym_form(&nym, stored)),
         ),
         Ok(nym) => {
@@ -920,7 +929,9 @@ fn mdoc(id: &str, stored: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Parts,
             }
             (nym_form(&nym, stored), None)
         }
-        Err(nym_auth::RegistrationError::NoLayout) => (own_mdoc(id, resolved, stored)?, None),
+        Err(nym_auth::RegistrationError::NoLayout) => {
+            (own_mdoc(id, resolved, stored, issuer_curve)?, None)
+        }
         Err(cause) => {
             return Err(ProjectionError::NymAuth {
                 credential: id.to_owned(),
@@ -943,10 +954,12 @@ fn own_mdoc(
     id: &str,
     resolved: &Resolved<'_>,
     stored: &StoredMdoc,
+    issuer_curve: Option<Curve>,
 ) -> Result<Form, ProjectionError> {
     let resolved = siros_mdoc::registration::Resolved {
         issued: issued(id, resolved)?,
-        ..siros_mdoc::registration::Resolved::default()
+        issuer: None,
+        issuer_curve,
     };
     let registered =
         siros_mdoc::registration::Registered::from_parsed(stored, &resolved).map_err(|cause| {
