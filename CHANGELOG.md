@@ -53,6 +53,9 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- Go verifiers can link the [native verification bundle](proving/siros-zkp-go-ffi/README.md)
+  for the four experimental Longfellow v2 circuits. The host retains issuer trust policy.
+
 - Set `ENGINE_METADATA_TYPE` to `prefer-signed`, `require-signed`,
   `prefer-unsigned`, `require-unsigned` or `any`. Invalid values of this
   setting, `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` and

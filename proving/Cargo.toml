@@ -6,6 +6,7 @@ exclude = ["v2"]
 members = [
     "siros-zkp-backend-longfellow",
     "siros-zkp-backend-vega",
+    "siros-zkp-go-ffi",
     "siros-zkp-req-wasm",
     "e2e",
 ]

@@ -3103,6 +3103,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-zkp-go-ffi"
+version = "0.11.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "siros-mdoc",
+ "siros-openid4vp",
+ "siros-zkp-backend-longfellow",
+ "siros-zkp-catalogues",
+]
+
+[[package]]
 name = "siros-zkp-proving-e2e"
 version = "0.0.0"
 dependencies = [
