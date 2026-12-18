@@ -7,6 +7,7 @@
 //! (base64url in, base64url out), the group-id minting, the epoch answers
 //! — not the cryptography.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use wmp_core::mls::MlsProvider;
 use wmp_mls::OpenMlsProvider;
 
@@ -15,28 +16,6 @@ use wmp_mls::OpenMlsProvider;
 /// ref bytes compare against the provider's string id.
 fn encode(bytes: &[u8]) -> String {
     wmp_core::token::base64url_unpadded(bytes)
-}
-
-/// base64url decode (the test-side twin of the provider's own codec — the
-/// assertions parse what the provider serialized).
-fn decode(encoded: &str) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = Vec::with_capacity(encoded.len() * 3 / 4);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for byte in encoded.bytes() {
-        if byte == b'=' {
-            break;
-        }
-        let value = ALPHABET.iter().position(|&a| a == byte).unwrap() as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    out
 }
 
 #[test]
@@ -49,7 +28,9 @@ fn a_key_package_serializes_the_wmp_wire_shape() {
         .generate_key_package(0x0001)
         .expect("the signer's own suite builds");
     assert_eq!(package.cipher_suite, 0x0001);
-    let bytes = decode(&package.key_package);
+    let bytes = URL_SAFE_NO_PAD
+        .decode(&package.key_package)
+        .expect("unpadded base64url");
     assert!(!bytes.is_empty(), "the package carries bytes");
     // The id is the KeyPackageRef (RFC 9420 §5.2, wmp-mls §2.3, spec
     // #63) — computed from the package's own bytes, never a
@@ -172,8 +153,20 @@ fn a_member_set_grows_and_shrinks_by_commit() {
     let (commit, welcome) = a
         .add_member(&group_id, &package.key_package)
         .expect("the add");
-    assert!(!decode(&commit).is_empty(), "the add answers a commit");
-    assert!(!decode(&welcome).is_empty(), "the add answers a welcome");
+    assert!(
+        !URL_SAFE_NO_PAD
+            .decode(&commit)
+            .expect("unpadded base64url")
+            .is_empty(),
+        "the add answers a commit"
+    );
+    assert!(
+        !URL_SAFE_NO_PAD
+            .decode(&welcome)
+            .expect("unpadded base64url")
+            .is_empty(),
+        "the add answers a welcome"
+    );
 
     // B joins by processing the Welcome (their own provider holds their
     // private keys).
@@ -186,7 +179,13 @@ fn a_member_set_grows_and_shrinks_by_commit() {
     // A self-update (the key-rotation step, spec 3.5) — B's group processes
     // A's commit and stays decryptable after it (spec 3.4's counterpart).
     let update = a.self_update(&group_id).expect("the update");
-    assert!(!decode(&update).is_empty(), "the update answers a commit");
+    assert!(
+        !URL_SAFE_NO_PAD
+            .decode(&update)
+            .expect("unpadded base64url")
+            .is_empty(),
+        "the update answers a commit"
+    );
     let after_update = b
         .process_commit(&b_group, &update)
         .expect("B processes the rotation");
@@ -197,7 +196,13 @@ fn a_member_set_grows_and_shrinks_by_commit() {
 
     // The removal: A removes B, the commit answers.
     let removal = a.remove_member(&group_id, "wallet-b").expect("the removal");
-    assert!(!decode(&removal).is_empty(), "the removal answers a commit");
+    assert!(
+        !URL_SAFE_NO_PAD
+            .decode(&removal)
+            .expect("unpadded base64url")
+            .is_empty(),
+        "the removal answers a commit"
+    );
 }
 
 #[test]
@@ -218,7 +223,9 @@ fn a_message_round_trips_across_members() {
     let plaintext = b"hello group, encrypted end to end".to_vec();
     let (ciphertext, encrypt_epoch) = a.encrypt(&group_id, &plaintext).expect("the encrypt");
     // The wire form: base64url bytes, and NOT the plaintext in the clear.
-    let ciphertext_bytes = decode(&ciphertext);
+    let ciphertext_bytes = URL_SAFE_NO_PAD
+        .decode(&ciphertext)
+        .expect("unpadded base64url");
     assert!(!ciphertext_bytes.is_empty());
     assert!(
         !ciphertext_bytes

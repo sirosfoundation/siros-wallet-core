@@ -64,6 +64,9 @@ pub struct Invitation {
 /// Why an invitation could not be read or validated.
 #[derive(Debug, thiserror::Error)]
 pub enum InvitationError {
+    /// The requested lifetime cannot be represented as a UTC RFC 3339 timestamp.
+    #[error("wmp: invitation expiry is outside the RFC 3339 range")]
+    Expiry,
     /// The URI is not an invitation URI.
     #[error("wmp: unrecognised invitation URI scheme: {0:?}")]
     UnrecognisedUri(String),
@@ -191,12 +194,14 @@ pub fn new_invitation(
     now: i64,
     entropy: &crate::sessionservice::EntropyFn,
 ) -> Result<Invitation, InvitationError> {
+    let expiry = now.checked_add(ttl_secs).ok_or(InvitationError::Expiry)?;
+    let expires_at = unix_to_rfc3339(expiry)?;
     Ok(Invitation {
         provider: provider.to_owned(),
         sender: sender.to_owned(),
         nonce: generate_nonce(entropy)?,
         purpose: INVITATION_PURPOSE_SESSION.to_owned(),
-        expires_at: Some(unix_to_rfc3339(now + ttl_secs)),
+        expires_at: Some(expires_at),
         ..Invitation::default()
     })
 }
@@ -247,35 +252,22 @@ fn query_param(query: &str, name: &str) -> String {
 
 /// Unpadded base64url decoding.
 pub fn decode_base64url(encoded: &str) -> Result<Vec<u8>, InvitationError> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = encoded.as_bytes();
-    if bytes.len() % 4 == 1 {
+    use base64::{
+        alphabet,
+        engine::general_purpose::{GeneralPurpose, NO_PAD},
+        Engine as _,
+    };
+    // Match Go's RawURLEncoding for residual bits, while rejecting padding.
+    const INVITATION: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::URL_SAFE,
+        NO_PAD.with_decode_allow_trailing_bits(true),
+    );
+    if encoded.len() % 4 == 1 {
         return Err(InvitationError::Decode("odd length".to_owned()));
     }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in bytes {
-        let Some(v) = value(b) else {
-            return Err(InvitationError::Decode("invalid character".to_owned()));
-        };
-        buffer = (buffer << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
-        }
-    }
-    Ok(out)
+    INVITATION
+        .decode(encoded)
+        .map_err(|_| InvitationError::Decode("invalid character".to_owned()))
 }
 
 /// The refusal reasons of an invited create (wmp-invitation §5.2, §5.3,
@@ -667,88 +659,35 @@ pub fn start_invitation_create(
     Ok((inv, reservation))
 }
 
-/// Minimal RFC 3339 (`YYYY-MM-DDTHH:MM:SS(.fff)?Z`) to unix seconds, for
-/// expiry comparisons; `None` for anything the format does not cover.
-/// RFC 3339 to unix seconds (the TTL arithmetic's helper).
+/// WMP Invitation §2.1 uses UTC and whole-second expiry comparisons.
+/// Accept optional fractional seconds, retaining the original text for signatures.
 pub fn rfc3339_to_unix(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    // The separators of the canonical form, by position.
-    const SHAPE: &[(usize, u8)] = &[(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
-    if bytes.len() < 20 || !bytes.ends_with(b"Z") {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    if text.as_bytes().get(10) != Some(&b'T') || !text.ends_with('Z') {
         return None;
     }
-    for &(position, expected) in SHAPE {
-        if bytes.get(position).copied() != Some(expected) {
-            return None;
-        }
-    }
-    let two = |a: usize| -> Option<i64> {
-        let first = bytes.get(a).copied()?;
-        let second = bytes.get(a + 1).copied()?;
-        if !first.is_ascii_digit() || !second.is_ascii_digit() {
-            return None;
-        }
-        Some(((first - b'0') as i64) * 10 + (second - b'0') as i64)
-    };
-    let four = |start: usize| -> Option<i64> { Some(two(start)? * 100 + two(start + 2)?) };
-    let year = four(0)?;
-    let month = two(5)?;
-    let day = two(8)?;
-    let hour = two(11)?;
-    let minute = two(14)?;
-    let second = two(17)?;
-    // Fractional seconds, when present, are ignored: expiry works at second
-    // granularity.
-    let days = days_from_civil(year, month, day)?;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+    OffsetDateTime::parse(text, &Rfc3339)
+        .ok()
+        .map(|time| time.unix_timestamp())
 }
 
-/// Days from the civil date to 1970-01-01 — Howard Hinnant's algorithm.
-fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
-/// Unix seconds to canonical RFC 3339 — the inverse of [`rfc3339_to_unix`].
-/// Formats unix seconds as the RFC 3339 form the invitation's
-/// `expires_at` carries (§2.1) — the inverse of
-/// [`rfc3339_to_unix`].
-pub fn unix_to_rfc3339(unix: i64) -> String {
-    let days = unix.div_euclid(86_400);
-    let secs = unix.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = secs / 3_600;
-    let minute = (secs / 60) % 60;
-    let second = secs % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
-/// The civil date of days since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
+/// Canonical UTC expiry for an invitation (WMP Invitation §2.1).
+///
+/// # Errors
+///
+/// Returns [`InvitationError::Expiry`] outside the four-digit RFC 3339 year range.
+pub fn unix_to_rfc3339(unix: i64) -> Result<String, InvitationError> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    OffsetDateTime::from_unix_timestamp(unix)
+        .map_err(|_| InvitationError::Expiry)?
+        .format(&Rfc3339)
+        .map_err(|_| InvitationError::Expiry)
 }
 
 // ─── The file-backed store (#109) ───────────────────────────────────────────
 
 /// A file-backed [`InvitationStore`] (#109): the nonces persist across
-/// restarts as a single JSON file, loaded on construction, atomically
+/// restarts as a single JSON file, loaded on construction, durably
 /// rewritten on every mutation. Wired by the same
 /// `ENGINE_PERSISTENCE_PATH` as the session store; the memory store stays
 /// the default (an empty path).
@@ -781,18 +720,23 @@ impl FileInvitationStore {
         }
     }
 
-    /// Atomically writes the nonces (tmp + rename). A write that cannot
-    /// reach the disk is the store's own failure, never a nonce failure
+    /// Writes the nonces so that a power loss leaves the old file or the
+    /// new one whole: tmp, sync, rename, directory sync (#231). A consumed
+    /// nonce's tombstone then survives a crash. A write that cannot reach
+    /// the disk is the store's own failure, never a nonce failure
     /// (wmp-invitation §2.4's answers are about the nonce; the disk's are
     /// not).
-    fn flush(&self, nonces: &FxHashMap<String, StoredInvitation>) -> Result<(), InvitationError> {
-        let bytes = serde_json::to_vec(nonces)
-            .map_err(|_| InvitationError::Store("serialize".to_owned()))?;
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|e| InvitationError::Store(format!("write: {e}")))
+    fn flush(
+        &self,
+        nonces: &FxHashMap<String, StoredInvitation>,
+    ) -> Result<(), crate::persistence::WriteError> {
+        crate::persistence::write_map(&self.path, nonces)
     }
+}
+
+/// A write that cannot reach the disk, as the store's own failure.
+fn unwritten(err: crate::persistence::WriteError) -> InvitationError {
+    InvitationError::Store(format!("write: {err}"))
 }
 
 impl InvitationStore for FileInvitationStore {
@@ -819,7 +763,7 @@ impl InvitationStore for FileInvitationStore {
                 reserved: false,
             },
         );
-        self.flush(&nonces)?;
+        self.flush(&nonces).map_err(unwritten)?;
         Ok(())
     }
 
@@ -874,18 +818,22 @@ impl InvitationStore for FileInvitationStore {
         }
         // The consume persists or it never happened (wmp-invitation §2.4:
         // a nonce MUST be consumed after a *successful* session creation;
-        // §5.2's store failure: the tmp+rename flush is all-or-nothing, so
-        // a failed flush means the consume was NOT recorded): the
-        // tombstone is flushed whole, and a failed flush puts the record
-        // back live — memory and file keep the same truth, and the
-        // invitation is neither burnt (the client may retry once the disk
-        // recovers) nor resurrected after a restart (#231).
+        // §5.2's store failure: a failed flush means the consume was NOT
+        // recorded): the tombstone is flushed whole, and a flush that left
+        // the old file puts the record back live — the invitation is
+        // neither burnt (the client may retry once the disk recovers) nor
+        // resurrected after a restart (#231). A flush whose rename put the
+        // tombstone in place before the directory sync failed leaves it in
+        // memory too: the memory follows the file, and the consume still
+        // answers the store's failure.
         if let Err(err) = self.flush(&nonces) {
-            if let Some(record) = nonces.get_mut(nonce) {
-                record.consumed = false;
-                record.reserved = true;
+            if !err.replaced() {
+                if let Some(record) = nonces.get_mut(nonce) {
+                    record.consumed = false;
+                    record.reserved = true;
+                }
             }
-            return Err(err);
+            return Err(unwritten(err));
         }
         Ok(())
     }
@@ -915,7 +863,7 @@ impl InvitationStore for FileInvitationStore {
         for nonce in &expired {
             nonces.remove(nonce);
         }
-        self.flush(&nonces)?;
+        self.flush(&nonces).map_err(unwritten)?;
         Ok(count)
     }
 }

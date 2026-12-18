@@ -3,6 +3,87 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Migrating a wallet
+
+- Use the shared Rust presenter for OpenID4VP 1.0, DCQL, SD-JWT VC, ISO mdoc,
+  transaction data and `zkp_req`. The old presentation crates, selection handles
+  and automatic restart path have been removed. See the [architecture](README.md#presentation-architecture)
+  and [host contract](docs/wallet-core-design.md#104-the-engine-and-the-core).
+- [Browser](docs/browser/how-to/upgrade-from-0.18.md) and [native](docs/sdk-integration.md)
+  hosts supply the wallet, consent, authentication and user-action callbacks.
+  Register in batches with `registerCredentials` or `register_credentials`. Return a fresh
+  wallet snapshot on each read. A changed selection requires fresh consent.
+- [Headless deployments](crates/engine-adapter-headless/README.md) need wallet
+  wording and disclosure policy. Pass a full authorization link or a reference
+  with its client ID. Unattended policy declines ambiguous selections.
+- Remote WMP wallets answer `match`, approve query IDs once on the parent
+  `select_credentials` action and retain their own selection for `sign_presentation`.
+  Encrypt `direct_post.jwt` in the wallet. An ordinary `direct_post` passes the
+  approved VP through the server. Independent replay and a separate remote
+  user action remain open under [#336](https://github.com/sirosfoundation/siros-wallet-core/issues/336).
+- [Android Credential Manager](crates/siros-credman/README.md) uses the shared consent
+  plans. Preserve per-slot registration IDs and metadata. Incomplete displays,
+  transaction data and stale credentials prevent background approval.
+- Wasm persistence requires all three `kv` operations together. Preserve session
+  state across reloads. Dropping the native SDK releases its callbacks.
+
+### Protocols and trust
+
+- The wallet authenticates signed requests, evaluates verifier trust through the
+  PDP and binds each reply and redirect to the authenticated route. It rechecks
+  credentials after authentication and verifies each holder signature.
+- Credential metadata is merged by path and language. The response, configuration
+  and effective type supply transaction metadata in that order. TS12 translates
+  CS-12 input to PaSO, including the single hash name. Hash the original entry.
+  PaSO renders labelled claims and rejects empty display lists. CSC QES supports
+  document review and requires at least one document.
+- Native and configured nym_auth share mdoc proof statements, circuit pins and
+  verification. The 0.7 profiles include fixed and item layouts. The mdoc
+  presenter withholds `bsc` and `psc` from ordinary disclosure.
+- Issuance verifies signed issuer metadata and evaluates the signer and each
+  applicable issuer key set separately. The PDP proxy distinguishes `kid`,
+  JWK, certificate chains and mdoc IACAs. Verify key attestation and seed
+  commitments before accepting credentials.
+- Requests delivering secrets require encryption. Enforce the negotiated
+  response key on immediate, deferred and HTTP 202 responses. Signing service
+  failures stop issuance. OAuth errors expose the error code without the
+  server's free-form description.
+
+### Deployment
+
+- Set `ENGINE_METADATA_TYPE` to `prefer-signed`, `require-signed`,
+  `prefer-unsigned`, `require-unsigned` or `any`. Invalid values of this
+  setting, `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` and
+  `ENGINE_ALLOW_PLAINTEXT` stop server startup.
+- Server requests enforce bearer, session and DPoP binding. Session stores
+  preserve token lifetimes on rotation. An empty or corrupt file-backed
+  session store fails startup. Invitation replay protection keeps consumed
+  nonces until expiry. Malformed UTC expiry values and out-of-range TTLs fail closed.
+- MLS checks certificate-to-signer binding. The member API no longer takes
+  caller assertions of the signing key. Malformed base64url padding in
+  KeyPackages is refused.
+- See the [WMP review record](https://github.com/sirosfoundation/siros-wallet-core/blob/27032567c3b4a6794cec641f84189bdca235076d/CHANGELOG.md#wmp-changes-for-leif-johansson)
+  for the reconciliation history and outstanding protocol questions.
+
+### Rust API changes
+
+- Supply one `EvaluationEvidence` per `EvaluationRequest`. The host wire retains
+  `key_material` and `mdoc_iacas`. The new `RemoteWallet` interface requires
+  a matched request and an approved selection before signing.
+- Read PKCE material through `code_verifier()` and `code_challenge()`.
+  Handle the error returned by `wmp_core::invitation::unix_to_rfc3339`.
+- Match TS12 document registration on `Composed` or `Refused`. Use `content()`
+  for either document. PaSO owns payment claim path parsing.
+- ZKP statements expose read-only methods. Read a verified proof through
+  `statement()`, `results()` and `req_set()`, for example `verified.statement().system()`.
+- Use `AgeCheck::Bounds(Interval<Date>)` for date constraints. Construct a closed
+  interval with `Interval::between`. Read `earliest()`, `cutoff()` or the optional
+  interval returned by `dates()` on computed bounds.
+- Build with the [pinned toolchain](rust-toolchain.toml) and the committed locks.
+  The proving workspace has its own manifest and lockfile.
+
 ## [0.8.0] — 2026-12-02
 
 ### Added

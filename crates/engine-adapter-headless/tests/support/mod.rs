@@ -2,6 +2,8 @@
 //! The admin API test support: assemble a holder over temp paths and
 //! serve its router on an ephemeral port.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_adapter_headless::{admin_auth::DEFAULT_ADMIN_AUDIENCE, Holder, HolderConfig};
 
 const ADMIN_KEY: [u8; 32] = [0x42; 32];
@@ -15,7 +17,7 @@ pub fn admin_token(scope: &str) -> String {
 pub fn admin_token_for_audience(audience: &str, scope: &str) -> String {
     let key = serde_json::json!({
         "kty": "oct",
-        "k": siros_codec::base64url::encode(&ADMIN_KEY).into_string(),
+        "k": URL_SAFE_NO_PAD.encode(ADMIN_KEY),
         "alg": "HS256",
         "kid": "headless-holder-admin",
     })
@@ -57,7 +59,7 @@ pub async fn serve_admin_api_with_relay(relay_url: &str, relay_token: &str) -> S
     let config = HolderConfig {
         listen_addr: "127.0.0.1:0".to_owned(),
         api_addr: "127.0.0.1:0".to_owned(),
-        admin_auth_key: siros_codec::base64url::encode(&ADMIN_KEY).into_string(),
+        admin_auth_key: URL_SAFE_NO_PAD.encode(ADMIN_KEY),
         admin_audience: DEFAULT_ADMIN_AUDIENCE.to_owned(),
         store_path,
         wscd_path,
@@ -70,6 +72,14 @@ pub async fn serve_admin_api_with_relay(relay_url: &str, relay_token: &str) -> S
         engine_pdp_token: String::new(),
         seal_path,
         amr_factors: String::new(),
+        wording: engine_ports::Wording {
+            locales: vec!["en".into()],
+            sources: siros_testkit::render::Language::English
+                .sources()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        },
     };
     let holder = Holder::assemble(config)
         .await

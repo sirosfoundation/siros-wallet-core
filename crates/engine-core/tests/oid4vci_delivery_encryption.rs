@@ -133,6 +133,34 @@ fn issuer_metadata_plain_config(encryption: serde_json::Value) -> serde_json::Va
     })
 }
 
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
+/// The issuer's `credential_request_encryption` (OpenID4VCI 1.0 §12.2.4): the public half of
+/// [`request_key`]. A request that offers a response key is encrypted to it (§8.2).
+fn request_encryption() -> serde_json::Value {
+    serde_json::json!({
+        "jwks": {"keys": [{
+            "kty": "EC", "crv": "P-256",
+            "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+            "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+            "use": "enc", "kid": "1", "alg": "ECDH-ES"
+        }]},
+        "enc_values_supported": ["A256GCM"]
+    })
+}
+
 /// The scripted HTTP: dispatches by URL, recording the credential requests.
 struct ScriptedHttp {
     metadata: serde_json::Value,
@@ -151,7 +179,9 @@ impl HttpClient for ScriptedHttp {
         }
         let body = match request.url.as_str() {
             "https://issuer.example/.well-known/openid-credential-issuer" => {
-                self.metadata.to_string()
+                let mut metadata = self.metadata.clone();
+                metadata["credential_request_encryption"] = request_encryption();
+                metadata.to_string()
             }
             "https://as.example/.well-known/oauth-authorization-server" => serde_json::json!({
                 "issuer": "https://as.example",
@@ -194,6 +224,15 @@ impl ScriptedHttp {
     /// §7.3), plain otherwise.
     fn answer_credential(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
         let form = String::from_utf8_lossy(&request.body).into_owned();
+        // The request encrypted to the issuer's key (§8.2) opens with its private half.
+        let form = match form.starts_with('{') {
+            true => form,
+            false => String::from_utf8(
+                jose_rs::jwe::compact::decrypt_with_jwk(&request_key(), &form)
+                    .expect("the request opens with the issuer's key"),
+            )
+            .expect("the request is UTF-8"),
+        };
         self.credential_requests
             .lock()
             .expect("lock")
@@ -212,9 +251,22 @@ impl ScriptedHttp {
             serde_json::from_value(encryption["jwk"].clone()).expect("the offered jwk");
         let mut recipient = recipient;
         recipient.alg = Some("ECDH-ES".to_owned());
-        let plaintext = serde_json::json!({ "credential": "credential-jwt-1" })
-            .to_string()
-            .into_bytes();
+        let response = if self.metadata.get("batch_credential_issuance").is_some() {
+            serde_json::json!({
+                "credentials": [
+                    {"credential":"first", "auxiliary_data":[{"type":"local","opening":"A"}]},
+                    {"credential":"second","auxiliary_data":[{"type":"local","opening":"B"}]}
+                ],
+                "credential_metadata": {
+                    "display":[{"name":"Card","org.siros.secret_seed":"never in the view"}],
+                    "auxiliary_data":[{"type":"local","opening":"shared"}],
+                    "org.siros.secret_seed":{"org.example":"00112233445566778899aabbccddeeff"}
+                }
+            })
+        } else {
+            serde_json::json!({ "credential": "credential-jwt-1" })
+        };
+        let plaintext = response.to_string().into_bytes();
         let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
             &recipient,
             jose_rs::header::JoseHeader::for_jwe(
@@ -292,21 +344,33 @@ impl Pdp for TrustedPdp {
 struct MemKv(Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>);
 #[async_trait::async_trait]
 impl KeyValue for MemKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-        self.0.lock().ok()?.get(key).map(|value| KeyValueEntry {
-            value: value.clone(),
-            ttl_secs: None,
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok({
+            self.0
+                .lock()
+                .map_err(|e| engine_ports::KeyValueError(e.to_string()))?
+                .get(key)
+                .map(|value| KeyValueEntry {
+                    value: value.clone(),
+                    ttl_secs: None,
+                })
         })
     }
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         if let Ok(mut map) = self.0.lock() {
             map.insert(key.to_owned(), entry.value);
         }
+        Ok(())
     }
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         if let Ok(mut map) = self.0.lock() {
             map.remove(key);
         }
+        Ok(())
     }
 }
 
@@ -386,11 +450,15 @@ fn test_context_with_host(
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: false,
+            metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
         }),
-        peer,
+        events: peer,
         request_context: wmp_core::context::RequestContext::default(),
     };
     (ctx, http)
@@ -635,13 +703,27 @@ async fn a_per_credential_member_overrides_the_issuer_level() {
 /// (Credential Auxiliary Data 7.1); `false` otherwise, and the client
 /// may decline the key. It holds the pair it generated, so the decrypt
 /// ask (#59's client-held custody) opens the issuer's JWE on the host.
+#[derive(Default)]
 struct KeyAskHost {
+    received: Mutex<Vec<engine_ports::IssuanceReceipt>>,
     asks: Mutex<Vec<bool>>,
     private: Mutex<Option<jose_rs::jwk::Jwk>>,
 }
 
 #[async_trait::async_trait]
 impl Host for KeyAskHost {
+    fn receives_issuance(&self) -> bool {
+        true
+    }
+
+    async fn receive_issuance(
+        &self,
+        receipt: engine_ports::IssuanceReceipt,
+    ) -> Result<(), HostError> {
+        self.received.lock().unwrap().push(receipt);
+        Ok(())
+    }
+
     async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
         Ok(SignResult {
             signature: vec![1, 2, 3, 4],
@@ -752,10 +834,7 @@ async fn the_key_ask_carries_the_combined_required_flag() {
         },
     ];
     for case in cases {
-        let host = Arc::new(KeyAskHost {
-            asks: Mutex::new(Vec::new()),
-            private: Mutex::new(None),
-        });
+        let host = Arc::new(KeyAskHost::default());
         let (ctx, _http) = test_context_with_host(
             issuer_metadata_issuer_level(case.encryption, case.configuration),
             host.clone(),
@@ -815,4 +894,57 @@ async fn the_offered_response_key_follows_the_wallets_curve() {
         assert_eq!(offered["kty"], "EC", "{name}");
         assert_eq!(offered["crv"], crv, "{name}: the wallet's curve");
     }
+}
+
+/// OpenID4VCI §§8.3, E.1 and privatedata-spec §5A.2. A batch has one receipt, distinct
+/// openings and shared display sources that never include secret delivery members.
+#[tokio::test]
+async fn local_issuance_keeps_each_opening_with_its_credential() {
+    use serde_json::json;
+
+    let mut metadata = issuer_metadata_issuer_level(
+        json!({"alg_values_supported":["ECDH-ES"],"enc_values_supported":["A256GCM"],"encryption_required":true}),
+        json!({"format":"dc+sd-jwt","proof_types_supported":{"jwt":{}},
+            "credential_metadata":{"display":[{"name":"Degree","auxiliary_data":"private"}]}}),
+    );
+    metadata["batch_credential_issuance"] = json!({"batch_size":2});
+    metadata["display"] = json!([{"name":"School","auxiliary_data":"private"}]);
+    let host = Arc::new(KeyAskHost::default());
+    let (ctx, _) = test_context_with_host(metadata, host.clone());
+    Oid4vciFlow.start_flow(&ctx, &start_params()).await.unwrap();
+    let received = host.received.lock().unwrap();
+    let [receipt] = received.as_slice() else {
+        panic!("one delivery")
+    };
+    let [batch] = receipt.batches.as_slice() else {
+        panic!("one configuration")
+    };
+    let [a, b] = batch.credentials.as_slice() else {
+        panic!("both instances")
+    };
+    for (instance, data, opening) in [(a, "first", "A"), (b, "second", "B")] {
+        assert_eq!(instance.data, data);
+        assert_eq!(
+            instance.auxiliary_data.as_ref().unwrap()[0]["opening"],
+            opening
+        );
+    }
+    assert!(batch.protected.encrypted);
+    assert_eq!(
+        batch.protected.auxiliary_data.as_ref().unwrap()[0]["opening"],
+        "shared"
+    );
+    assert_eq!(
+        batch.protected.secret_seed.as_ref().unwrap()["org.example"],
+        "00112233445566778899aabbccddeeff"
+    );
+    let read = |source: &Option<String>| {
+        serde_json::from_str::<serde_json::Value>(source.as_ref().unwrap()).unwrap()
+    };
+    assert_eq!(read(&receipt.issuer_display), json!([{"name":"School"}]));
+    assert_eq!(
+        read(&batch.configuration),
+        json!({"display":[{"name":"Degree"}]})
+    );
+    assert_eq!(read(&batch.response), json!({"display":[{"name":"Card"}]}));
 }

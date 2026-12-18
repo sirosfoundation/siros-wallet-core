@@ -143,7 +143,7 @@ impl McpToolProfile {
 
     /// Threads the engine's live state the debug tools read (issue #236):
     /// the registration site passes the handles it holds — without one,
-    /// the tools answer [`UNAVAILABLE`] for every source, never a
+    /// the tools answer `"unavailable"` for every source, never a
     /// fabricated value.
     pub fn with_state(mut self, state: DebugState) -> Self {
         self.state = Some(state);

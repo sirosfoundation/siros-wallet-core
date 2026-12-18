@@ -1,9 +1,8 @@
 //! The host bridge: the server's `Host` port as WMP sub-flows — the #163
 //! bridge's `wmpTransport` piece, the F1 gap in `docs/engine-parity.md`.
 //!
-//! The engine core's flows ask their sub-flow questions through the
-//! [`engine_ports::Host`] port (sign, match, consent, tx_code,
-//! presentation, DPoP, attestation, the authorization navigation). On
+//! The issuance flow uses the [`engine_ports::Host`] port. OpenID4VP
+//! uses the profile's match and sign sub-flows (WMP OpenID4x §§3.2–3.3). On
 //! the standalone server the wallet is not in-process — it is the WMP
 //! client at the other end of the transport. The bridge turns each ask
 //! into a **child flow**: a `wmp.flow.start` for the ask's type, the
@@ -35,7 +34,6 @@ use wmp_core::methods::*;
 use wmp_core::peer::Peer;
 use wmp_core::profile::Profile;
 use wmp_core::types::Metadata;
-use wmp_core::version::VERSION;
 
 /// The Go engine's per-ask timeout bounds (the survey,
 /// `docs/engine-parity.md` §6): the sign ask 3 min, the presentation 3
@@ -77,7 +75,10 @@ pub mod ask {
 enum Outcome {
     /// The client's `wmp.flow.complete` result.
     Done(Box<RawValue>),
-    /// The client's `wmp.flow.error`.
+    /// The client's `wmp.flow.error` with `data.reason` `rejected`: the responder declined
+    /// (WMP Core §6.2; WMP OpenID4x §3.2.6).
+    Rejected,
+    /// The client's other `wmp.flow.error`.
     Failed(i64, String),
     /// The client's `wmp.flow.cancel` — the child stopped.
     Cancelled,
@@ -85,12 +86,20 @@ enum Outcome {
 
 /// The flow→session notes: which session each engine flow runs in, so the
 /// host bridge starts a flow's asks under the flow's own session. Recorded
-/// by the handler at the flow start (the start's `wmp.session_id`); the
-/// completion-side forget arrives with the OpenID4x translation (which
-/// owns the flow lifecycle events) — until then a cancelled flow's entry
-/// goes at its cancel.
+/// by the handler at flow start. A presentation removes its note at
+/// every terminal outcome, including cancellation.
 #[derive(Default)]
-pub struct FlowSessions(std::sync::Mutex<rustc_hash::FxHashMap<String, String>>);
+pub struct FlowSessions {
+    notes: Mutex<FxHashMap<String, rustc_hash::FxHashSet<String>>>,
+    pub(crate) presentations:
+        parking_lot::Mutex<FxHashMap<(String, String), crate::presentation::Live>>,
+}
+
+impl wmp_core::sessionservice::SessionExpirer for FlowSessions {
+    fn on_session_expire(&self, session: &wmp_core::session::Session) {
+        self.close(&session.id);
+    }
+}
 
 impl FlowSessions {
     /// An empty note.
@@ -102,26 +111,63 @@ impl FlowSessions {
     /// flow whose note silently did not happen would run its asks under
     /// no session — the caller refuses the start instead.
     pub fn note(&self, flow_id: &str, session_id: &str) -> Result<(), crate::PoisonedLock> {
-        let mut sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
-        sessions.insert(flow_id.to_owned(), session_id.to_owned());
+        let mut sessions = self.notes.lock().map_err(|_| crate::PoisonedLock)?;
+        sessions
+            .entry(flow_id.to_owned())
+            .or_default()
+            .insert(session_id.to_owned());
         Ok(())
     }
 
     /// Forgets a flow (its cancel). A poisoned map refuses (issue #295):
     /// the caller names the leftover note — a leak, not a broken flow.
     pub fn forget(&self, flow_id: &str) -> Result<(), crate::PoisonedLock> {
-        let mut sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
+        let mut sessions = self.notes.lock().map_err(|_| crate::PoisonedLock)?;
         sessions.remove(flow_id);
         Ok(())
     }
 
-    /// The flow's session, when it was noted. A poisoned map refuses
+    /// Remove only one session's note (WMP Core §6.2).
+    pub(crate) fn forget_in(
+        &self,
+        flow_id: &str,
+        session: &str,
+    ) -> Result<(), crate::PoisonedLock> {
+        let mut sessions = self.notes.lock().map_err(|_| crate::PoisonedLock)?;
+        if let Some(entries) = sessions.get_mut(flow_id) {
+            entries.remove(session);
+            if entries.is_empty() {
+                sessions.remove(flow_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// End the session's active presentations on close or expiry. Dropping
+    /// the senders cancels the waits and releases any child routes (§6.2).
+    pub(crate) fn close(&self, session: &str) {
+        self.presentations.lock().retain(|(id, _), _| id != session);
+        if let Ok(mut notes) = self.notes.lock() {
+            notes.retain(|_, entries| {
+                entries.remove(session);
+                !entries.is_empty()
+            });
+        } else {
+            eprintln!("engine-server: flow session notes could not be released");
+        }
+    }
+
+    /// The flow's session, when unambiguous. A poisoned map refuses
     /// (issue #295): an unreadable note never silently reads as "no
     /// session" — the ask would leave under the empty key and the client
     /// could not group it.
     pub fn session_of(&self, flow_id: &str) -> Result<Option<String>, crate::PoisonedLock> {
-        let sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
-        Ok(sessions.get(flow_id).cloned())
+        let sessions = self.notes.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(sessions
+            .get(flow_id)
+            .filter(|entries| entries.len() == 1)
+            .and_then(|entries| entries.iter().next())
+            .cloned())
     }
 }
 
@@ -135,6 +181,19 @@ struct Pending {
     /// so the completion routes to this bridge.
     #[allow(dead_code)]
     claim: wmp_core::profile::Claim,
+}
+
+impl Pending {
+    /// The registry compares the session id. Require both the resolved
+    /// session and its authenticated principal to match (WMP Core §8.7.1).
+    fn owned_by(&self, ctx: &RequestContext) -> bool {
+        ctx.session
+            .as_ref()
+            .is_some_and(|session| session.owned_by(&self.owner))
+            && ctx.principal.as_ref().is_some_and(|principal| {
+                principal.is_authenticated() && principal.key() == self.owner
+            })
+    }
 }
 
 /// The host bridge: the asks as child flows, the completions routed.
@@ -244,7 +303,7 @@ impl WmpHostBridge {
         // own complete, not a reply to this message.
         let start = FlowStartParams {
             wmp: Metadata {
-                version: VERSION.to_string(),
+                version: wmp_core::profile::PeerContext::version_for(self.peer.as_ref(), session),
                 session_id: session.to_owned(),
                 ..Metadata::default()
             },
@@ -268,36 +327,23 @@ impl WmpHostBridge {
             return Err(HostBridgeError::Send);
         }
 
-        // The wait. A timeout cancels the child (the client is told), a
-        // completion resolves, an error or cancel refuses.
+        // Also release the route and notify the wallet if the parent is
+        // cancelled while this request is waiting (WMP Core §6.2).
+        let _waiting = Waiting {
+            bridge: self,
+            ctx,
+            wmp: start_wmp,
+            child,
+        };
         match tokio::time::timeout(timeout, receiver).await {
             Ok(Ok(Outcome::Done(result))) => Ok(result),
+            Ok(Ok(Outcome::Rejected)) => Err(HostBridgeError::Rejected),
             Ok(Ok(Outcome::Failed(code, message))) => {
                 Err(HostBridgeError::Failed { code, message })
             }
             Ok(Ok(Outcome::Cancelled)) => Err(HostBridgeError::Cancelled),
             Ok(Err(_lost)) => Err(HostBridgeError::Send),
-            Err(_elapsed) => {
-                // The timeout: cancel the child, then report. The claim
-                // ends when the cancel's delivery drops the pending.
-                let cancel = FlowCancelParams {
-                    wmp: start_wmp,
-                    flow_id: child.clone(),
-                    reason: "the ask timed out".to_owned(),
-                };
-                // The failed cancel notify is named, never dropped
-                // (issue #295): the client must hear the ask is off, and
-                // a dropped notify leaves it rendering an ask that will
-                // never resolve. The ask still answers Timeout to its
-                // caller — the wait is over either way.
-                if let Err(err) = self.peer.notify(ctx, METHOD_FLOW_CANCEL, &cancel) {
-                    eprintln!(
-                        "engine-server: the timeout cancel for child flow {child} could not \
-                         be sent ({err}); the client is not told the ask is off"
-                    );
-                }
-                Err(HostBridgeError::Timeout)
-            }
+            Err(_elapsed) => Err(HostBridgeError::Timeout),
         }
     }
 
@@ -314,7 +360,7 @@ impl WmpHostBridge {
     ) -> Result<(), HandlerError> {
         let params = FlowProgressParams {
             wmp: Metadata {
-                version: VERSION.to_string(),
+                version: wmp_core::profile::PeerContext::version_for(self.peer.as_ref(), session),
                 session_id: session.to_owned(),
                 ..Metadata::default()
             },
@@ -338,38 +384,66 @@ impl WmpHostBridge {
         Ok(pending.remove(child))
     }
 
-    /// Whether `ctx` is the principal that owns the session whose child
-    /// route was claimed. Foreign, anonymous and unknown callers all fail
-    /// closed without consuming the pending answer.
+    /// WMP Core §8.7.1 also applies to a claimed child route.
     fn owns_child(&self, ctx: &RequestContext, child: &str) -> bool {
-        let Ok(pending) = self.pending.lock() else {
-            return false;
-        };
-        let Some(owner) = pending.get(child).map(|entry| &entry.owner) else {
-            return false;
-        };
-        ctx.principal
-            .as_ref()
-            .is_some_and(|principal| principal.is_authenticated() && &principal.key() == owner)
+        self.pending
+            .lock()
+            .is_ok_and(|pending| pending.get(child).is_some_and(|ask| ask.owned_by(ctx)))
     }
 
-    /// Delivers an outcome to the pending ask for `child`, but only from
-    /// the creating session's owner. A forged outcome leaves the genuine
-    /// pending answer untouched. A completion for an ask nobody waits for
-    /// (a late answer, a cancel after the timeout) is dropped.
-    fn deliver(&self, ctx: &RequestContext, child: &str, outcome: Outcome) {
-        if !self.owns_child(ctx, child) {
+    /// Check ownership and consume the route under the same lock. A late
+    /// or foreign reply leaves any genuine answer pending (WMP Core §8.7.1).
+    fn deliver(&self, ctx: &RequestContext, child: &str, outcome: Outcome) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            eprintln!("engine-server: the host bridge's pending map is poisoned");
+            return false;
+        };
+        if !pending.get(child).is_some_and(|ask| ask.owned_by(ctx)) {
+            return false;
+        }
+        let ask = pending.remove(child);
+        drop(pending);
+        ask.is_some_and(|ask| ask.sender.send(outcome).is_ok())
+    }
+}
+
+/// A child waiting on its parent. A terminal child message has taken
+/// the route already. A timeout or parent cancellation still owns it.
+struct Waiting<'a> {
+    bridge: &'a WmpHostBridge,
+    ctx: &'a RequestContext,
+    wmp: Metadata,
+    child: String,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        match self.bridge.take(&self.child) {
+            Ok(None) => return,
+            Err(crate::PoisonedLock) => {
+                eprintln!("engine-server: a child route could not be released");
+                return;
+            }
+            Ok(Some(_)) => {}
+        }
+        // A closed session has released its outbox (WMP Core §4.3).
+        // It has no client to notify or log to recreate.
+        if self.ctx.session.is_some()
+            && matches!(self.bridge.peer.session(&self.wmp.session_id), Ok(None))
+        {
             return;
         }
-        match self.take(child) {
-            Ok(Some(pending)) => {
-                let _ = pending.sender.send(outcome);
-            }
-            Ok(None) => {}
-            Err(crate::PoisonedLock) => eprintln!(
-                "engine-server: the host bridge's pending map is poisoned; the outcome for \
-                 child flow {child} was dropped"
-            ),
+        let cancel = FlowCancelParams {
+            wmp: self.wmp.clone(),
+            flow_id: self.child.clone(),
+            reason: "no_longer_needed".to_owned(),
+        };
+        if let Err(err) = self
+            .bridge
+            .peer
+            .notify(self.ctx, METHOD_FLOW_CANCEL, &cancel)
+        {
+            eprintln!("engine-server: could not send child flow cancellation ({err})");
         }
     }
 }
@@ -399,9 +473,14 @@ impl Profile for WmpHostBridge {
         self.deliver(ctx, &params.flow_id, outcome);
     }
 
-    /// The child flow's error: the ask's refusal.
+    /// The child flow's error: the responder's decline when `data.reason` is `rejected` (WMP
+    /// Core §6.2: "The responder declined the flow"), else the ask's failure.
     fn handle_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
-        let outcome = Outcome::Failed(params.code, params.message.clone());
+        let outcome = if rejected(params) {
+            Outcome::Rejected
+        } else {
+            Outcome::Failed(params.code, params.message.clone())
+        };
         self.deliver(ctx, &params.flow_id, outcome);
     }
 
@@ -413,8 +492,7 @@ impl Profile for WmpHostBridge {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<bool, HandlerError> {
-        self.deliver(ctx, &params.flow_id, Outcome::Cancelled);
-        Ok(true)
+        Ok(self.deliver(ctx, &params.flow_id, Outcome::Cancelled))
     }
 
     /// Child actions are not host answers. Keep the previous method refusal
@@ -439,6 +517,23 @@ impl Profile for WmpHostBridge {
     }
 }
 
+/// Whether a child flow's error is the responder's decline: its `data` is an object whose
+/// `reason` is `rejected` (WMP Core §6.2's well-known reasons). Data that is no such object is
+/// a failure.
+fn rejected(params: &FlowErrorParams) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Reason<'a> {
+        #[serde(borrow)]
+        reason: Option<std::borrow::Cow<'a, str>>,
+    }
+    params
+        .data
+        .as_deref()
+        .and_then(|data| serde_json::from_str::<Reason<'_>>(data.get()).ok())
+        .and_then(|data| data.reason)
+        .is_some_and(|reason| reason == "rejected")
+}
+
 /// Why an ask could not be answered.
 #[derive(Debug, thiserror::Error)]
 pub enum HostBridgeError {
@@ -448,6 +543,9 @@ pub enum HostBridgeError {
     /// The start could not be sent.
     #[error("the ask could not be sent")]
     Send,
+    /// The client declined the ask: its error's `data.reason` is `rejected`.
+    #[error("the ask was declined")]
+    Rejected,
     /// The client refused the ask.
     #[error("the ask was refused: {code} {message}")]
     Failed {
@@ -478,6 +576,7 @@ impl HostBridgeError {
         match self {
             Self::Invalid(reason) => engine_ports::HostError::Cannot(reason),
             Self::Send => engine_ports::HostError::Cannot("the ask could not be sent".to_owned()),
+            Self::Rejected => engine_ports::HostError::Declined,
             Self::Failed { code, message } => {
                 engine_ports::HostError::Cannot(format!("the ask was refused: {code} {message}"))
             }

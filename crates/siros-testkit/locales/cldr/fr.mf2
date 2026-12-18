@@ -1,0 +1,1155 @@
+# The formats of fr from CLDR 49.0.0 (unicode-org/cldr-json), written by siros-cldr.
+@locale fr
+@dir ltr
+---
+
+[number]
+digits = 0123456789
+decimal = ,
+group =  
+minus = -
+plus = +
+percent = {0} %
+grouping = 1
+groups = 3
+plural.cardinal =
+  one: i >= 0 and i <= 1
+  many: e = 0 and i != 0 and i % 1000000 = 0 and v = 0 or not (e >= 0 and e <= 5)
+plural.ordinal =
+  one: t = 0 and i = 1
+
+[tables]
+currency.digits =
+  * 2
+  AFN 0
+  ALL 0
+  AMD 2
+  BHD 3
+  BIF 0
+  BYN 2
+  CAD 2
+  CHF 2
+  CLF 4
+  CLP 0
+  COP 0
+  CRC 2
+  CZK 2
+  DJF 0
+  DKK 2
+  GNF 0
+  GYD 2
+  HUF 0
+  IDR 0
+  IQD 0
+  IRR 0
+  ISK 0
+  JOD 3
+  JPY 0
+  KMF 0
+  KPW 0
+  KRW 0
+  KWD 3
+  LAK 0
+  LBP 0
+  LYD 3
+  MGA 0
+  MMK 0
+  MNT 2
+  MRU 2
+  MUR 2
+  NOK 2
+  OMR 3
+  PKR 2
+  PYG 0
+  RSD 2
+  RWF 0
+  SEK 2
+  SLE 2
+  SOS 0
+  SYP 0
+  TND 3
+  TWD 2
+  TZS 2
+  UGX 0
+  UYI 0
+  UYW 4
+  UZS 2
+  VND 0
+  VUV 0
+  XAD 2
+  XAF 0
+  XAU 2
+  XOF 0
+  XPF 0
+  YER 0
+currency.symbol =
+  ARS $AR
+  AUD $AU
+  BMD $BM
+  BND $BN
+  BRL R$
+  BZD $BZ
+  CAD $CA
+  CHF CHF
+  CLP $CL
+  CNY CNY
+  COP $CO
+  EUR €
+  FJD $FJ
+  FKP £FK
+  GBP £GB
+  GIP £GI
+  HKD HKD
+  ILS ₪
+  INR ₹
+  JPY JPY
+  KRW ₩
+  LBP £LB
+  MXN $MX
+  NAD $NA
+  NZD $NZ
+  PHP PHP
+  SBD $SB
+  SGD $SG
+  SRD $SR
+  TTD $TT
+  TWD TWD
+  USD $US
+  UYU $UY
+  VND ₫
+  WST $WS
+  XAF FCFA
+  XCD XCD
+  XCG Cg.
+  XOF F CFA
+  XPF FCFP
+  XXX ¤
+currency.symbol.tight =
+  ARS $AR
+  AUD $AU
+  BMD $BM
+  BND $BN
+  BRL R$
+  BZD $BZ
+  CAD $CA
+  CHF CHF
+  CLP $CL
+  CNY CNY
+  COP $CO
+  EUR €
+  FJD $FJ
+  FKP £FK
+  GBP £GB
+  GIP £GI
+  HKD HKD
+  ILS ₪
+  INR ₹
+  JPY JPY
+  KRW ₩
+  LBP £LB
+  MXN $MX
+  NAD $NA
+  NZD $NZ
+  PHP PHP
+  SBD $SB
+  SGD $SG
+  SRD $SR
+  TTD $TT
+  TWD TWD
+  USD $US
+  UYU $UY
+  VND ₫
+  WST $WS
+  XAF FCFA
+  XCD XCD
+  XCG Cg.
+  XOF F CFA
+  XPF FCFP
+  XXX ¤
+currency.narrow =
+  AFN ؋
+  AMD ֏
+  AOA Kz
+  ARS $
+  AUD $
+  AZN ₼
+  BAM KM
+  BBD $
+  BDT ৳
+  BMD $
+  BND $
+  BOB Bs
+  BRL R$
+  BSD $
+  BWP P
+  BYN р.
+  BZD $
+  CAD $
+  CHF fr.
+  CLP $
+  CNY ¥
+  COP $
+  CRC ₡
+  CUP $
+  CZK Kč
+  DKK kr
+  DOP $
+  EGP £E
+  EUR €
+  FJD $
+  FKP £
+  GBP £
+  GEL ₾
+  GHS GH₵
+  GIP £
+  GNF FG
+  GTQ Q
+  GYD $
+  HKD $
+  HNL L
+  HUF Ft
+  IDR Rp
+  ILS ₪
+  INR ₹
+  ISK kr
+  JMD $
+  JPY ¥
+  KGS ⃀
+  KHR ៛
+  KMF FC
+  KPW ₩
+  KRW ₩
+  KYD $
+  KZT ₸
+  LAK ₭
+  LBP £L
+  LKR Rs
+  LRD $
+  MGA Ar
+  MMK K
+  MNT ₮
+  MUR Rs
+  MXN $
+  MYR RM
+  NAD $
+  NGN ₦
+  NIO $C
+  NOK kr
+  NPR Rs
+  NZD $
+  PHP ₱
+  PKR Rs
+  PLN zł
+  PYG ₲
+  RON L
+  RUB ₽
+  RWF FR
+  SBD $
+  SEK kr
+  SGD $
+  SHP £
+  SRD $
+  SSP £
+  STN Db
+  SYP £
+  THB ฿
+  TOP $T
+  TRY ₺
+  TTD $
+  TWD NT$
+  UAH ₴
+  USD $
+  UYU $
+  VND ₫
+  WST $WS
+  XAF FCFA
+  XCD $
+  XCG Cg.
+  XOF F CFA
+  XPF FCFP
+  XXX ¤
+  ZAR R
+  ZMW Kw
+currency.narrow.tight =
+  AFN ؋
+  AMD ֏
+  AOA Kz
+  ARS $
+  AUD $
+  AZN ₼
+  BAM KM
+  BBD $
+  BDT ৳
+  BMD $
+  BND $
+  BOB Bs
+  BRL R$
+  BSD $
+  BWP P
+  BYN р.
+  BZD $
+  CAD $
+  CHF fr.
+  CLP $
+  CNY ¥
+  COP $
+  CRC ₡
+  CUP $
+  CZK Kč
+  DKK kr
+  DOP $
+  EGP £E
+  EUR €
+  FJD $
+  FKP £
+  GBP £
+  GEL ₾
+  GHS GH₵
+  GIP £
+  GNF FG
+  GTQ Q
+  GYD $
+  HKD $
+  HNL L
+  HUF Ft
+  IDR Rp
+  ILS ₪
+  INR ₹
+  ISK kr
+  JMD $
+  JPY ¥
+  KGS ⃀
+  KHR ៛
+  KMF FC
+  KPW ₩
+  KRW ₩
+  KYD $
+  KZT ₸
+  LAK ₭
+  LBP £L
+  LKR Rs
+  LRD $
+  MGA Ar
+  MMK K
+  MNT ₮
+  MUR Rs
+  MXN $
+  MYR RM
+  NAD $
+  NGN ₦
+  NIO $C
+  NOK kr
+  NPR Rs
+  NZD $
+  PHP ₱
+  PKR Rs
+  PLN zł
+  PYG ₲
+  RON L
+  RUB ₽
+  RWF FR
+  SBD $
+  SEK kr
+  SGD $
+  SHP £
+  SRD $
+  SSP £
+  STN Db
+  SYP £
+  THB ฿
+  TOP $T
+  TRY ₺
+  TTD $
+  TWD NT$
+  UAH ₴
+  USD $
+  UYU $
+  VND ₫
+  WST $WS
+  XAF FCFA
+  XCD $
+  XCG Cg.
+  XOF F CFA
+  XPF FCFP
+  XXX ¤
+  ZAR R
+  ZMW Kw
+currency.name.one =
+  AED dirham des Émirats arabes unis
+  AFN afghani afghan
+  ALL lek albanais
+  AMD dram arménien
+  AOA kwanza angolais
+  ARS peso argentin
+  AUD dollar australien
+  AWG florin arubais
+  AZN manat azéri
+  BAM mark convertible bosniaque
+  BBD dollar barbadien
+  BDT taka bangladeshi
+  BHD dinar bahreïni
+  BIF franc burundais
+  BMD dollar bermudien
+  BND dollar brunéien
+  BOB boliviano bolivien
+  BOV mvdol bolivien
+  BRL réal brésilien
+  BSD dollar bahaméen
+  BTN ngultrum bouthanais
+  BWP pula botswanais
+  BYN rouble biélorusse
+  BZD dollar bélizéen
+  CAD dollar canadien
+  CDF franc congolais
+  CHE euro WIR
+  CHF franc suisse
+  CHW franc WIR
+  CLF unité d’investissement chilienne
+  CLP peso chilien
+  CNY yuan renminbi chinois
+  COP peso colombien
+  COU unité de valeur réelle colombienne
+  CRC colón costaricain
+  CUP peso cubain
+  CVE escudo capverdien
+  CZK couronne tchèque
+  DJF franc djiboutien
+  DKK couronne danoise
+  DOP peso dominicain
+  DZD dinar algérien
+  EGP livre égyptienne
+  ERN nafka érythréen
+  ETB birr éthiopien
+  EUR euro
+  FJD dollar fidjien
+  FKP livre des îles Malouines
+  GBP livre sterling
+  GEL lari géorgien
+  GHS cédi ghanéen
+  GIP livre de Gibraltar
+  GMD dalasi gambien
+  GNF franc guinéen
+  GTQ quetzal guatémaltèque
+  GYD dollar du Guyana
+  HKD dollar de Hong Kong
+  HNL lempira hondurien
+  HTG gourde haïtienne
+  HUF forint hongrois
+  IDR roupie indonésienne
+  ILS nouveau shekel israélien
+  INR roupie indienne
+  IQD dinar irakien
+  IRR riyal iranien
+  ISK couronne islandaise
+  JMD dollar jamaïcain
+  JOD dinar jordanien
+  JPY yen japonais
+  KES shilling kényan
+  KGS som kirghize
+  KHR riel cambodgien
+  KMF franc comorien
+  KPW won nord-coréen
+  KRW won sud-coréen
+  KWD dinar koweïtien
+  KYD dollar des îles Caïmans
+  KZT tenge kazakh
+  LAK kip laotien
+  LBP livre libanaise
+  LKR roupie srilankaise
+  LRD dollar libérien
+  LSL loti lesothan
+  LYD dinar libyen
+  MAD dirham marocain
+  MDL leu moldave
+  MGA ariary malgache
+  MKD denar macédonien
+  MMK kyat myanmarais
+  MNT tugrik mongol
+  MOP pataca macanaise
+  MRU ouguiya mauritanien
+  MUR roupie mauricienne
+  MVR rufiyaa maldivienne
+  MWK kwacha malawite
+  MXN peso mexicain
+  MXV unité de conversion mexicaine (UDI)
+  MYR ringgit malais
+  MZN metical mozambicain
+  NAD dollar namibien
+  NGN naira nigérian
+  NIO córdoba oro nicaraguayen
+  NOK couronne norvégienne
+  NPR roupie népalaise
+  NZD dollar néo-zélandais
+  OMR riyal omanais
+  PAB balboa panaméen
+  PEN sol péruvien
+  PGK kina papouan-néo-guinéen
+  PHP peso philippin
+  PKR roupie pakistanaise
+  PLN zloty polonais
+  PYG guaraní paraguayen
+  QAR riyal qatari
+  RON leu roumain
+  RSD dinar serbe
+  RUB rouble russe
+  RWF franc rwandais
+  SAR riyal saoudien
+  SBD dollar des îles Salomon
+  SCR roupie des Seychelles
+  SDG livre soudanaise
+  SEK couronne suédoise
+  SGD dollar de Singapour
+  SHP livre de Sainte-Hélène
+  SLE leone sierra-léonais
+  SOS shilling somalien
+  SRD dollar surinamais
+  SSP livre sud-soudanaise
+  STN dobra santoméen
+  SVC colón salvadorien
+  SYP livre syrienne
+  SZL lilangeni swazi
+  THB baht thaïlandais
+  TJS somoni tadjik
+  TMT nouveau manat turkmène
+  TND dinar tunisien
+  TOP pa’anga tongan
+  TRY livre turque
+  TTD dollar de Trinité-et-Tobago
+  TWD nouveau dollar taïwanais
+  TZS shilling tanzanien
+  UAH hryvnia ukrainienne
+  UGX shilling ougandais
+  USD dollar des États-Unis
+  USN dollar des États-Unis (jour suivant)
+  UYI peso uruguayen (unités indexées)
+  UYU peso uruguayen
+  UZS sum ouzbek
+  VES bolivar vénézuélien
+  VND dông vietnamien
+  VUV vatu vanuatuan
+  WST tala samoan
+  XAF franc CFA (BEAC)
+  XAG once troy d’argent
+  XAU once troy d’or
+  XBA unité composée européenne (EURCO)
+  XBB unité monétaire européenne (UME–6)
+  XBC unité de compte 9 européenne (UEC–9)
+  XBD unité de compte 17 européenne (UEC–17)
+  XCD dollar des Caraïbes orientales
+  XCG florin caribéen
+  XDR droit de tirage spécial
+  XOF franc CFA (BCEAO)
+  XPD once troy de palladium
+  XPF franc CFP
+  XPT once troy de platine
+  XTS (devise de test)
+  XXX devise inconnue
+  YER riyal yéménite
+  ZAR rand sud-africain
+  ZMW kwacha zambien
+currency.name.other =
+  AED dirhams des Émirats arabes unis
+  AFN afghanis afghan
+  ALL leks albanais
+  AMD drams arméniens
+  AOA kwanzas angolais
+  ARS pesos argentins
+  AUD dollars australiens
+  AWG florins arubais
+  AZN manats azéris
+  BAM marks convertibles bosniaques
+  BBD dollars barbadiens
+  BDT takas bangladeshis
+  BHD dinars bahreïnis
+  BIF francs burundais
+  BMD dollars bermudiens
+  BND dollars brunéiens
+  BOB bolivianos boliviens
+  BOV mvdols boliviens
+  BRL réals brésiliens
+  BSD dollars bahaméens
+  BTN ngultrums bouthanais
+  BWP pulas botswanais
+  BYN roubles biélorusses
+  BZD dollars bélizéens
+  CAD dollars canadiens
+  CDF francs congolais
+  CHE euros WIR
+  CHF francs suisses
+  CHW francs WIR
+  CLF unités d’investissement chiliennes
+  CLP pesos chiliens
+  CNY yuans renminbi chinois
+  COP pesos colombiens
+  COU unités de valeur réelle colombiennes
+  CRC colóns costaricains
+  CUP pesos cubains
+  CVE escudos capverdiens
+  CZK couronnes tchèques
+  DJF francs djiboutiens
+  DKK couronnes danoises
+  DOP pesos dominicains
+  DZD dinars algériens
+  EGP livres égyptiennes
+  ERN nafkas érythréens
+  ETB birrs éthiopiens
+  EUR euros
+  FJD dollars fidjiens
+  FKP livres des îles Malouines
+  GBP livres sterling
+  GEL lari géorgiens
+  GHS cédis ghanéens
+  GIP livres de Gibraltar
+  GMD dalasis gambiens
+  GNF francs guinéens
+  GTQ quetzals guatémaltèques
+  GYD dollars du Guyana
+  HKD dollars de Hong Kong
+  HNL lempiras honduriens
+  HTG gourdes haïtiennes
+  HUF forints hongrois
+  IDR roupies indonésiennes
+  ILS nouveaux shekels israéliens
+  INR roupies indiennes
+  IQD dinars irakiens
+  IRR riyals iraniens
+  ISK couronnes islandaises
+  JMD dollars jamaïcains
+  JOD dinars jordaniens
+  JPY yens japonais
+  KES shillings kényans
+  KGS soms kirghizes
+  KHR riels cambodgiens
+  KMF francs comoriens
+  KPW wons nord-coréens
+  KRW wons sud-coréens
+  KWD dinar koweïtiens
+  KYD dollars des îles Caïmans
+  KZT tenges kazakhs
+  LAK kips laotiens
+  LBP livres libanaises
+  LKR roupies srilankaises
+  LRD dollars libériens
+  LSL maloti lesothans
+  LYD dinars libyens
+  MAD dirhams marocains
+  MDL leus moldaves
+  MGA ariarys malgaches
+  MKD denars macédoniens
+  MMK kyats myanmarais
+  MNT tugriks mongols
+  MOP patacas macanaises
+  MRU ouguiyas mauritaniens
+  MUR roupies mauriciennes
+  MVR rufiyaas maldiviennes
+  MWK kwachas malawites
+  MXN pesos mexicains
+  MXV unités de conversion mexicaines (UDI)
+  MYR ringgits malais
+  MZN meticais mozambicains
+  NAD dollars namibiens
+  NGN nairas nigérians
+  NIO córdobas oro nicaraguayens
+  NOK couronnes norvégiennes
+  NPR roupies népalaises
+  NZD dollars néo-zélandais
+  OMR riyals omanis
+  PAB balboas panaméens
+  PEN sols péruviens
+  PGK kinas papouan-néo-guinéens
+  PHP pesos philippins
+  PKR roupies pakistanaises
+  PLN zlotys polonais
+  PYG guaranís paraguayens
+  QAR riyals qataris
+  RON lei roumains
+  RSD dinars serbes
+  RUB roubles russes
+  RWF francs rwandais
+  SAR riyals saoudiens
+  SBD dollars des îles Salomon
+  SCR roupies des Seychelles
+  SDG livres soudanaises
+  SEK couronnes suédoises
+  SGD dollars de Singapour
+  SHP livres de Sainte-Hélène
+  SLE leones sierra-léonais
+  SOS shillings somaliens
+  SRD dollars surinamais
+  SSP livres sud-soudanaises
+  STN dobras santoméens
+  SVC colóns salvadoriens
+  SYP livres syriennes
+  SZL lilangenis swazis
+  THB bahts thaïlandais
+  TJS somonis tadjiks
+  TMT nouveaux manats turkmènes
+  TND dinars tunisiens
+  TOP pa’angas tongans
+  TRY livres turques
+  TTD dollars de Trinité-et-Tobago
+  TWD nouveaux dollars taïwanais
+  TZS shillings tanzaniens
+  UAH hryvnias ukrainiennes
+  UGX shillings ougandais
+  USD dollars des États-Unis
+  USN dollars des États-Unis (jour suivant)
+  UYI pesos uruguayen (unités indexées)
+  UYU pesos uruguayens
+  UZS sums ouzbeks
+  VES bolivars vénézuéliens
+  VND dôngs vietnamiens
+  VUV vatus vanuatuans
+  WST talas samoans
+  XAF francs CFA (BEAC)
+  XAG onces troy d’argent
+  XAU onces troy d’or
+  XBA unités composées européennes (EURCO)
+  XBB unités monétaires européennes (UME–6)
+  XBC unités de compte 9 européennes (UEC–9)
+  XBD unités de compte 17 européennes (UEC–17)
+  XCD dollars des Caraïbes orientales
+  XCG florins caribéens
+  XDR droits de tirage spéciaux
+  XOF francs CFA (BCEAO)
+  XPD onces troy de palladium
+  XPF francs CFP
+  XPT onces troy de platine
+  XTS (devises de test)
+  XXX devises inconnues
+  YER riyals yéménites
+  ZAR rands sud-africains
+  ZMW kwachas zambiens
+  ZWG or du Zimbabwe
+months.wide =
+  1 janvier
+  2 février
+  3 mars
+  4 avril
+  5 mai
+  6 juin
+  7 juillet
+  8 août
+  9 septembre
+  10 octobre
+  11 novembre
+  12 décembre
+months.abbreviated =
+  1 janv.
+  2 févr.
+  3 mars
+  4 avr.
+  5 mai
+  6 juin
+  7 juil.
+  8 août
+  9 sept.
+  10 oct.
+  11 nov.
+  12 déc.
+days.wide =
+  1 lundi
+  2 mardi
+  3 mercredi
+  4 jeudi
+  5 vendredi
+  6 samedi
+  7 dimanche
+days.abbreviated =
+  1 lun.
+  2 mar.
+  3 mer.
+  4 jeu.
+  5 ven.
+  6 sam.
+  7 dim.
+periods =
+  0 AM
+  1 PM
+eras =
+  0 av. J.-C.
+  1 ap. J.-C.
+
+[formats.currency]
+of = amount
+default = amount
+option.currencyDisplay = symbol narrowSymbol code name never
+option.currencySign = standard accounting
+option.useGrouping = auto always never min2
+option.fractionDigits = auto :number=maximumFractionDigits
+option.trailingZeroDisplay = auto stripIfInteger
+option.roundingPriority = auto morePrecision lessPrecision
+option.roundingMode = halfExpand ceil floor expand trunc halfCeil halfFloor halfTrunc halfEven
+reads = decimal
+field.currency = currency_code
+optional.minimumIntegerDigits = :number
+optional.minimumSignificantDigits = :number
+optional.maximumSignificantDigits = :number
+optional.roundingIncrement = :number
+inherits = currencyDisplay currencySign useGrouping fractionDigits trailingZeroDisplay roundingPriority roundingMode currency minimumIntegerDigits minimumSignificantDigits maximumSignificantDigits roundingIncrement
+let =
+  digits = if(fractionDigits = 'auto', currency.digits[currency] else currency.digits['*'], fractionDigits)
+  symbol = currency.symbol[currency] else currency
+  narrow = currency.narrow[currency] else currency
+  name_other = currency.name.other[currency] else currency
+  name_one = currency.name.one[currency] else name_other
+  polarity = if(number < 0, 'negative', 'positive')
+message =
+  .input {$currencyDisplay :string}
+  .input {$currencySign :string}
+  .input {$polarity :string}
+  .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits useGrouping=$useGrouping trailingZeroDisplay=$trailingZeroDisplay roundingPriority=$roundingPriority roundingMode=$roundingMode minimumIntegerDigits=$minimumIntegerDigits minimumSignificantDigits=$minimumSignificantDigits maximumSignificantDigits=$maximumSignificantDigits roundingIncrement=$roundingIncrement}
+  .local $int = {$n :number siros:part=integer}
+  .local $frac = {$n :number siros:part=fraction}
+  .match $currencyDisplay $currencySign $polarity $n
+  narrowSymbol accounting negative * {{({$int}{$frac} {$narrow})}}
+  narrowSymbol * * * {{{$n} {$narrow}}}
+  code accounting negative * {{({$int}{$frac} {$currency})}}
+  code * * * {{{$n} {$currency}}}
+  name * * one {{{$n} {$name_one}}}
+  name * * * {{{$n} {$name_other}}}
+  never accounting negative * {{({$int}{$frac})}}
+  never * * * {{{$n}}}
+  * accounting negative * {{({$int}{$frac} {$symbol})}}
+  * * * * {{{$n} {$symbol}}}
+
+[formats.date]
+of = date_time
+default = date
+option.fields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
+option.length = medium short long
+reads = date
+optional.timeZone = {:time_zone}
+optional.hour12 = true false
+literal = fields length
+inherits = timeZone hour12
+check = to_input: utc_offset?
+let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  civil_year = year - (month <= 2)
+  civil_era = civil_year / 400
+  civil_yoe = civil_year - civil_era * 400
+  civil_doy = (153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1
+  moved_days = civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440
+  moved_era = moved_days / 146097
+  moved_doe = moved_days - moved_era * 146097
+  moved_yoe = (moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365
+  moved_doy = moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)
+  moved_mp = (5 * moved_doy + 2) / 153
+  moved_month = moved_mp + if(moved_mp < 10, 3, -9)
+  year = if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)
+  month = if(moved, moved_month, month)
+  day = if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
+  years = if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))
+  weekday_wide = days.wide[weekday]
+  weekday_abbreviated = days.abbreviated[weekday]
+  month_wide = months.wide[month]
+  month_abbreviated = months.abbreviated[month]
+  era_name = eras[era]
+message =
+  .input {$fields :string}
+  .input {$length :string}
+  .input {$years :string}
+  .local $d = {$day :number}
+  .local $dd = {$day :number minimumIntegerDigits=2}
+  .local $MM = {$month :number minimumIntegerDigits=2}
+  .local $y = {$era_year :number useGrouping=never}
+  .match $fields $length $years
+  weekday long * {{{$weekday_wide}}}
+  weekday * * {{{$weekday_abbreviated}}}
+  day-weekday long * {{{$weekday_wide} {$d}}}
+  day-weekday * * {{{$weekday_abbreviated} {$d}}}
+  month-day short * {{{$dd}/{$MM}}}
+  month-day long * {{{$d} {$month_wide}}}
+  month-day * * {{{$d} {$month_abbreviated}}}
+  month-day-weekday short * {{{$weekday_abbreviated} {$dd}/{$MM}}}
+  month-day-weekday long * {{{$weekday_wide} {$d} {$month_wide}}}
+  month-day-weekday * * {{{$weekday_abbreviated} {$d} {$month_abbreviated}}}
+  year-month-day-weekday short era {{{$weekday_abbreviated} {$dd}/{$MM}/{$y} {$era_name}}}
+  year-month-day-weekday short * {{{$weekday_abbreviated} {$dd}/{$MM}/{$y}}}
+  year-month-day-weekday long era {{{$weekday_wide} {$d} {$month_wide} {$y} {$era_name}}}
+  year-month-day-weekday long * {{{$weekday_wide} {$d} {$month_wide} {$y}}}
+  year-month-day-weekday * era {{{$weekday_abbreviated} {$d} {$month_abbreviated} {$y} {$era_name}}}
+  year-month-day-weekday * * {{{$weekday_abbreviated} {$d} {$month_abbreviated} {$y}}}
+  * short era {{{$dd}/{$MM}/{$y} {$era_name}}}
+  * short * {{{$dd}/{$MM}/{$y}}}
+  * long era {{{$d} {$month_wide} {$y} {$era_name}}}
+  * long * {{{$d} {$month_wide} {$y}}}
+  * * era {{{$d} {$month_abbreviated} {$y} {$era_name}}}
+  * * * {{{$d} {$month_abbreviated} {$y}}}
+
+[formats.siros\:offset]
+of = offset
+option.width = short long
+let =
+  zone = if(offset_sign, 'west', 'east')
+  minutes = if(offset_minutes > 0, 'shown', 'hidden')
+message =
+  .input {$width :string}
+  .input {$zone :string}
+  .input {$minutes :string}
+  .local $h = {$offset_hours :number}
+  .local $hh = {$offset_hours :number minimumIntegerDigits=2}
+  .local $mm = {$offset_minutes :number minimumIntegerDigits=2}
+  .match $width $zone $minutes
+  long west * {{UTC-{$hh}:{$mm}}}
+  long * * {{UTC+{$hh}:{$mm}}}
+  * west shown {{UTC-{$h}:{$mm}}}
+  * west * {{UTC-{$h}}}
+  * * shown {{UTC+{$h}:{$mm}}}
+  * * * {{UTC+{$h}}}
+
+[formats.time]
+of = date_time
+default = offset_time
+option.precision = minute hour second
+reads = offset_time date
+optional.timeZoneStyle = long short
+optional.timeZone = {:time_zone}
+optional.hour12 = true false
+literal = precision timeZoneStyle
+inherits = timeZone hour12
+check = to_input: utc_offset?
+let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  civil_year = year - (month <= 2)
+  civil_era = civil_year / 400
+  civil_yoe = civil_year - civil_era * 400
+  civil_doy = (153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1
+  moved_days = civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440
+  moved_era = moved_days / 146097
+  moved_doe = moved_days - moved_era * 146097
+  moved_yoe = (moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365
+  moved_doy = moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)
+  moved_mp = (5 * moved_doy + 2) / 153
+  moved_month = moved_mp + if(moved_mp < 10, 3, -9)
+  year = if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)
+  month = if(moved, moved_month, month)
+  day = if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
+  zone_style = timeZoneStyle else 'none'
+  cycle = hour12 else 'language'
+  clock_hour = if(day? and not hour?, 0, hour)
+  clock_minute = minute else 0
+  seconds = second else 0
+  clock_hour12 = (clock_hour + 11) % 12 + 1
+  clock_period = clock_hour >= 12
+  period_name = periods[clock_period]
+message =
+  .input {$precision :string}
+  .input {$zone_style :string}
+  .input {$cycle :string}
+  .local $HH = {$clock_hour :number minimumIntegerDigits=2}
+  .local $mm = {$clock_minute :number minimumIntegerDigits=2}
+  .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .local $h = {$clock_hour12 :number}
+  .match $precision $zone_style $cycle
+  hour long true {{{$h} {$period_name} {:siros:offset width=long}}}
+  hour long * {{{$HH} {:siros:offset width=long}}}
+  hour short true {{{$h} {$period_name} {:siros:offset}}}
+  hour short * {{{$HH} {:siros:offset}}}
+  hour * true {{{$h} {$period_name}}}
+  hour * * {{{$HH}}}
+  second long true {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  second long * {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  second short true {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  second short * {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
+  second * true {{{$h}:{$mm}:{$ss} {$period_name}}}
+  second * * {{{$HH}:{$mm}:{$ss}}}
+  * long true {{{$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * long * {{{$HH}:{$mm} {:siros:offset width=long}}}
+  * short true {{{$h}:{$mm} {$period_name} {:siros:offset}}}
+  * short * {{{$HH}:{$mm} {:siros:offset}}}
+  * * true {{{$h}:{$mm} {$period_name}}}
+  * * * {{{$HH}:{$mm}}}
+
+[formats.datetime]
+of = date_time
+default = date_time
+option.dateFields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
+option.dateLength = medium short long
+option.timePrecision = minute hour second
+reads = date
+optional.timeZoneStyle = long short
+optional.timeZone = {:time_zone}
+optional.hour12 = true false
+literal = dateFields dateLength timePrecision timeZoneStyle
+inherits = timeZone hour12
+check = to_input: utc_offset?
+let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  civil_year = year - (month <= 2)
+  civil_era = civil_year / 400
+  civil_yoe = civil_year - civil_era * 400
+  civil_doy = (153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1
+  moved_days = civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440
+  moved_era = moved_days / 146097
+  moved_doe = moved_days - moved_era * 146097
+  moved_yoe = (moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365
+  moved_doy = moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)
+  moved_mp = (5 * moved_doy + 2) / 153
+  moved_month = moved_mp + if(moved_mp < 10, 3, -9)
+  year = if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)
+  month = if(moved, moved_month, month)
+  day = if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
+  zone_style = timeZoneStyle else 'none'
+  cycle = hour12 else 'language'
+  clock_hour = if(day? and not hour?, 0, hour)
+  clock_minute = minute else 0
+  seconds = second else 0
+  clock_hour12 = (clock_hour + 11) % 12 + 1
+  clock_period = clock_hour >= 12
+  period_name = periods[clock_period]
+  weekday_wide = days.wide[weekday]
+  weekday_abbreviated = days.abbreviated[weekday]
+message =
+  .input {$dateFields :string}
+  .input {$dateLength :string}
+  .input {$timePrecision :string}
+  .input {$zone_style :string}
+  .input {$cycle :string}
+  .local $HH = {$clock_hour :number minimumIntegerDigits=2}
+  .local $mm = {$clock_minute :number minimumIntegerDigits=2}
+  .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .local $h = {$clock_hour12 :number}
+  .local $H = {$clock_hour :number}
+  .local $m = {$clock_minute :number}
+  .local $s = {$seconds :number maximumFractionDigits=0 roundingMode=trunc}
+  .match $dateFields $dateLength $timePrecision $zone_style $cycle
+  weekday short hour long true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name} {:siros:offset width=long}}}
+  weekday short hour long * {{{:date fields=$dateFields length=$dateLength} {$HH} {:siros:offset width=long}}}
+  weekday short hour short true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name} {:siros:offset}}}
+  weekday short hour short * {{{:date fields=$dateFields length=$dateLength} {$HH} {:siros:offset}}}
+  weekday short hour * true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name}}}
+  weekday short hour * false {{{:date fields=$dateFields length=$dateLength} {$HH}}}
+  weekday short second long true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  weekday short second long * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday short second short true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  weekday short second short * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday short second * true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday short second * false {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss}}}
+  weekday short * long true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  weekday short * long * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday short * short true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name} {:siros:offset}}}
+  weekday short * short * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm} {:siros:offset}}}
+  weekday short * * true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name}}}
+  weekday short * * false {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}}}
+  weekday long hour long true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name} {:siros:offset width=long}}}
+  weekday long hour long * {{{:date fields=$dateFields length=$dateLength} à {$HH} {:siros:offset width=long}}}
+  weekday long hour short true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name} {:siros:offset}}}
+  weekday long hour short * {{{:date fields=$dateFields length=$dateLength} à {$HH} {:siros:offset}}}
+  weekday long hour * true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name}}}
+  weekday long hour * false {{{:date fields=$dateFields length=$dateLength} à {$HH}}}
+  weekday long hour * * {{{$weekday_wide} {$h} {$period_name}}}
+  weekday long second long true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  weekday long second long * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday long second short true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  weekday long second short * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday long second * true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday long second * false {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss}}}
+  weekday long second * * {{{$weekday_wide} {$H}:{$m}:{$s}}}
+  weekday long * long true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  weekday long * long * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday long * short true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name} {:siros:offset}}}
+  weekday long * short * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm} {:siros:offset}}}
+  weekday long * * true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name}}}
+  weekday long * * false {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}}}
+  weekday long * * * {{{$weekday_wide} {$H}:{$m}}}
+  weekday * hour long true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
+  weekday * hour long * {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  weekday * hour short true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
+  weekday * hour short * {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  weekday * hour * true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name}}}
+  weekday * hour * false {{{:date fields=$dateFields length=$dateLength}, {$HH}}}
+  weekday * hour * * {{{$weekday_abbreviated} {$h} {$period_name}}}
+  weekday * second long true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  weekday * second long * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday * second short true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  weekday * second short * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday * second * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday * second * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss}}}
+  weekday * second * * {{{$weekday_abbreviated} {$HH}:{$mm}:{$ss}}}
+  weekday * * long true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  weekday * * long * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday * * short true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
+  weekday * * short * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  weekday * * * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name}}}
+  weekday * * * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}}}
+  weekday * * * * {{{$weekday_abbreviated} {$HH}:{$mm}}}
+  * short hour long true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name} {:siros:offset width=long}}}
+  * short hour long * {{{:date fields=$dateFields length=$dateLength} {$HH} {:siros:offset width=long}}}
+  * short hour short true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name} {:siros:offset}}}
+  * short hour short * {{{:date fields=$dateFields length=$dateLength} {$HH} {:siros:offset}}}
+  * short hour * true {{{:date fields=$dateFields length=$dateLength} {$h} {$period_name}}}
+  * short hour * * {{{:date fields=$dateFields length=$dateLength} {$HH}}}
+  * short second long true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  * short second long * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * short second short true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  * short second short * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * short second * true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm}:{$ss} {$period_name}}}
+  * short second * * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}:{$ss}}}
+  * short * long true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * short * long * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm} {:siros:offset width=long}}}
+  * short * short true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name} {:siros:offset}}}
+  * short * short * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm} {:siros:offset}}}
+  * short * * true {{{:date fields=$dateFields length=$dateLength} {$h}:{$mm} {$period_name}}}
+  * short * * * {{{:date fields=$dateFields length=$dateLength} {$HH}:{$mm}}}
+  * long hour long true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name} {:siros:offset width=long}}}
+  * long hour long * {{{:date fields=$dateFields length=$dateLength} à {$HH} {:siros:offset width=long}}}
+  * long hour short true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name} {:siros:offset}}}
+  * long hour short * {{{:date fields=$dateFields length=$dateLength} à {$HH} {:siros:offset}}}
+  * long hour * true {{{:date fields=$dateFields length=$dateLength} à {$h} {$period_name}}}
+  * long hour * * {{{:date fields=$dateFields length=$dateLength} à {$HH}}}
+  * long second long true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  * long second long * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * long second short true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  * long second short * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * long second * true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm}:{$ss} {$period_name}}}
+  * long second * * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}:{$ss}}}
+  * long * long true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * long * long * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm} {:siros:offset width=long}}}
+  * long * short true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name} {:siros:offset}}}
+  * long * short * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm} {:siros:offset}}}
+  * long * * true {{{:date fields=$dateFields length=$dateLength} à {$h}:{$mm} {$period_name}}}
+  * long * * * {{{:date fields=$dateFields length=$dateLength} à {$HH}:{$mm}}}
+  * * hour long true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
+  * * hour long * {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  * * hour short true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
+  * * hour short * {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  * * hour * true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name}}}
+  * * hour * * {{{:date fields=$dateFields length=$dateLength}, {$HH}}}
+  * * second long true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  * * second long * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * * second short true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  * * second short * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * * second * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name}}}
+  * * second * * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss}}}
+  * * * long true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * * * long * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  * * * short true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
+  * * * short * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  * * * * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name}}}
+  * * * * * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}}}

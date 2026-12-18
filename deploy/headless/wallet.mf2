@@ -1,0 +1,50 @@
+# English wording for the local holders.
+@locale en
+@dir ltr
+---
+
+[openid4vp.wallet]
+deny = Decline
+share = Share
+none = None
+credential = Credential
+request_title = Review requested information
+yes = Yes
+no = No
+claim = claim
+null = None
+text = {$value}
+number = {$value :number}
+date = {$value :date}
+date_time = {$value :datetime}
+bytes = {$length} bytes
+label = {$label}
+
+[paso.title]
+transaction = Review transaction
+payment = Confirm payment
+generic_payment = Confirm payment
+data_sharing = Approve sharing
+
+[paso.confirm]
+confirm = Confirm
+allow_sharing = Approve
+pay = Pay
+authorize = Authorize
+
+[paso.section]
+payment_details = Payment details
+payment = Payment
+
+[paso.value]
+time = {$value :time}
+currency = {$code}
+amount = {$value :currency}
+
+[paso.array_at]
+claim = labels for {$path}
+ui = labels for {$key}
+
+[paso.rendered_at]
+claim = label for {$claim}
+ui = label for {$key}

@@ -3,14 +3,16 @@
 //! PDP evaluations, the Welcome exchange. The transport-independent
 //! core every WMP member service shares.
 
-use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 
-#[cfg(feature = "pdp")]
-use crate::authzen::SpocpPdp;
-use crate::authzen::{AuthZenRequest, Decision};
-use crate::identity::{key_public, leaf_dns_names, leaf_public_key, PublicKey};
+#[cfg(all(feature = "mls", feature = "pdp"))]
+use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
+#[cfg(all(feature = "mls", feature = "pdp"))]
+use crate::identity::leaf_dns_names;
+#[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::invite::ParsedInvite;
+#[cfg(all(feature = "mls", feature = "pdp"))]
+use anyhow::{anyhow, Context as _, Result};
 
 /// The `[wmp]` block: the member surface's deployment config.
 #[derive(Debug, Deserialize)]
@@ -89,9 +91,8 @@ pub struct JoinedGroup {
 /// the parsed invites, the joined groups.
 #[cfg(feature = "mls")]
 pub struct WmpSurface {
-    /// Held for the responder and the relay.
-    #[allow(dead_code)]
-    config: WmpConfig,
+    /// The held credentials that the responder draws from.
+    credentials: Vec<WmpCredential>,
     provider: wmp_mls::OpenMlsProvider,
     served_suite: i64,
     pdp: SpocpPdp,
@@ -157,25 +158,23 @@ impl WmpSurface {
                     key_path.display()
                 )
             })?;
-        let key_public = key_public(&key_der)
-            .with_context(|| format!("the identity key {}", key_path.display()))?;
-        let leaf_public = leaf_public_key(leaf).with_context(|| "the chain leaf's public key")?;
-        if key_public != leaf_public {
-            return Err(anyhow!(
-                "the identity key {} is not the chain leaf's key — the MLS credential's key must bind (RFC 9420 §5.3.1)",
-                key_path.display()
-            ));
-        }
-        let served_suite = match &key_public {
-            PublicKey::Ed25519(_) => wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM,
-            PublicKey::P256(_) => wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM,
-        };
+        // The provider refuses a key that is not the leaf's (RFC 9420 §5.3).
         let provider = wmp_mls::OpenMlsProvider::for_identity_with_certificate_and_key(
             &config.identity,
             Some(chain_der),
             Some(key_der),
         )
-        .map_err(|e| anyhow!("the member provider: {}", e.to_rpc()))?;
+        .map_err(|e| {
+            anyhow!(
+                "the identity key {} and chain {}: {}",
+                key_path.display(),
+                chain_path.display(),
+                e.to_rpc()
+            )
+        })?;
+        let served_suite = provider
+            .cipher_suite()
+            .map_err(|e| anyhow!("the member provider: {}", e.to_rpc()))?;
         let config_invites = config
             .invites
             .iter()
@@ -184,14 +183,13 @@ impl WmpSurface {
             .with_context(|| "the [wmp] invites: a config-declared invite refused the parse")?;
         let pdp = SpocpPdp::new(&config.join_pdp_url, config.allow_insecure_pdp)
             .with_context(|| "the [wmp] join_pdp_url")?;
-        let config_groups = config.groups.clone();
         Ok(Self {
-            config,
+            credentials: config.credentials,
             provider,
             served_suite,
             pdp,
             config_invites,
-            config_groups,
+            config_groups: config.groups,
             joined: tokio::sync::Mutex::new(Vec::new()),
         })
     }
@@ -305,6 +303,6 @@ impl WmpSurface {
 
     /// The held credentials (the responder's draw).
     pub fn credentials(&self) -> &[WmpCredential] {
-        &self.config.credentials
+        &self.credentials
     }
 }

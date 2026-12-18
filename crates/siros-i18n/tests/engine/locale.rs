@@ -40,3 +40,17 @@ fn each_tag_takes_rfc_5646_case() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn multilingual_modules_choose_one_language_and_fall_back_to_the_first() {
+    let sources = [
+        "@locale en\n---\nname = Name\n",
+        "@locale de\n---\nname = Bezeichnung\n",
+    ];
+    for (preferred, expected) in [("de-CH", "de"), ("fr", "en")] {
+        let context = siros_i18n::Context::new()
+            .localized_modules(&[LocaleTag::parse(preferred).unwrap()], sources)
+            .unwrap();
+        assert_eq!(context.locale().map(LocaleTag::as_str), Some(expected));
+    }
+}

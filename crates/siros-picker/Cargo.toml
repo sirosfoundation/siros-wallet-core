@@ -1,0 +1,35 @@
+[package]
+name = "siros-picker"
+version = "0.1.0"
+description = "SIROS wallet labels-only registration and Android Credential Manager discovery"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["encoder"]
+encoder = ["dep:unicode-segmentation"]
+android = ["dep:android-credman"]
+
+[dependencies]
+siros-explain.workspace = true
+android-credman = { optional = true, git = "https://github.com/sirosfoundation/siros-dc-matcher", rev = "baefbfc419a1a01b275afee05d20906fd2e06ead" }
+base64.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "picker_snapshots"
+required-features = ["encoder"]

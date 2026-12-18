@@ -30,6 +30,7 @@
 // is a std HashMap - the tests' token mint fills one. Allowed here.
 #![allow(clippy::disallowed_types)]
 
+pub mod circuits;
 pub mod config;
 pub mod dev_mode;
 pub mod dpop;
@@ -43,6 +44,7 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+mod presentation;
 pub mod ratelimit;
 pub mod retention;
 pub mod shared_outbox;
@@ -168,13 +170,24 @@ impl EngineServer {
     /// Builds the server over caller-provided stores — the pluggable
     /// injection point for deployments that bring their own persistence
     /// (the Android SDK's Room-backed store, the iOS SDK's Core Data, the
-    /// Go backend's database). The [`SessionStore`] and
-    /// [`InvitationStore`] traits are the boundary; this constructor
+    /// Go backend's database). The [`SessionStore`](wmp_core::session::SessionStore) and
+    /// [`InvitationStore`](wmp_core::invitation::InvitationStore) traits are the boundary; this constructor
     /// accepts any implementation.
     pub fn with_stores(
         config: config::Config,
         store: Arc<dyn wmp_core::session::SessionStore>,
         invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+    ) -> Self {
+        let http = Arc::new(crate::ports::ServerHttpClient::new(&config));
+        Self::with_stores_and_http(config, store, invitations, http)
+    }
+
+    /// Build a remote orchestrator over custom persistence and outbound HTTP ports.
+    pub fn with_stores_and_http(
+        config: config::Config,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        http: Arc<dyn engine_ports::HttpClient>,
     ) -> Self {
         // The per-token revocation list (engine-parity.md §8 G2): the
         // tenant-bound deployment's cheap per-token revocation, consulted
@@ -197,7 +210,7 @@ impl EngineServer {
         // in-memory KV store, and a no-op telemetry.
         let remote_host = Arc::new(crate::ports::RemoteHost::new(flows.clone()));
         let ports = Arc::new(engine_core::Ports {
-            http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
+            http,
             clock: Arc::new(crate::ports::SystemClock),
             rng: Arc::new(crate::ports::OsRng),
             host: remote_host.clone(),
@@ -209,6 +222,11 @@ impl EngineServer {
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -241,7 +259,7 @@ impl EngineServer {
             &peer_store,
             ports.clone(),
             peer_outbox,
-            flows,
+            flows.clone(),
             invitations.clone(),
             invitation_key.as_ref(),
         );
@@ -250,7 +268,7 @@ impl EngineServer {
         // their completions routed back through the same registry the
         // dispatch uses. The remote host carries it from here on.
         let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone(), store.clone());
-        remote_host.set_bridge(bridge);
+        remote_host.set_bridge(bridge.clone());
 
         // The flow families register on THE runtime the handler
         // dispatches to (the drop-in server: a flow type nobody
@@ -268,7 +286,11 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            if let Err(err) = runtime.register(Arc::new(presentation::Presentation::new(
+                bridge,
+                Arc::downgrade(&runtime),
+                flows,
+            ))) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -333,6 +355,11 @@ impl EngineServer {
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -365,7 +392,9 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            if let Err(err) = runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(
+                Arc::new(engine_oid4vp::PdpTrust),
+            )))) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -435,6 +464,10 @@ impl EngineServer {
 /// directory, the memory stores otherwise (the default). A deployment
 /// bringing its own persistence calls [`EngineServer::with_stores`]
 /// directly and never runs this.
+///
+/// A directory that cannot be created, or a session store file that does
+/// not load, stops the start: the engine would otherwise overwrite the
+/// file at its first write (#231).
 fn stores_from_config(
     config: &config::Config,
 ) -> (
@@ -448,11 +481,20 @@ fn stores_from_config(
         )
     } else {
         let dir = std::path::PathBuf::from(&config.persistence_path);
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!(
+                "engine-server: create the persistence directory {}: {err}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
+        let sessions = wmp_core::session::FileSessionStore::open(dir.join("sessions.json"))
+            .unwrap_or_else(|err| {
+                eprintln!("engine-server: open the session store: {err}");
+                std::process::exit(1);
+            });
         (
-            Arc::new(wmp_core::session::FileSessionStore::open(
-                dir.join("sessions.json").to_str().unwrap_or_default(),
-            )),
+            Arc::new(sessions),
             Arc::new(wmp_core::invitation::FileInvitationStore::open(
                 dir.join("invitations.json").to_str().unwrap_or_default(),
             )),
@@ -715,7 +757,13 @@ async fn async_main() {
                 }
             }
         }
-        _ => config::Config::from_env(),
+        _ => match config::Config::from_env() {
+            Ok(config) => config,
+            Err(unknown) => {
+                eprintln!("engine-server: {unknown}");
+                std::process::exit(1);
+            }
+        },
     };
 
     let server = Arc::new(EngineServer::new(config.clone()));

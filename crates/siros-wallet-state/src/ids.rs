@@ -70,13 +70,14 @@ impl fmt::Display for InstanceId {
     }
 }
 
-/// `format`: a credential format identifier, `dc+sd-jwt` for one.
+/// `format`: a credential format identifier, `dc+sd-jwt` for one. Never empty.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FormatIdentifier(String);
 
 impl FormatIdentifier {
-    pub(crate) fn new(format: String) -> Self {
-        Self(format)
+    /// The identifier `text`; `None` for the empty string of an unknown one.
+    pub(crate) fn known(text: String) -> Option<Self> {
+        known(text).map(Self)
     }
 
     /// The identifier as the wallet state writes it.
@@ -92,6 +93,7 @@ pub struct IssuerIdentifier(String);
 
 impl IssuerIdentifier {
     /// The identifier `text`; `None` for the empty string of an unknown one.
+    #[must_use]
     pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }
@@ -118,6 +120,7 @@ pub struct ConfigurationId(String);
 
 impl ConfigurationId {
     /// The identifier `text`; `None` for the empty string of an unknown one.
+    #[must_use]
     pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }
@@ -143,6 +146,7 @@ pub struct KeyId(String);
 
 impl KeyId {
     /// The identifier `text`; `None` for the empty string of an unknown one.
+    #[must_use]
     pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }

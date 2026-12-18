@@ -21,7 +21,13 @@ use engine_adapter_headless::Holder;
 
 #[tokio::main]
 async fn main() {
-    let config = engine_adapter_headless::HolderConfig::from_env();
+    let config = match engine_adapter_headless::HolderConfig::from_env() {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("headless-holder: {err}");
+            std::process::exit(1);
+        }
+    };
     let holder = match Holder::assemble(config.clone()).await {
         Ok(holder) => holder,
         Err(err) => {
@@ -40,13 +46,10 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let wmp_addr = config.listen_addr.clone();
-    tokio::spawn(async move {
-        if let Err(err) = axum::serve(wmp_listener, wmp_app).await {
-            eprintln!("headless-holder: the WMP surface on {wmp_addr} ended: {err}");
-        }
-    });
-
+    let wmp_addr = wmp_listener
+        .local_addr()
+        .map(|addr| addr.to_string())
+        .unwrap_or(config.listen_addr);
     // The admin/presenter API.
     let api_listener = match tokio::net::TcpListener::bind(&config.api_addr).await {
         Ok(listener) => listener,
@@ -57,8 +60,18 @@ async fn main() {
     };
     eprintln!(
         "headless-holder: serving the WMP surface on {} and the admin API on {}",
-        config.listen_addr, config.api_addr
+        wmp_addr,
+        api_listener
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or(config.api_addr)
     );
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(wmp_listener, wmp_app).await {
+            eprintln!("headless-holder: the WMP surface on {wmp_addr} ended: {err}");
+        }
+    });
+
     if let Err(err) = axum::serve(api_listener, holder.router).await {
         eprintln!("headless-holder: the admin API ended: {err}");
     }

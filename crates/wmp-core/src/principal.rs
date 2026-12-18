@@ -181,27 +181,11 @@ impl Principal {
 /// this is more conservative. Both are injective and stable, which is all
 /// the owner key needs: distinct principals still never share a key.
 fn path_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                out.push('%');
-                out.push(hex_digit(b >> 4));
-                out.push(hex_digit(b & 0x0f));
-            }
-        }
-    }
-    out
-}
-
-/// The upper-case hex digit for a value below 16.
-fn hex_digit(v: u8) -> char {
-    if v < 10 {
-        (b'0' + v) as char
-    } else {
-        (b'A' + (v - 10)) as char
-    }
+    use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    utf8_percent_encode(s, ESCAPE).to_string()
 }

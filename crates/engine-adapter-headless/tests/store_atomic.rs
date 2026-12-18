@@ -27,6 +27,7 @@ fn record(number: usize) -> StoredRecord {
         credential: format!("credential-{number}"),
         credential_type: "example".to_owned(),
         display_name: None,
+        metadata: Default::default(),
         binding_kid: "key-1".to_owned(),
         stored_at: 0,
     }
@@ -60,7 +61,7 @@ fn concurrent_puts_preserve_every_record() {
 
     let records = store.list().expect("the complete store reads");
     assert_eq!(records.len(), 64, "no concurrent writer lost a record");
-    let ids: std::collections::BTreeSet<_> = records.iter().map(|record| &record.id).collect();
+    let ids: rustc_hash::FxHashSet<_> = records.iter().map(|record| &record.id).collect();
     assert_eq!(ids.len(), 64);
 
     #[cfg(unix)]

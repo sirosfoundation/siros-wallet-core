@@ -65,7 +65,7 @@ impl Mailbox {
 
     /// Delivers one message to each recipient session: the mailbox entry
     /// (ordered, appended) per `to`, answering the entries' ids. A
-    /// poisoned lock refuses the whole delivery ([`PoisonedLock`], issue
+    /// poisoned lock refuses the whole delivery ([`PoisonedLock`](crate::PoisonedLock), issue
     /// #237) — nothing was written, so no recipient holds a half-written
     /// box.
     pub fn deliver(
@@ -109,7 +109,7 @@ impl Mailbox {
 
     /// The entries after `since` (a message id; empty = every entry),
     /// oldest first, up to `limit` (None = the whole box). A poisoned
-    /// lock refuses the read ([`PoisonedLock`], issue #237): the poll
+    /// lock refuses the read ([`PoisonedLock`](crate::PoisonedLock), issue #237): the poll
     /// answers `-32603` instead of serving the half-written box as if
     /// it were a consistent (even empty) one.
     pub fn poll(

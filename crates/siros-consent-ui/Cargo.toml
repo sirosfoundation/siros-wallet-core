@@ -1,0 +1,30 @@
+[package]
+name = "siros-consent-ui"
+version = "0.1.0"
+description = "The wallet app's consent screen over the core's consent plans, and its JSON form"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+publish = false
+
+[features]
+default = ["styled"]
+styled = ["siros-i18n/styled"]
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["resolve", "sri"] }
+siros-i18n = { workspace = true }
+siros-explain = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+siros-testkit = { workspace = true }
+
+[lints]
+workspace = true

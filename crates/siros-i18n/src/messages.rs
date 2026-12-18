@@ -83,3 +83,29 @@ impl Messages {
         &mut self.part(prefix, last).message
     }
 }
+
+#[cfg(feature = "write")]
+impl Messages {
+    /// Every message, each with its id, in no set order.
+    pub(crate) fn entries(&self) -> Vec<(String, &Compiled)> {
+        let mut entries = Vec::new();
+        let mut pending: Vec<(Prefix, String)> = vec![(Prefix::NONE, String::new())];
+        while let Some((prefix, before)) = pending.pop() {
+            let Some(parts) = self.under.get(&prefix) else {
+                continue;
+            };
+            for (name, part) in parts {
+                let id = if before.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{before}.{name}")
+                };
+                if let Some(message) = &part.message {
+                    entries.push((id.clone(), &**message));
+                }
+                pending.push((part.ends, id));
+            }
+        }
+        entries
+    }
+}

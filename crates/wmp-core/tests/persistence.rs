@@ -3,7 +3,7 @@
 //! property the engine's `ENGINE_PERSISTENCE_PATH` buys.
 
 use wmp_core::invitation::{FileInvitationStore, Invitation, InvitationStore as _};
-use wmp_core::session::{FileSessionStore, Session, SessionStore as _};
+use wmp_core::session::{FileSessionStore, Session, SessionStore as _, StoreError};
 use wmp_core::types::SecurityMode;
 
 fn temp_path(name: &str) -> String {
@@ -19,7 +19,7 @@ fn sessions_survive_a_restart() {
 
     // Create + mutate.
     {
-        let store = FileSessionStore::open(&path);
+        let store = FileSessionStore::open(&path).expect("the store opens");
         store
             .create(Session {
                 id: "ses-persist-1".to_owned(),
@@ -38,7 +38,7 @@ fn sessions_survive_a_restart() {
     }
 
     // Reopen: the state survived.
-    let reopened = FileSessionStore::open(&path);
+    let reopened = FileSessionStore::open(&path).expect("the store reopens");
     assert!(
         reopened
             .get("ses-persist-1")
@@ -160,4 +160,146 @@ fn a_consume_whose_flush_fails_neither_burns_nor_resurrects_the_nonce() {
             .expect("the store answers"),
         wmp_core::invitation::ReserveOutcome::Consumed
     ));
+}
+
+/// A consume whose rename put the tombstone in place, before the directory
+/// sync failed, answers the store's failure and keeps the tombstone in
+/// memory: the memory follows the file (#231), so the nonce reads consumed
+/// before a restart as after it.
+#[cfg(unix)]
+#[test]
+fn a_consume_the_rename_placed_keeps_its_tombstone_in_memory() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("wmp-core-unsynced-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let path = dir.join("invitations.json").display().to_string();
+    let store = FileInvitationStore::open(&path);
+    let inv = Invitation {
+        provider: "https://relay.example.com".to_owned(),
+        sender: "x509:san:dns:alice.example.com".to_owned(),
+        nonce: "nonce-unsynced".to_owned(),
+        ..Default::default()
+    };
+    store.put(0, "nonce-unsynced", &inv).expect("the put");
+    assert!(matches!(
+        store
+            .reserve(999_999_999_999, "nonce-unsynced")
+            .expect("the store answers"),
+        wmp_core::invitation::ReserveOutcome::Valid(_)
+    ));
+
+    // Write and search, and no read: the rename works, and the directory
+    // does not open for its sync.
+    let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+    mode(0o300).expect("the directory turns unreadable");
+    let unsynced = store.consume("nonce-unsynced");
+    mode(0o755).expect("the directory turns readable");
+    assert!(
+        matches!(&unsynced, Err(wmp_core::invitation::InvitationError::Store(reason)) if reason.contains("sync the directory")),
+        "the consume answered {unsynced:?}"
+    );
+    for (name, read) in [
+        (
+            "the memory",
+            store.reserve(999_999_999_999, "nonce-unsynced"),
+        ),
+        (
+            "the file",
+            FileInvitationStore::open(&path).reserve(999_999_999_999, "nonce-unsynced"),
+        ),
+    ] {
+        assert!(
+            matches!(
+                read.expect("the store answers"),
+                wmp_core::invitation::ReserveOutcome::Consumed
+            ),
+            "{name} holds the tombstone"
+        );
+    }
+}
+
+/// A session store file that does not read or parse refuses the open, and
+/// the refusal names the path (#231). The next flush would overwrite it.
+#[test]
+fn a_store_file_that_does_not_load_refuses_the_open() {
+    let dir = std::env::temp_dir().join(format!("wmp-core-unloadable-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("a-directory")).expect("the scratch directory");
+    let corrupt = dir.join("corrupt.json");
+    std::fs::write(&corrupt, b"{\"ses-1\": ").expect("the corrupt file");
+    let cases = [(corrupt, "parse: "), (dir.join("a-directory"), "read: ")];
+    for (path, cause) in cases {
+        let expected = format!("{}: {cause}", path.display());
+        match FileSessionStore::open(&path) {
+            Err(StoreError::Backend(reason)) => {
+                assert!(reason.starts_with(&expected), "sessions: {reason}");
+            }
+            Err(other) => panic!("sessions at {}: {other}", path.display()),
+            Ok(_) => panic!("sessions at {}: the store opened", path.display()),
+        }
+    }
+}
+
+/// A close whose removal does not reach the file refuses, and the session
+/// stays in memory as in the file. A restart then finds what the store
+/// answered before it. A removal that the rename put in place, before a
+/// directory sync failed, refuses too, and the memory follows the file.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_does_not_persist_refuses_and_keeps_the_session() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("wmp-core-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let path = dir.join("sessions.json");
+    let store = FileSessionStore::open(&path).expect("the store opens");
+    store
+        .create(Session {
+            id: "ses-durable".to_owned(),
+            ..Default::default()
+        })
+        .expect("the create");
+
+    let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+    mode(0o555).expect("the directory turns read-only");
+    let probe = std::fs::write(dir.join("probe"), b"");
+    let refused = store.delete("ses-durable");
+    mode(0o755).expect("the directory turns writable");
+    assert!(probe.is_err(), "the read-only directory refuses a write");
+    assert!(
+        matches!(refused, Err(StoreError::Backend(_))),
+        "the delete answered {refused:?}"
+    );
+    assert!(
+        store.get("ses-durable").expect("get").is_some(),
+        "the session stays in memory"
+    );
+    assert!(
+        FileSessionStore::open(&path)
+            .expect("the store reopens")
+            .get("ses-durable")
+            .expect("get")
+            .is_some(),
+        "the file holds the session"
+    );
+
+    // Write and search, and no read: the rename works, and the directory
+    // does not open for its sync.
+    mode(0o300).expect("the directory turns unreadable");
+    let unsynced = store.delete("ses-durable");
+    mode(0o755).expect("the directory turns readable");
+    assert!(
+        matches!(&unsynced, Err(StoreError::Backend(reason)) if reason.starts_with("sync the directory")),
+        "the delete answered {unsynced:?}"
+    );
+    assert!(
+        FileSessionStore::open(&path)
+            .expect("the store reopens")
+            .get("ses-durable")
+            .expect("get")
+            .is_none(),
+        "the file lacks the session"
+    );
+    assert!(
+        store.get("ses-durable").expect("get").is_none(),
+        "the memory follows the file"
+    );
 }

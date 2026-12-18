@@ -7,6 +7,15 @@ pub fn cases() -> Vec<Case> {
     let item = |q: &mut Value, i: usize, k: &str, v: Value| q["_req"][i][k] = v;
     let param = |q: &mut Value, i: usize, k: &str, v: Value| q["_req"][i]["params"][k] = v;
     vec![
+        // The core's JSON rule over the whole query: a `_req` item names `fn_id` twice. The core's
+        // DCQL reader refuses it before `ZkpReqQuery::parse` reads the query.
+        (
+            "query_member_repeated",
+            read_zkp_text(
+                r#""_req": [{"fn_id": "pseudonym", "fn_id": "age_check", "return": "nym"}]"#,
+            ),
+            Got::Dcql("err.openid4vp.dcql.not_object"),
+        ),
         // zkp_req, Sections 1.1, 1.2, 2 and 2.1: invalid_request.
         (
             "format_not_zkp_req",
@@ -69,7 +78,7 @@ pub fn cases() -> Vec<Case> {
             match_query_edit(|q| item(q, 0, "return", json!("a b"))),
             protocol(RequestRule::ReturnInvalid {
                 item: ItemIndex::new(0),
-                fault: ReturnFault::Syntax(ReturnHandleError::Character(' ')),
+                fault: ReturnFault::Syntax,
             }),
         ),
         (
@@ -90,6 +99,18 @@ pub fn cases() -> Vec<Case> {
             protocol(RequestRule::OptionInvalid {
                 option: ReqSetIndex::new(1),
                 fault: OptionFault::Repeated(ItemIndex::new(0)),
+            }),
+        ),
+        // zkp_req, Section 2.1: 2^64 is an unsigned integer (RFC 8259, Section 6), and it indexes
+        // no `_req` item.
+        (
+            "option_index_beyond_u64",
+            read_zkp_text(
+                r#""_req": [{"fn_id": "pseudonym", "return": "nym"}], "_req_sets": [[18446744073709551616]]"#,
+            ),
+            protocol(RequestRule::OptionInvalid {
+                option: ReqSetIndex::new(0),
+                fault: OptionFault::OutOfRange(ArrayIndex::new(0)),
             }),
         ),
         (
@@ -240,7 +261,7 @@ pub fn cases() -> Vec<Case> {
                 Signing::Signed,
                 Channel::Redirect,
             ),
-            Got::Policy(PolicyRule::ClientId(ClientIdError::Unprefixed)),
+            Got::Policy(PolicyRule::ClientId(ClientIdFault::Unprefixed)),
         ),
         (
             "nonce_missing",
@@ -291,18 +312,14 @@ pub fn cases() -> Vec<Case> {
                 },
                 Signing::Signed,
                 Channel::DcApi {
-                    origin: Origin::new("https://evil.example"),
+                    origin: Origin::parse("https://evil.example").unwrap(),
                 },
             ),
             Got::Policy(PolicyRule::OriginNotExpected),
         ),
         (
             "encryption_key_missing",
-            policy(
-                |r| r["client_metadata"]["jwks"] = json!({"keys": []}),
-                Signing::Signed,
-                Channel::Redirect,
-            ),
+            policy_with(|_| {}, Signing::Signed, Channel::Redirect, &[]),
             Got::Policy(PolicyRule::EncryptionKeyMissing),
         ),
         // The catalogue's verifier identity: invalid_request.
@@ -316,11 +333,46 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "intermediary",
-            verifier_id(VerifierId::x509_san_dns(
-                &ClientId::parse(CLIENT_ID).unwrap(),
-                Intermediary::Named,
-            )),
+            stated(
+                VerifierIdForm::X509SanDns,
+                Some(registration_cert()),
+                Some(r#"{"registration_cert": {"intermediary": {"sub": "VATFR-12345678901"}}}"#),
+            ),
             Got::VerifierId(VerifierIdRule::Intermediary),
+        ),
+        // OpenID4VP 1.0, Section 5.1: `verifier_info` is a non-empty array of attestations.
+        (
+            "verifier_info_malformed",
+            stated(VerifierIdForm::X509SanDns, Some(json!({})), None),
+            Got::Policy(PolicyRule::VerifierInfo),
+        ),
+        // nym_auth catalogue, "Verifier identity": the query is invalid when the registration
+        // certificate names an intermediary. Facts without the trust service's verdict lack
+        // `intermediary`, and the wallet reads no unvalidated certificate (Section 5.1).
+        (
+            "registration_certificate",
+            stated(
+                VerifierIdForm::X509SanDns,
+                Some(registration_cert()),
+                Some(r#"{"semantics_identifier": "VATFR-12345678901"}"#),
+            ),
+            Got::VerifierId(VerifierIdRule::RegistrationCertificate),
+        ),
+        // The `semantic` form takes the identifier from the registration certificate when one is
+        // present. The access certificate's alone is no authenticated source for it.
+        (
+            "registration_certificate_semantic",
+            stated(
+                VerifierIdForm::Semantic,
+                Some(registration_cert()),
+                Some(r#"{"semantics_identifier": "VATFR-12345678901"}"#),
+            ),
+            Got::VerifierId(VerifierIdRule::RegistrationCertificate),
+        ),
+        (
+            "semantic_id_missing",
+            stated(VerifierIdForm::Semantic, None, None),
+            Got::VerifierId(VerifierIdRule::SemanticIdMissing),
         ),
     ]
 }

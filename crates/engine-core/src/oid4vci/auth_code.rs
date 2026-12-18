@@ -27,45 +27,49 @@
 
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy, Rng};
 
-use super::token::TokenError;
-use super::token::TokenResponse;
+use super::token::{TokenError, TokenResponse};
 use super::types::AsMetadata;
+use super::wire::{url_encode, ErrorCode};
 
 /// The maximum size of a PAR or token response body.
 const MAX_RESPONSE_BYTES: usize = 1 << 20;
 
-/// The PKCE pair (RFC 7636).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PkcePair {
-    /// The code_verifier — 43 unreserved characters, sent to the token
-    /// endpoint and never in the authorization URL.
-    pub code_verifier: String,
-    /// The code_challenge — BASE64URL(SHA256(verifier)).
-    pub code_challenge: String,
+/// RFC 7636 §§4.1–4.2. The challenge is derived from the generated verifier.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PkcePair(String);
+
+impl std::fmt::Debug for PkcePair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PkcePair").finish_non_exhaustive()
+    }
 }
 
 impl PkcePair {
-    /// Generates a fresh pair from the Rng port: 32 bytes → the 43-char
-    /// verifier, and its S256 challenge.
+    /// Generate a fresh 43-character verifier from 32 random bytes.
     pub fn generate(rng: &dyn Rng) -> Option<Self> {
         let mut entropy = [0u8; 32];
-        if !rng.fill(&mut entropy) {
-            return None;
-        }
-        let code_verifier = base64url(&entropy);
-        let code_challenge = s256_challenge(&code_verifier);
-        Some(Self {
-            code_verifier,
-            code_challenge,
-        })
+        rng.fill(&mut entropy)
+            .then(|| Self(jose_rs::base64url::encode(&entropy)))
+    }
+
+    /// The secret sent to the token endpoint.
+    pub fn code_verifier(&self) -> &str {
+        &self.0
+    }
+
+    /// The public S256 challenge for the authorization request.
+    pub fn code_challenge(&self) -> String {
+        s256_challenge(self.code_verifier())
+    }
+
+    pub(super) fn into_verifier(self) -> String {
+        self.0
     }
 }
 
 /// The S256 code challenge: BASE64URL(SHA256(verifier)) (RFC 7636 §4.2).
 pub fn s256_challenge(verifier: &str) -> String {
-    let digest = kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, verifier.as_bytes())
-        .unwrap_or_default();
-    base64url(&digest)
+    super::wire::sha256_url(verifier)
 }
 
 /// Generates the OAuth state: 16 random bytes, base64url.
@@ -74,7 +78,7 @@ pub fn generate_state(rng: &dyn Rng) -> Option<String> {
     if !rng.fill(&mut entropy) {
         return None;
     }
-    Some(base64url(&entropy))
+    Some(jose_rs::base64url::encode(&entropy))
 }
 
 /// Why the PAR request refused.
@@ -89,7 +93,7 @@ pub enum ParError {
     Status {
         /// The HTTP status.
         status: u16,
-        /// The AS's error code and description, when the body had them.
+        /// The AS's error code, when safe to display.
         error: String,
     },
     /// The AS demanded a server-provided challenge in the Client
@@ -107,17 +111,6 @@ pub enum ParError {
     /// The response was not JSON.
     #[error("oid4vci: PAR response is not JSON")]
     NotJson,
-}
-
-/// The PAR response (RFC 9126 §2.1).
-#[derive(Debug, serde::Deserialize)]
-struct ParResponse {
-    #[serde(default)]
-    request_uri: String,
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    error_description: String,
 }
 
 /// Pushes the authorization request to the AS's PAR endpoint and
@@ -170,42 +163,48 @@ async fn push_with_headers(
         })?;
 
     if (200..300).contains(&response.status) {
-        let parsed: ParResponse =
-            serde_json::from_slice(&response.body).map_err(|_| ParError::NotJson)?;
-        if !parsed.error.is_empty() {
-            return Err(ParError::Status {
-                status: response.status,
-                error: format!("{} {}", parsed.error, parsed.error_description),
-            });
+        // RFC 9126 §2.2. An explicit error always takes precedence over a request URI.
+        let text = std::str::from_utf8(&response.body).map_err(|_| ParError::NotJson)?;
+        let parsed = siros_openid4vp::json::Node::parse(text).map_err(|_| ParError::NotJson)?;
+        let object = parsed.as_object().ok_or(ParError::NotJson)?;
+        if let Some(error) = object.get("error") {
+            let code = error.as_str().ok_or(ParError::NotJson)?;
+            if !code.is_empty() {
+                return Err(ParError::Status {
+                    status: response.status,
+                    error: ErrorCode::parse(code)
+                        .map(ErrorCode::into_string)
+                        .unwrap_or_default(),
+                });
+            }
         }
-        if parsed.request_uri.is_empty() {
-            return Err(ParError::NoRequestUri);
-        }
-        return Ok(parsed.request_uri);
+        let uri = object
+            .get("request_uri")
+            .ok_or(ParError::NoRequestUri)?
+            .as_str()
+            .ok_or(ParError::NotJson)?;
+        return if uri.is_empty() {
+            Err(ParError::NoRequestUri)
+        } else {
+            Ok(uri.to_owned())
+        };
     }
 
     // The AS demanding a server-provided attestation challenge: the
     // headers go to the retry loop's challenge resolution.
-    if super::attestation::is_attestation_challenge_error(response.status, &response.body) {
+    let error = ErrorCode::from_body(&response.body);
+    if error
+        .as_ref()
+        .is_some_and(|code| code.attestation_challenge(response.status))
+    {
         return Err(ParError::ChallengeNeeded {
             response_headers: response.headers,
         });
     }
 
-    // The error body: the AS's error code and description, when present.
-    let parsed: ParResponse = serde_json::from_slice(&response.body).unwrap_or(ParResponse {
-        request_uri: String::new(),
-        error: String::new(),
-        error_description: String::new(),
-    });
-    let error = if parsed.error.is_empty() {
-        String::new()
-    } else {
-        format!("{} {}", parsed.error, parsed.error_description)
-    };
     Err(ParError::Status {
         status: response.status,
-        error,
+        error: error.map(ErrorCode::into_string).unwrap_or_default(),
     })
 }
 
@@ -264,7 +263,7 @@ pub async fn push_authorization_request_with_attestation(
         &as_metadata.issuer,
         spec.client_id,
         "",
-        &attestation_algorithms,
+        attestation_algorithms.as_deref(),
     )
     .await;
 
@@ -328,7 +327,7 @@ pub async fn push_authorization_request_with_attestation(
                     &as_metadata.issuer,
                     spec.client_id,
                     &challenge,
-                    &attestation_algorithms,
+                    attestation_algorithms.as_deref(),
                 )
                 .await;
             }
@@ -488,14 +487,19 @@ async fn exchange_code_with_headers(
         }
         // The AS demanding a server-provided attestation challenge: the
         // headers go to the retry loop's challenge resolution.
-        if super::attestation::is_attestation_challenge_error(response.status, &response.body) {
+        let error = ErrorCode::from_body(&response.body);
+        if error
+            .as_ref()
+            .is_some_and(|code| code.attestation_challenge(response.status))
+        {
             return Err(TokenError::ChallengeNeeded {
                 response_headers: response.headers,
             });
         }
-        // The safe error code only: no raw body in the error.
-        let error_code = extract_error_code(&response.body);
-        return Err(TokenError::Status(response.status, error_code));
+        return Err(TokenError::Status(
+            response.status,
+            error.map(ErrorCode::into_string).unwrap_or_default(),
+        ));
     }
 
     serde_json::from_slice(&response.body).map_err(|_| TokenError::NotJson)
@@ -555,7 +559,7 @@ pub async fn exchange_authorization_code_with_attestation(
     // The negotiated algorithms (issue #404), computed once for the
     // whole loop: the DPoP algorithms the client-held proof may use
     // (RFC 9449 §5.1) and the client-attestation PoP algorithms.
-    let dpop_algorithms = spec.key_preference.dpop_algorithms(as_metadata);
+    let dpop_algorithms = spec.key_preference.dpop_algorithms(as_metadata)?;
     let attestation_algorithms = spec.key_preference.attestation_pop_algorithms(as_metadata);
     // The client-auth state: the attestation the host supplied, and the
     // server's DPoP nonce once it demands one.
@@ -565,7 +569,7 @@ pub async fn exchange_authorization_code_with_attestation(
         &as_metadata.issuer,
         spec.client_id,
         "",
-        &attestation_algorithms,
+        attestation_algorithms.as_deref(),
     )
     .await;
     let mut dpop_nonce: Option<String> = None;
@@ -669,7 +673,7 @@ pub async fn exchange_authorization_code_with_attestation(
                     &as_metadata.issuer,
                     spec.client_id,
                     &challenge,
-                    &attestation_algorithms,
+                    attestation_algorithms.as_deref(),
                 )
                 .await;
             }
@@ -682,20 +686,6 @@ pub async fn exchange_authorization_code_with_attestation(
     ))
 }
 
-/// Extracts the OAuth error code from a token/par error body — the safe
-/// member only, never the raw body.
-fn extract_error_code(body: &[u8]) -> String {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_default()
-}
-
 /// Encodes (name, value) pairs as a form body.
 fn encode_form(params: &[(String, String)]) -> String {
     let mut out = String::new();
@@ -703,9 +693,9 @@ fn encode_form(params: &[(String, String)]) -> String {
         if !out.is_empty() {
             out.push('&');
         }
-        out.push_str(&url_encode(name));
+        out.extend(url_encode(name));
         out.push('=');
-        out.push_str(&url_encode(value));
+        out.extend(url_encode(value));
     }
     out
 }
@@ -713,10 +703,7 @@ fn encode_form(params: &[(String, String)]) -> String {
 /// Appends (name, value) pairs to a URL's query, preserving the fixed
 /// parameters already there.
 fn append_query(url: &str, pairs: &[(String, String)]) -> String {
-    let (base, existing) = match url.split_once('?') {
-        Some((base, query)) => (base, query.to_owned()),
-        None => (url, String::new()),
-    };
+    let (base, existing) = url.split_once('?').unwrap_or((url, ""));
 
     // The fixed parameters first; the appended pairs set (override) by
     // name and add the rest.
@@ -734,93 +721,17 @@ fn append_query(url: &str, pairs: &[(String, String)]) -> String {
         }
     }
 
-    let mut out = base.to_owned();
-    if !merged.is_empty() {
-        out.push('?');
-        let mut first = true;
-        for (name, value) in &merged {
-            if !first {
-                out.push('&');
-            }
-            first = false;
-            out.push_str(&url_encode(name));
-            out.push('=');
-            out.push_str(&url_encode(value));
-        }
+    if merged.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{}", encode_form(&merged))
     }
-    out
 }
 
-/// Minimal URL form-encoding (the unreserved set plus %XX).
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// Minimal percent-decoding for preserved query values.
-fn url_decode(s: &str) -> String {
-    let mut out = Vec::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            continue;
-        }
-        let mut hex = String::with_capacity(2);
-        for _ in 0..2 {
-            if let Some(h) = chars.next() {
-                hex.push(h);
-            }
-        }
-        match u8::from_str_radix(&hex, 16) {
-            Ok(byte) if hex.len() == 2 => out.push(byte),
-            _ => {
-                out.push(b'%');
-                out.extend(hex.as_bytes());
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// Minimal base64url encoding (unpadded).
-fn base64url(bytes: &[u8]) -> String {
-    fn six_to_char(v: u8) -> char {
-        if v < 26 {
-            (b'A' + v) as char
-        } else if v < 52 {
-            (b'a' + (v - 26)) as char
-        } else if v < 62 {
-            (b'0' + (v - 52)) as char
-        } else if v == 62 {
-            '-'
-        } else {
-            '_'
-        }
-    }
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk.first().copied().unwrap_or_default();
-        let b1 = chunk.get(1).copied().unwrap_or_default();
-        let b2 = chunk.get(2).copied().unwrap_or_default();
-        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | b2 as u32;
-        out.push(six_to_char(((n >> 18) & 0x3f) as u8));
-        out.push(six_to_char(((n >> 12) & 0x3f) as u8));
-        if chunk.len() > 1 {
-            out.push(six_to_char(((n >> 6) & 0x3f) as u8));
-        }
-        if chunk.len() > 2 {
-            out.push(six_to_char((n & 0x3f) as u8));
-        }
-    }
-    out
+/// A fixed URI parameter contains a literal plus, unlike a form body.
+fn url_decode(value: &str) -> String {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .unwrap_or_default()
+        .into_owned()
 }

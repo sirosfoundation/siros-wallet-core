@@ -6,12 +6,13 @@
 
 use std::marker::PhantomData;
 
-use siros_codec::date::Date;
+use crate::date::Date;
 use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, System, SystemId, ZkProof};
 
 use crate::age::Bounds;
+use crate::artifact::CircuitArtifact;
 use crate::curve::CircuitCurves;
-use crate::system::{CircuitArtifact, Unsupported, MAX_ZK_PROOF};
+use crate::system::{admits_length, Unsupported};
 
 use super::grammar::Pseudonym;
 use super::Rulebook;
@@ -46,11 +47,10 @@ impl<S: Copy> SystemSpec<S> {
     }
 
     /// Whether `zk_proof` has a length the system's proof backend reads: at most
-    /// [`MAX_ZK_PROOF`], and the rulebook's exact length where it states one.
+    /// [`crate::system::MAX_ZK_PROOF`], and the rulebook's exact length where it states one.
     #[must_use]
     pub fn admits_zk_proof(&self, zk_proof: &ZkProof) -> bool {
-        let length = zk_proof.as_bytes().len();
-        length <= MAX_ZK_PROOF && self.zk_proof_len.is_none_or(|n| n == length)
+        admits_length(self.zk_proof_len, zk_proof)
     }
 
     /// The row of the rulebook's system with the identifier `id`.

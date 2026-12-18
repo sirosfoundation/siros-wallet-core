@@ -92,20 +92,6 @@ impl KeyAlgorithm {
     }
 }
 
-/// The names the peer's advertised member carries, as published (the string
-/// members of its array; an absent member or a non-array publishes nothing).
-fn advertised_names(advertised: Option<&Value>) -> Vec<String> {
-    advertised
-        .and_then(Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(|n| n.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Why no key algorithm was agreed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyAlgorithmError {
@@ -115,6 +101,15 @@ pub enum KeyAlgorithmError {
     /// The flow start's `client_key_alg` names no supported algorithm.
     #[error("client_key_alg must be ES256 or ES384, got {0}")]
     ClientKey(String),
+    /// The peer's member is no array of algorithm names (RFC 9449 §5.1, OpenID4VCI 1.0
+    /// Appendix F.1: a JSON array of JWS `alg` values).
+    #[error("the {member} advertised is no array of algorithm names: {advertised}")]
+    Malformed {
+        /// The metadata member.
+        member: &'static str,
+        /// What the peer advertised, as JSON.
+        advertised: String,
+    },
     /// The peer advertises none of the wallet's algorithms.
     #[error("the {member} advertised ({advertised:?}) names none of the wallet's algorithms ({preference:?})")]
     NoCommon {
@@ -179,8 +174,9 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
-    /// [`KeyAlgorithmError::NoCommon`] when the member names none of the preference's
-    /// algorithms.
+    /// [`KeyAlgorithmError::Malformed`] when the member is no array of strings (RFC 9449 §5.1,
+    /// OpenID4VCI 1.0 Appendix F.1); [`KeyAlgorithmError::NoCommon`] when it names none of the
+    /// preference's algorithms.
     pub fn negotiate(
         &self,
         member: &'static str,
@@ -195,36 +191,37 @@ impl KeyPreference {
                 preference: Vec::new(),
             });
         };
-        self.intersection(Some(advertised))
-            .first()
-            .copied()
-            .ok_or_else(|| KeyAlgorithmError::NoCommon {
-                member,
-                advertised: advertised_names(Some(advertised)),
-                preference: self.0.iter().map(|a| a.jose_name()).collect(),
-            })
+        self.intersection(member, advertised)
+            .map(|(first, _)| first)
     }
 
-    /// The algorithms the peer's advertised member names that the
-    /// preference shares, the preference's order (most preferred first)
-    /// — **empty when the member is absent**: nothing is constrained,
-    /// the legacy ask, and the host signs with whatever its device key
-    /// is (issue #404). Possibly empty with a present member too,
-    /// when the peer accepts none of the wallet's algorithms (the
-    /// caller that needs one algorithm refuses first, through
-    /// [`KeyPreference::negotiate`]).
-    ///
-    /// The client-held asks carry this list: a host whose device key
-    /// matches none of it refuses, and a returned proof whose
-    /// `alg`/`jwk` match none of it is not forwarded.
-    #[must_use]
-    pub fn intersection(&self, advertised: Option<&Value>) -> Vec<KeyAlgorithm> {
-        let names = advertised_names(advertised);
-        self.0
+    /// Keep the preferred algorithm alongside the full negotiated list.
+    fn intersection(
+        &self,
+        member: &'static str,
+        advertised: &Value,
+    ) -> Result<(KeyAlgorithm, Vec<KeyAlgorithm>), KeyAlgorithmError> {
+        let names = advertised
+            .as_array()
+            .and_then(|names| names.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| KeyAlgorithmError::Malformed {
+                member,
+                advertised: advertised.to_string(),
+            })?;
+        let algorithms: Vec<_> = self
+            .0
             .iter()
             .copied()
-            .filter(|a| names.iter().any(|n| n == a.jose_name()))
-            .collect()
+            .filter(|a| names.contains(&a.jose_name()))
+            .collect();
+        let Some(&first) = algorithms.first() else {
+            return Err(KeyAlgorithmError::NoCommon {
+                member,
+                advertised: names.into_iter().map(str::to_owned).collect(),
+                preference: self.0.iter().map(|a| a.jose_name()).collect(),
+            });
+        };
+        Ok((first, algorithms))
     }
 
     /// The DPoP algorithm for the authorization server `metadata`: from its
@@ -232,8 +229,8 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
-    /// [`KeyAlgorithmError::NoCommon`] when the server accepts none of the wallet's
-    /// algorithms.
+    /// [`KeyAlgorithmError::Malformed`] for a member that is no array of names;
+    /// [`KeyAlgorithmError::NoCommon`] when the server accepts none of the wallet's algorithms.
     pub fn dpop_algorithm(
         &self,
         metadata: &super::types::AsMetadata,
@@ -244,33 +241,46 @@ impl KeyPreference {
         )
     }
 
-    /// The DPoP algorithms the client-held asks carry for the authorization
-    /// server `metadata` (issue #404): every algorithm its
-    /// `dpop_signing_alg_values_supported` (RFC 9449, Section 5.1) and the
-    /// preference share, most preferred first — **empty when the server
-    /// publishes no list** (unconstrained: the legacy ask, the host's
-    /// device key signs as before).
-    #[must_use]
-    pub fn dpop_algorithms(&self, metadata: &super::types::AsMetadata) -> Vec<KeyAlgorithm> {
-        self.intersection(metadata.dpop_signing_alg_values_supported.as_ref())
+    /// RFC 9449 §5.1. Only an absent advertisement leaves the host unconstrained.
+    ///
+    /// # Errors
+    ///
+    /// An invalid list or one with no common algorithm prevents a DPoP request.
+    pub fn dpop_algorithms(
+        &self,
+        metadata: &super::types::AsMetadata,
+    ) -> Result<Vec<KeyAlgorithm>, KeyAlgorithmError> {
+        metadata
+            .dpop_signing_alg_values_supported
+            .as_ref()
+            .map_or_else(
+                || Ok(Vec::new()),
+                |names| {
+                    self.intersection("dpop_signing_alg_values_supported", names)
+                        .map(|(_, all)| all)
+                },
+            )
     }
 
-    /// The client-attestation PoP algorithms the attestation asks carry for
-    /// the authorization server `metadata` (issue #404): every algorithm its
-    /// `client_attestation_pop_signing_alg_values_supported`
-    /// (draft-ietf-oauth-attestation-based-client-auth, Section 5.1) and
-    /// the preference share, most preferred first — empty when the server
-    /// publishes no list (unconstrained, as above).
+    /// The optional client attestation is omitted when the AS and wallet cannot agree
+    /// on a PoP algorithm (draft-ietf-oauth-attestation-based-client-auth §5.1).
+    /// Only an absent advertisement leaves the host unconstrained.
     #[must_use]
     pub fn attestation_pop_algorithms(
         &self,
         metadata: &super::types::AsMetadata,
-    ) -> Vec<KeyAlgorithm> {
-        self.intersection(
-            metadata
-                .client_attestation_pop_signing_alg_values_supported
-                .as_ref(),
-        )
+    ) -> Option<Vec<KeyAlgorithm>> {
+        metadata
+            .client_attestation_pop_signing_alg_values_supported
+            .as_ref()
+            .map_or_else(
+                || Some(Vec::new()),
+                |names| {
+                    self.intersection("client_attestation_pop_signing_alg_values_supported", names)
+                        .map(|(_, all)| all)
+                        .ok()
+                },
+            )
     }
 
     /// The OpenID4VCI proof algorithm for `configuration`: from its `jwt` proof type's
@@ -278,6 +288,7 @@ impl KeyPreference {
     ///
     /// # Errors
     ///
+    /// [`KeyAlgorithmError::Malformed`] for a member that is no array of names;
     /// [`KeyAlgorithmError::NoCommon`] when the configuration accepts none of the wallet's
     /// algorithms.
     pub fn proof_algorithm(

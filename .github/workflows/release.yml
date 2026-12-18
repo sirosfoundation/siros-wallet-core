@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/rust-toolchain
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install cargo-ndk
         run: cargo install cargo-ndk
@@ -94,7 +94,7 @@ jobs:
           path: bindings/
       - name: Derive package version from tag
         run: echo "PKG_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-      - name: Build AAR
+      - name: Build AAR with its matching Android picker
         run: make aar VERSION="$PKG_VERSION"
       - name: Generate Maven POM
         run: make pom VERSION="$PKG_VERSION"
@@ -114,8 +114,8 @@ jobs:
             </servers>
           </settings>
           EOF
-          AAR=$(ls target/siros-wallet-core-*.aar)
-          POM=$(ls target/siros-wallet-core-*.pom)
+          AAR="target/siros-wallet-core-${PKG_VERSION}.aar"
+          POM="target/siros-wallet-core-${PKG_VERSION}.pom"
           # Non-fatal: a re-run 409s when the artifact is already
           # published (GH Packages is overwrite-hostile); the Central
           # publish below carries the same non-fatal flag and the same
@@ -150,7 +150,7 @@ jobs:
           pom: target/siros-wallet-core-${{ env.PKG_VERSION }}.pom
           sources-dir: .
           name: siros-wallet-core
-          description: The SIROS wallet engine - UniFFI bindings and the native library for Android
+          description: The SIROS wallet engine and Android Credential Manager picker
           url: https://github.com/sirosfoundation/siros-wallet-core
           central-username: ${{ secrets.CENTRAL_USERNAME }}
           central-password: ${{ secrets.CENTRAL_PASSWORD }}
@@ -161,8 +161,10 @@ jobs:
         with:
           name: aar
           path: |
-            target/siros-wallet-core-*.aar
-            target/siros-wallet-core-*.pom
+            target/siros-wallet-core-${{ env.PKG_VERSION }}.aar
+            target/siros-wallet-core-${{ env.PKG_VERSION }}.pom
+            target/matcher.wasm
+            target/matcher.wasm.sha256
 
   # ── The engine server's container image ────────────────────────────
   #
@@ -221,6 +223,8 @@ jobs:
           path: artifacts/bindings/
       - name: Package bindings
         run: cd artifacts && zip -r bindings.zip bindings/
+      - name: Verify the downloaded picker
+        run: cd artifacts && sha256sum --check matcher.wasm.sha256
       - name: Create Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
@@ -229,4 +233,6 @@ jobs:
             artifacts/engine_adapter_sdk.xcframework.zip
             artifacts/siros-wallet-core-*.aar
             artifacts/siros-wallet-core-*.pom
+            artifacts/matcher.wasm
+            artifacts/matcher.wasm.sha256
             artifacts/bindings.zip

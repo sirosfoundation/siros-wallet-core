@@ -1,6 +1,6 @@
 {
   "name": "@sirosfoundation/siros-wallet-core",
-  "description": "The SIROS wallet engine for the browser — the full OID4VCI and OID4VP flows (WMP, DCQL, DPoP, JARM, the Digital Credentials API channel) compiled to WebAssembly, driving over a plain JSON-RPC surface with the page's fetch and the wallet's UI callbacks behind the engine's ports. The OIDF conformance suite's wallet plans pass against it.",
+  "description": "Browser WebAssembly wallet with typed local OpenID4VCI, OpenID4VP, DCQL matching, consent and Digital Credentials API support. Hosts provide storage, networking, interaction and keys.",
   "keywords": [
     "siros",
     "wasm",

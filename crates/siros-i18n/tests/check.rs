@@ -1,10 +1,10 @@
 //! `Context::check` over the rows of every derived error and statement this binary links: the rows
-//! are the derives' ids, and the check refuses a formatter whose options no module defines, a row
-//! no module words and a wording that names an argument its row lacks.
+//! are the derives' ids, and the check refuses a row no module words and a wording that names an
+//! argument its row lacks.
 
 use std::path::Path;
 
-use siros_i18n::{CheckError, Context, Formatters};
+use siros_i18n::{CheckError, Context};
 
 siros_i18n::scope!("checked");
 
@@ -53,7 +53,7 @@ fn the_rows_are_the_linked_crates_derives() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let crates = manifest.parent().expect("the crates directory");
     let counted = [
-        crates.join("siros-i18n/src"),
+        manifest.join("src"),
         crates.join("siros-syntax/src"),
         crates.join("siros-explain/src"),
         manifest.join("tests/check.rs"),
@@ -105,18 +105,52 @@ fn check_refuses_an_unworded_row_and_an_unknown_key() {
     );
 }
 
+/// `D` U+0323 U+0307 is outside NFC, which writes it U+1E0C U+0307 (UAX #15): the MF2 suite's
+/// own example (syntax.json, string.json). `a` U+0308 is outside NFC, which writes it U+00E4.
 #[test]
-fn check_refuses_a_formatter_without_its_options() {
-    let context = Context::new().formatters(
-        Formatters::new()
-            .default_formatter::<u32>("siros:date")
-            .expect("the build has :siros:date"),
-    );
+fn check_refuses_a_name_an_identifier_a_key_and_a_literal_outside_nfc() {
+    let outside = "D\u{323}\u{307}";
+    let check = |extra: &str| {
+        let module = format!("{}extra.m = {extra}\n", wording(Some("name")));
+        Context::new()
+            .module(&module)
+            .expect("the module loads")
+            .check()
+    };
+    let id = "extra.m".to_owned();
     assert_eq!(
-        context.check(),
-        Err(CheckError::Undefined {
-            of: "u32",
-            function: "siros:date".to_owned()
+        check(&format!(".local ${outside} = {{x}} {{{{{{${outside}}}}}}}")),
+        Err(CheckError::Name {
+            id: id.clone(),
+            name: outside.to_owned()
         })
     );
+    assert_eq!(
+        check(&format!(
+            ".local $x = {{a :string}} .match $x {outside} {{{{a}}}} * {{{{b}}}}"
+        )),
+        Err(CheckError::Key {
+            id: id.clone(),
+            key: outside.to_owned()
+        })
+    );
+    assert_eq!(
+        check(&format!("{{{outside} :string}}")),
+        Err(CheckError::Literal {
+            id,
+            literal: outside.to_owned()
+        })
+    );
+    let identifier = |identifier: &str| {
+        Err(CheckError::Identifier {
+            id: "extra.m".to_owned(),
+            identifier: identifier.to_owned(),
+        })
+    };
+    assert_eq!(
+        check("{$x :string \u{E4}=1 a\u{308}=2}"),
+        identifier("a\u{308}")
+    );
+    assert_eq!(check(&format!("{{$x @{outside}}}")), identifier(outside));
+    assert_eq!(check("{\u{1E0C}\u{307} :string}"), Ok(()));
 }

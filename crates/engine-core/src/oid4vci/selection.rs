@@ -3,7 +3,10 @@
 //! the wallet issues — the selected SET (#28 / go-wallet-backend#549,
 //! Platform-Epics#63).
 //!
-//! Three sources, in order:
+//! A local wallet always asks the user to approve the issuer and exact
+//! configurations. Any preselection limits the choices it can approve.
+//!
+//! The WMP policy has three sources, in order:
 //!
 //! 1. **The flow-start set** — the wallet that already chose names its
 //!    subset in `selected_credential_configuration_ids` on the flow
@@ -16,7 +19,7 @@
 //!    answer: a SET (a subset of the offer — one, several, or all; the
 //!    legacy single-id answer stays accepted as a one-element set).
 //!
-//! Exactly one resolvable configuration auto-selects under every mode:
+//! Exactly one resolvable configuration auto-selects under both WMP modes:
 //! no progress, no ask (a single-configuration offer is not a choice).
 //!
 //! Every answer is constrained to the offer's configurations — a
@@ -29,11 +32,11 @@
 //! and de-duplication apply to every answer: the answer's own order
 //! is not a sorting instruction.
 
-use engine_ports::{AvailableCredential, CredentialSelectionParams, HostError};
+use engine_ports::{AvailableCredential, CredentialSelectionParams, HostError, TxCodePrompt};
 
 use crate::runtime::FlowContext;
 
-use super::types::IssuerMetadata;
+use super::types::{CredentialOffer, OfferedConfigurations};
 
 /// Why a selection refused: the user declined, or the answer named no
 /// configuration the offer put on the table.
@@ -64,62 +67,54 @@ pub enum SelectionPolicy {
 }
 
 impl SelectionPolicy {
-    /// Parses the flow start's `issuance_selection_policy` member: an
-    /// unrecognized value becomes the issue_all default rather than a
-    /// refusal, so a typo cannot break a flow the user already chose
-    /// nothing in — the offer's own semantics decide.
+    /// Each policy with its configured name: the Go engine's
+    /// `server.engine_issuance_selection_policy` values.
+    pub const NAMES: [(&'static str, Self); 2] = [
+        ("issue_all", Self::IssueAll),
+        ("user_selects", Self::UserSelects),
+    ];
+
+    /// Parses the flow start's `issuance_selection_policy` member in
+    /// [`Self::NAMES`]: an unrecognized value becomes the issue_all
+    /// default rather than a refusal, so a typo cannot break a flow the
+    /// user already chose nothing in — the offer's own semantics decide.
     #[must_use]
     pub fn parse(configured: Option<&str>) -> Self {
-        match configured {
-            Some("user_selects") => Self::UserSelects,
-            _ => Self::IssueAll,
-        }
+        configured
+            .and_then(|configured| Self::NAMES.iter().find(|(name, _)| *name == configured))
+            .map_or(Self::IssueAll, |(_, policy)| *policy)
     }
 }
 
 /// The configurations the offer puts on the table, in the offer's
 /// order, as the `awaiting_selection` progress and the selection ask
 /// carry them: the id, the display, the format, the `vct`.
-///
-/// An offered id the metadata does not define is not on offer — the
-/// issuer named a configuration it never published — and the ask never
-/// presents it (it cannot be selected).
-pub fn available_of(metadata: &IssuerMetadata, offer_ids: &[String]) -> Vec<AvailableCredential> {
-    let configurations = metadata
-        .credential_configurations
-        .as_object()
-        .map(|configs| {
-            offer_ids
-                .iter()
-                .filter_map(|id| {
-                    let config = configs.get(id.as_str())?;
-                    Some(AvailableCredential {
-                        id: id.clone(),
-                        // The first display entry, raw: issuer-controlled
-                        // display content, passed through for the
-                        // selection UI to render (the core has no say on
-                        // what gets said).
-                        display: config
-                            .get("display")
-                            .and_then(|v| v.as_array())
-                            .and_then(|entries| entries.first())
-                            .cloned(),
-                        format: config
-                            .get("format")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_owned(),
-                        vct: config
-                            .get("vct")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_owned(),
-                    })
-                })
-                .collect::<Vec<_>>()
+pub fn available_of(offered: &OfferedConfigurations<'_>) -> Vec<AvailableCredential> {
+    offered
+        .iter()
+        .map(|offered| {
+            let config = offered.configuration();
+            AvailableCredential {
+                id: offered.id().to_owned(),
+                // The first display entry, raw: issuer-controlled
+                // display content, passed through for the
+                // selection UI to render (the core has no say on
+                // what gets said).
+                display: config
+                    .get("display")
+                    .and_then(|v| v.as_array())
+                    .and_then(|entries| entries.first())
+                    .cloned(),
+                format: offered.format().to_owned(),
+                vct: config
+                    .get("vct")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                doc_type: None,
+            }
         })
-        .unwrap_or_default();
-    configurations
+        .collect()
 }
 
 /// The selection's answer: the selected SET of configuration ids, or
@@ -136,21 +131,19 @@ pub struct Selection {
 /// an offered id the metadata never defined cannot be selected), and
 /// the answer's own order is not a sorting instruction.
 fn ordered_subset(
-    metadata: &IssuerMetadata,
-    offer_ids: &[String],
+    offered: &OfferedConfigurations<'_>,
     answer: &[String],
 ) -> Result<Vec<String>, SelectionError> {
-    let available = available_of(metadata, offer_ids);
-    let offered: rustc_hash::FxHashSet<&str> = available.iter().map(|a| a.id.as_str()).collect();
-    if answer.is_empty() || answer.iter().any(|id| !offered.contains(id.as_str())) {
+    if answer.is_empty() || answer.iter().any(|id| offered.get(id).is_none()) {
         return Err(SelectionError::Invalid);
     }
     let mut seen = rustc_hash::FxHashSet::default();
-    let ordered = offer_ids
+    let ordered = offered
         .iter()
-        .filter(|id| offered.contains(id.as_str()) && answer.contains(id))
-        .filter(|id| seen.insert(id.as_str()))
-        .cloned()
+        .map(|configuration| configuration.id())
+        .filter(|id| answer.iter().any(|answered| answered == id))
+        .filter(|id| seen.insert(*id))
+        .map(str::to_owned)
         .collect::<Vec<_>>();
     if ordered.is_empty() {
         return Err(SelectionError::Invalid);
@@ -174,19 +167,18 @@ fn ordered_subset(
 pub async fn select_configurations(
     ctx: &FlowContext,
     flow_id: &str,
-    metadata: &IssuerMetadata,
-    offer_ids: &[String],
+    offered: &OfferedConfigurations<'_>,
     pre_selected: &[String],
     policy: SelectionPolicy,
 ) -> Result<Selection, SelectionError> {
     // 1. The flow-start set: the wallet that already chose. It IS the
     // selection — no ask runs, whatever the policy.
     if !pre_selected.is_empty() {
-        let configuration_ids = ordered_subset(metadata, offer_ids, pre_selected)?;
+        let configuration_ids = ordered_subset(offered, pre_selected)?;
         return Ok(Selection { configuration_ids });
     }
 
-    let available = available_of(metadata, offer_ids);
+    let available = available_of(offered);
 
     // Exactly one: auto-selected, no progress, no ask (the Go rule) —
     // under every mode.
@@ -213,23 +205,124 @@ pub async fn select_configurations(
         )
         .await;
 
+    ask(
+        ctx,
+        offered,
+        CredentialSelectionParams {
+            flow_id: flow_id.to_owned(),
+            credential_issuer: String::new(),
+            tx_code: None,
+            available,
+        },
+    )
+    .await
+}
+
+/// A wallet preselection limits what may be shown. It never grants permission to issue.
+pub(super) async fn review(
+    ctx: &FlowContext,
+    offer: &CredentialOffer,
+    tx_code: Option<TxCodePrompt>,
+    offered: &OfferedConfigurations<'_>,
+    pre_selected: &[String],
+) -> Result<Selection, SelectionError> {
+    let choices = if pre_selected.is_empty() {
+        &offer.credential_configuration_ids
+    } else {
+        pre_selected
+    };
+    let allowed = ordered_subset(offered, choices)?;
+    let mut available = available_of(offered);
+    let mut seen = rustc_hash::FxHashSet::default();
+    available.retain(|entry| allowed.contains(&entry.id) && seen.insert(entry.id.clone()));
+    for entry in &mut available {
+        let config = offered
+            .get(&entry.id)
+            .ok_or(SelectionError::Invalid)?
+            .configuration();
+        // OpenID4VCI 1.0 §12.2.4 and Appendix A.2. Earlier issuers supplied
+        // display directly on the configuration.
+        entry.doc_type = config
+            .get("doctype")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        if let Some(first) = config.pointer("/credential_metadata/display/0") {
+            entry.display = Some(first.clone());
+        }
+    }
+    let selection = ask(
+        ctx,
+        offered,
+        CredentialSelectionParams {
+            flow_id: ctx.flow_id.clone(),
+            credential_issuer: offer.credential_issuer.clone(),
+            tx_code,
+            available,
+        },
+    )
+    .await?;
+    if selection
+        .configuration_ids
+        .iter()
+        .any(|id| !allowed.contains(id))
+    {
+        return Err(SelectionError::Invalid);
+    }
+    Ok(selection)
+}
+
+/// OpenID4VCI 1.0 §4.1.1. Never forward the grant or pre-authorized code as display data.
+pub(super) fn prompt(value: &serde_json::Value) -> Result<TxCodePrompt, SelectionError> {
+    let fields = value.as_object().ok_or(SelectionError::Invalid)?;
+    let input_mode = match fields.get("input_mode").map(serde_json::Value::as_str) {
+        None => "numeric",
+        Some(Some(mode @ ("numeric" | "text"))) => mode,
+        _ => return Err(SelectionError::Invalid),
+    };
+    let length = fields
+        .get("length")
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or(SelectionError::Invalid)
+        })
+        .transpose()?;
+    let description = fields
+        .get("description")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| s.chars().count() <= 300 && !s.chars().any(char::is_control))
+                .map(str::to_owned)
+                .ok_or(SelectionError::Invalid)
+        })
+        .transpose()?;
+    Ok(TxCodePrompt {
+        input_mode: input_mode.into(),
+        length,
+        description,
+    })
+}
+
+async fn ask(
+    ctx: &FlowContext,
+    offered: &OfferedConfigurations<'_>,
+    params: CredentialSelectionParams,
+) -> Result<Selection, SelectionError> {
     let answer = ctx
         .host()
-        .request_credential_selection(CredentialSelectionParams {
-            flow_id: flow_id.to_owned(),
-            available,
-        })
+        .request_credential_selection(params)
         .await
         .map_err(|err| match err {
             // The user declined the offer itself.
             HostError::Declined => SelectionError::Declined,
             // A host that cannot answer: fail closed — never issue
             // configurations unasked.
-            HostError::Cannot(_) => SelectionError::Invalid,
+            HostError::Cannot(_) | HostError::Unsupported => SelectionError::Invalid,
         })?;
 
     // The answer's set (the plural member; the legacy single member is
     // the one-element set), constrained to the offer, offer-ordered.
-    let configuration_ids = ordered_subset(metadata, offer_ids, &answer.ids())?;
+    let configuration_ids = ordered_subset(offered, &answer.ids())?;
     Ok(Selection { configuration_ids })
 }

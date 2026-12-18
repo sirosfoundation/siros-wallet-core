@@ -28,16 +28,27 @@ required-features = ["mls"]
 [features]
 bindgen = ["uniffi/cli"]
 # The MLS crypto surface (the wmp-mls spec): the wallet's in-process
-# OpenMLS provider. The 0.8 line rides wmp-mls (0.9 raised its MSRV
-# above the workspace floor).
+# OpenMLS provider. The feature builds wmp-mls, so it needs wmp-mls's
+# floor (1.94).
 mls = ["dep:wmp-mls"]
 
+picker = ["dep:siros-picker", "dep:getrandom"]
+
 [dependencies]
+base64.workspace = true
+siros-picker = { path = "../siros-picker", optional = true }
+getrandom = { version = "0.3", optional = true }
 engine-core = { path = "../engine-core" }
+engine-oid4vp = { path = "../engine-oid4vp" }
 engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
 wmp-mls = { path = "../wmp-mls", optional = true }
-rustc-hash = { workspace = true }
+# The circuit pins and `Sources`, and the wire of the app's prover: its job and its answer.
+siros-zkp-catalogues = { workspace = true, features = ["request"] }
+siros-zkp-req = { workspace = true }
+# The registration of the app's stored credentials, and the trust store and time it reads.
+engine-host-match = { path = "../engine-host-match" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 uniffi = { version = "0.28", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread"] }
@@ -51,4 +62,17 @@ uniffi = { version = "0.28", features = ["build"] }
 workspace = true
 
 [dev-dependencies]
+base16ct = { workspace = true }
+siros-trust = { workspace = true }
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread", "macros"] }
+# The circuit test: the SHA-256 of the answered file, computed apart from the pin check.
+sha2 = { workspace = true }
+# The core path's test: the test Verifier's signed request, the wallet's PID and the test app's
+# wording; the Verifier's form read back.
+siros-testkit = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["request-decryption", "cbor"] }
+serde_urlencoded = { workspace = true }
+# The registration test's oracles: each format's own registration, and nym_auth 0.7's vectors.
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }

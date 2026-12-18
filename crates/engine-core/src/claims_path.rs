@@ -45,7 +45,7 @@ pub(crate) enum ClaimsPath {
 /// A presentation request's claims path pointer (OpenID4VP 1.0 §7), parsed by the semantics of
 /// its credential's format.
 #[derive(Debug)]
-pub(crate) enum PresentationClaimsPath {
+pub enum PresentationClaimsPath {
     /// A pointer into a JSON-based Credential (§7.1).
     Json(Vec<JsonComponent>),
     /// A pointer into an ISO mdoc (§7.2): "exactly two components", each a string.
@@ -63,7 +63,7 @@ pub(crate) enum PresentationClaimsPath {
 /// A component as OpenID4VP 1.0 §7 writes it, in a pointer into a Credential of a format
 /// OpenID4VCI 1.0 Appendix A does not define, or of no format.
 #[derive(Debug)]
-pub(crate) enum PresentationComponent {
+pub enum PresentationComponent {
     /// A JSON string.
     Key(String),
     /// A JSON number whose value is a non-negative integer.
@@ -74,7 +74,7 @@ pub(crate) enum PresentationComponent {
 
 /// A component of a pointer into a JSON-based Credential (Appendix C.1, OpenID4VP 1.0 §7.1).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum JsonComponent {
+pub enum JsonComponent {
     /// Selects the member of an object with this key: a JSON string.
     Key(String),
     /// Selects the element of an array at this position, from 0: a non-negative integer.
@@ -142,10 +142,7 @@ impl ClaimsPath {
 impl PresentationClaimsPath {
     /// The pointer the JSON value `value` writes into a Credential of the format `format`;
     /// `None` is a format OpenID4VCI 1.0 Appendix A does not define, or no format.
-    pub(crate) fn parse(
-        value: &Value,
-        format: Option<CredentialFormat>,
-    ) -> Result<Self, ClaimsPathError> {
+    pub fn parse(value: &Value, format: Option<CredentialFormat>) -> Result<Self, ClaimsPathError> {
         let items = items_of(value)?;
         match format {
             Some(

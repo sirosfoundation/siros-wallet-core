@@ -1,15 +1,16 @@
 // The zkp presenter seam: the library's default answer to the engine's
 // `vp` ask, over the browser presenter wasm (proving/siros-zkp-req-wasm,
-// wasm-pack --target web) and the Longfellow circuits artifact the page
-// serves. The page's CONSENT stays the page's (the separate consent ask);
+// wasm-pack --target web) and the circuit artifacts the page's mirrors
+// serve. The page's CONSENT stays the page's (the separate consent ask);
 // a page providing its own `ui.vp` replaces this construction entirely.
 //
 // The chain mirrors the Kotlin/Swift presenters exactly (the same wasm
 // module the conformance page uses):
 //
 //   prepare(query, metadata, credential, seed, handover, verifier_id)
-//     → dataToSign → the DEVICE KEY's ES256 (WebCrypto; the key never
-//     crosses the wasm boundary) → job → prove → assemble → vpTokenJson
+//     → the selected system's prover (obtainProver) → dataToSign → the
+//     DEVICE KEY's ES256 (WebCrypto; the key never crosses the wasm
+//     boundary) → job → prove → assemble → vpTokenJson
 //
 // The handover is OpenID4VP 1.0 B.2.6.1's redirect form, built from the
 // engine's verified facts:
@@ -18,49 +19,93 @@
 // the thumbprint the engine passed (base64url of RFC 7638's digest),
 // null when the request carried no response encryption.
 
-/** The presenter configuration. */
+/** The presenter configuration. The wasm obtains each system's circuit
+ *  artifact from `cacheName`'s cache first, then from `circuitsUrl` for
+ *  the v1 Longfellow system, then from each of `mirrors`. It checks each
+ *  file's size and SHA-256 against the system file's pin
+ *  (`systems/longfellow-nym_auth-0.7.md`, Section 8). */
 export interface PresenterOptions {
   /** The presenter wasm's JS glue URL (wasm-pack --target web: the
    *  generated .js; the .wasm sits beside it). */
   wasmUrl: string;
-  /** The Longfellow circuits artifact (`circuits.zst`) the page serves —
-   *  the same pinned file the verifier's image bakes. */
-  circuitsUrl: string;
-  /** The system to prove with when the request's own advertised formats
-   *  name none. Defaults to the Longfellow nym_auth circuit. */
+  /** The URL of the v1 Longfellow file (`circuits.zst`) the page serves,
+   *  under any name: the same pinned file the verifier's image bakes. */
+  circuitsUrl?: string;
+  /** The mirrors' base URLs, each ending in `/`, tried in order. A
+   *  system's file is a base followed by its pinned file name, such as
+   *  `nym_auth_mdoc_v07.lfa2.zst`. */
+  mirrors?: string[];
+  /** The Cache Storage cache that keeps the obtained files. It needs a
+   *  secure context. Absent: every load fetches. */
+  cacheName?: string;
+  /** The systems whose provers load with the wasm, before any
+   *  presentation: a fetch at a presentation tells the mirror which
+   *  system the wallet uses, and when (system file §8). A presentation
+   *  obtains any other system's prover when it selects that system.
+   *  Absent: the v1 Longfellow system when `circuitsUrl` is set, else
+   *  none. */
+  systems?: string[];
+  /** The system to prove with. Absent: the presenter selects the first of
+   *  the request's `system_id_values` that reads the credential's layout. */
   system?: string;
 }
 
+/** The v1 Longfellow system, whose file `circuitsUrl` locates. */
+const LONGFELLOW_V1 = "urn:circuits:longfellow:nym_auth:v1";
+
 /** The wasm module's surface as this seam uses it (wasm-bindgen's
- *  generated names; the module is loaded dynamically from the page). */
+ *  generated names; the module is loaded dynamically from the page).
+ *  `credentialUsable` and `seedCommits` are module exports: the wasm
+ *  declares them as functions, outside `ZkpPresenter`. */
 interface PresenterModule {
   default: (input?: string | URL) => Promise<void>;
   ZkpPresenter: {
     prepare(input: unknown): PresenterPrepared;
-    /** #161: whether an mdoc credential can present at the current time —
-     * the same credential half `prepare` tests (form, signature,
-     * validity), without a query. Null when the build predates it. */
-    credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
-    /** G8 (#198): whether a delivered seed commits to the credential's
-     * own seed commitment — the receipt-time check, read through the
-     * rulebook's declared seed-path (the claim row, not a hardwired
-     * name). Null when the build predates it or the check cannot judge
-     * (another doctype, a form it cannot read); the caller decides what
-     * that means. */
-    seedCommits?(credential: string, seed: Uint8Array): { commits: boolean } | null;
   };
+  /** #161: whether an mdoc credential can present at the current time —
+   * the same credential half `prepare` tests (form, signature,
+   * validity), without a query. Absent when the build predates it. */
+  credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
+  /** G8 (#198): whether a delivered seed opens the credential's own
+   * commitment — the receipt-time check: the v1 items' ssc through the
+   * rulebook's declared seed-path, or nym_auth 0.7's bsc. Throws the
+   * refusal shape when the check cannot judge (another doctype, a form
+   * its reader refuses). Absent when the build predates it. */
+  seedCommits?(credential: string, seed: Uint8Array): { commits: boolean };
   ZkpProvers: new () => PresenterProvers;
+  /** Obtains a system's circuit artifact through the wasm's sources and
+   *  loads its prover; throws the refusal shape when no source gives the
+   *  pinned file. */
+  obtainProver(input: ObtainInput): Promise<SystemProver>;
   vpTokenJson(entries: unknown): string;
 }
 
+/** `obtainProver`'s input. */
+interface ObtainInput {
+  system: string;
+  cache?: string;
+  url?: string;
+  mirrors: string[];
+}
+
+/** A loaded prover, opaque but for its system. */
+interface SystemProver {
+  system(): string;
+}
+
 interface PresenterPrepared {
+  /** The system the statement proves with. */
+  system(): string;
   dataToSign(): Uint8Array;
   job(deviceSignature: Uint8Array): unknown;
   assemble(output: unknown): Uint8Array;
 }
 
 interface PresenterProvers {
-  loadLongfellow(circuitsZst: Uint8Array): void;
+  /** Holds a loaded prover in place of its system's. */
+  add(prover: SystemProver): void;
+  /** The identifiers of the loaded systems. */
+  systems(): string[];
   prove(job: unknown): { pseudonym(): Uint8Array; zkProof(): Uint8Array };
 }
 
@@ -79,7 +124,8 @@ export interface PresenterRefusal {
  *  share. */
 export type PresenterRefusalCause =
   /** The proving assets did not load, even after the cache-busted retry
-   *  (#146) — the page reload is the remedy. */
+   *  (#146): the wasm, or the selected system's circuit artifact. The
+   *  page reload is the remedy. */
   | "presenter-load-failed"
   /** The ask carries no selection, or no match context was captured for
    *  the flow. */
@@ -90,11 +136,17 @@ export type PresenterRefusalCause =
    *  an old record from before the seed metadata, or a plain delivery;
    *  reset-and-receive is the remedy. */
   | "record-seed-missing"
-  /** The record's seed does not commit to its own ssc (#167) — a stale
-   *  seed reaching the proving path (an engine state from a replaced
-   *  record) would build an INVALID proof and the verifier answers
-   *  'invalid response'; the honest answer is the refusal. */
+  /** The record's seed does not open its own commitment (#167): the v1
+   *  items' ssc, or nym_auth 0.7's bsc. A stale seed reaching the proving
+   *  path (an engine state from a replaced record) would build an INVALID
+   *  proof and the verifier answers 'invalid response'; the honest answer
+   *  is the refusal. */
   | "record-seed-mismatch"
+  /** The record's seed cannot be checked against its credential: the
+   *  credential's commitment does not read, or the presenter build has no
+   *  `seedCommits`. A seed no check judged never proves (privatedata-spec
+   *  5A.2). */
+  | "record-seed-unjudged"
   /** The engine could not verify the request (no certificate-authenticated
    *  client_id) — binding a proof to an unverified verifier would let a
    *  hostile one name itself as the proof's subject. */
@@ -118,7 +170,6 @@ export interface VpAskParams {
   verifier_jwk_thumbprint: string;
   verifier_session_id: string;
   transaction_data: string[];
-  selection_handle?: string | null;
   verified_request?: {
     client_id: string;
     client_id_scheme?: string;
@@ -294,9 +345,9 @@ async function usableRecords(
     // stays), and it is resolved ONCE for the whole filter, not per
     // record.
     module ??= (await load())?.module ?? null;
-    if (!module?.ZkpPresenter?.credentialUsable) return true;
+    if (!module?.credentialUsable) return true;
     try {
-      const answer = module.ZkpPresenter.credentialUsable(credential);
+      const answer = module.credentialUsable(credential);
       if (answer == null) return true; // the build predates the check
       return answer.usable;
     } catch {
@@ -592,9 +643,10 @@ export function secretSeedOf(metadata: unknown): Uint8Array | null {
 
 /**
  * The zkp presenter port: answers the engine's `vp` ask for `zkp_req`
- * queries. One instance per wallet; the wasm module and the circuits load
- * once (the artifact is fetched the moment the first presentation needs
- * it — a page that wants it warm can call {@link ZkpPresenterPort.ready}).
+ * queries. One instance per wallet; the wasm module and the provers of
+ * `options.systems` load once (a page that wants them warm calls
+ * {@link ZkpPresenterPort.ready}). A presentation obtains the prover of a
+ * system outside them when it selects that system.
  */
 export class ZkpPresenterPort {
   readonly #options: PresenterOptions;
@@ -623,8 +675,9 @@ export class ZkpPresenterPort {
    *  module map keeps a failed import for the url permanently). */
   #loadAttempts = 0;
 
-  /** Loads the wasm module and the circuits; null when the load fails —
-   *  a FAILED IMPORT IS NOT A VERDICT: the next call retries with a
+  /** Loads the wasm module and the provers of the preloaded systems; null
+   *  when the load fails — a FAILED IMPORT IS NOT A VERDICT: the next
+   *  call retries with a
    *  fresh url (the module map caches the rejection for the exact url
    *  it happened on; a cache-busting query forces the browser to fetch
    *  again — without it, one transient blip on a phone's network
@@ -640,9 +693,10 @@ export class ZkpPresenterPort {
         const module = (await import(this.#options.wasmUrl + bust)) as unknown as PresenterModule;
         await module.default();
         const provers = new module.ZkpProvers();
-        const circuits = await fetch(this.#options.circuitsUrl);
-        if (!circuits.ok) throw new Error(`the circuits artifact answered ${circuits.status}`);
-        provers.loadLongfellow(new Uint8Array(await circuits.arrayBuffer()));
+        const preloaded = this.#options.systems ?? (this.#options.circuitsUrl ? [LONGFELLOW_V1] : []);
+        for (const system of preloaded) {
+          provers.add(await module.obtainProver(this.#obtainInput(system)));
+        }
         return { module, provers };
       } catch (error) {
         console.warn("[presenter] the proving assets failed to load (attempt " + this.#loadAttempts + ") — the flow refuses; the next call retries with a fresh url:", error);
@@ -653,19 +707,46 @@ export class ZkpPresenterPort {
     return this.#loaded;
   }
 
+  /** `obtainProver`'s input for `system`: the cache, the v1 Longfellow
+   *  file's own URL, then the mirrors. */
+  #obtainInput(system: string): ObtainInput {
+    return {
+      system,
+      cache: this.#options.cacheName,
+      url: system === LONGFELLOW_V1 ? this.#options.circuitsUrl : undefined,
+      mirrors: this.#options.mirrors ?? [],
+    };
+  }
+
+  /** Whether `loaded` holds `system`'s prover, obtaining it when it does
+   *  not. One failed attempt does not kill the flow (#146): a second
+   *  attempt follows a network blip. */
+  async #holds(loaded: { module: PresenterModule; provers: PresenterProvers }, system: string): Promise<boolean> {
+    if (loaded.provers.systems().includes(system)) return true;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        loaded.provers.add(await loaded.module.obtainProver(this.#obtainInput(system)));
+        return true;
+      } catch (error) {
+        console.warn(`[presenter] the circuit artifact of ${system} failed to load (attempt ${attempt}):`, error);
+      }
+    }
+    return false;
+  }
+
   /** The receipt-time commitment check (#186's class), G8-read (#198):
    * the presenter's own `seedCommits` answers first — the rulebook's
    * declared seed-path (the claim row its table carries), not a
    * hardwired name — and this module's `ssc` walk is the fallback for a
    * presenter build that predates the export or a load that failed (a
    * failed import is not a verdict; the walk judges what it can read).
-   * Null when nothing can judge: the seam fails open, the store takes
-   * the record as delivered, the proving step validates the document.
+   * Null when the walk cannot judge, and a throw when the export cannot:
+   * either way the store refuses the record.
    */
   async seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
     const loaded = await this.ready();
-    const answered = loaded?.module.ZkpPresenter.seedCommits?.(credential, seed);
-    if (answered != null) return answered.commits;
+    const exported = loaded?.module.seedCommits;
+    if (exported) return exported(credential, seed).commits;
     return seedCommitsToRecordSsc(seed, credential);
   }
 
@@ -675,7 +756,6 @@ export class ZkpPresenterPort {
    *  claims the query names. Returns null when the page answered. */
   async match(flowId: string, params: MatchAskParams): Promise<{
     selections: Array<{ credential_query_id: string; credential_id: string; disclosed_claims: string[] }>;
-    handle: string | null;
   } | null> {
     // The raw-JSON members arrive as Maps, NESTED ones included (see
     // fromEngineJson): the query objects inside credentials are Maps too.
@@ -730,7 +810,7 @@ export class ZkpPresenterPort {
           : [],
       });
     }
-    return { selections, handle: null };
+    return { selections };
   }
 
   /** The sign refusal with its cause — the wallet surfaces the cause as
@@ -788,26 +868,20 @@ export class ZkpPresenterPort {
     // reaches the proving path from anywhere else — a stale one held in
     // engine state from a record the replace semantics have since
     // retired — builds an INVALID proof and the verifier answers
-    // 'invalid response'. The check judges only what it can read: a
-    // document whose ssc does not parse fails OPEN (exactly as the
-    // usable filter does) and the proving step validates the document
-    // itself; a READABLE ssc the seed does not commit to refuses.
-    if ((await seedCommitsToRecordSsc(seed, credential)) === false) {
+    // 'invalid response'. A READABLE ssc the seed does not commit to
+    // refuses here; a document whose ssc the walk cannot read goes to the
+    // presenter's own check below, once the module loads.
+    const walked = await seedCommitsToRecordSsc(seed, credential);
+    if (walked === false) {
       return this.#refusal(
         "record-seed-mismatch",
         "the record's seed does not commit to its own ssc — a stale seed from an earlier record; reset-and-receive is the remedy",
       );
     }
 
-    // The system: the request's own advertised circuits, else the option.
-    let system = this.#options.system ?? "urn:circuits:longfellow:nym_auth:v1";
-    try {
-      const offered = (context.metadata ? JSON.parse(context.metadata) : null) as {
-        vp_formats_supported?: { zkp_req?: { system_id_values?: string[] } };
-      } | null;
-      const named = offered?.vp_formats_supported?.zkp_req?.system_id_values?.[0];
-      if (typeof named === "string" && named) system = named;
-    } catch { /* the metadata unreadable: the option's default stands */ }
+    // The system: the option's, else the presenter selects the first of the request's
+    // system_id_values that reads the credential's layout (nym_auth 0.7, "Systems").
+    const system = this.#options.system;
 
     // The verifier id: ONLY the certificate-authenticated client_id the
     // engine verified (the x509_san_dns form the presenter parses) —
@@ -844,9 +918,37 @@ export class ZkpPresenterPort {
     if (!loaded) {
       return this.#refusal("presenter-load-failed", "the proving assets did not load, even after the cache-busted retry — the page reload is the remedy");
     }
+    // The walk reads the v1 items' `ssc` alone. A decoy-digest or item-layout credential holds
+    // `bsc`, and the presenter's seedCommits judges its opening (nym_auth 0.7, "Issuance of
+    // the seeds"). A seed neither check judges never proves.
+    if (walked === null) {
+      const exported = loaded.module.seedCommits;
+      if (!exported) {
+        return this.#refusal(
+          "record-seed-unjudged",
+          "the record's seed cannot be checked: its ssc does not read, and the presenter build has no seedCommits",
+        );
+      }
+      let commits: boolean;
+      try {
+        commits = exported(credential, seed).commits;
+      } catch (thrown) {
+        return this.#refusal(
+          "record-seed-unjudged",
+          `the record's seed cannot be checked against its credential (${(thrown as Partial<PresenterRefusal>)?.code ?? String(thrown)})`,
+        );
+      }
+      if (!commits) {
+        return this.#refusal(
+          "record-seed-mismatch",
+          "the record's seed does not open its own commitment — a stale seed from an earlier record; reset-and-receive is the remedy",
+        );
+      }
+    }
 
+    let prepared: PresenterPrepared;
     try {
-      const prepared = loaded.module.ZkpPresenter.prepare({
+      prepared = loaded.module.ZkpPresenter.prepare({
         system,
         query: selectedQuery,
         clientMetadata: context.metadata ?? "{}",
@@ -856,6 +958,16 @@ export class ZkpPresenterPort {
         verifierIdForm: "x509_san_dns",
         verifierId,
       });
+    } catch (thrown) {
+      return this.#wasmRefusal(flowId, thrown);
+    }
+    // The prover of the system prepare selected, obtained before the
+    // device key signs: a missing artifact refuses without a signature.
+    if (!(await this.#holds(loaded, prepared.system()))) {
+      return this.#refusal("presenter-load-failed", "the circuit artifact of the selected system did not load, even after a retry — the page reload is the remedy");
+    }
+
+    try {
       const signature = await this.#sign(prepared.dataToSign());
       const job = prepared.job(new Uint8Array(signature));
       const output = loaded.provers.prove(job);
@@ -878,17 +990,20 @@ export class ZkpPresenterPort {
       this.#context.delete(flowId);
       return { vp_token: vpToken };
     } catch (thrown) {
-      // The wasm's uniform refusal shape — the engine's ask gets the
-      // allowlisted code, never the presenter's internals. The refusal's
-      // cause is the wasm itself (its own {error_code, kind, code}
-      // shape rides in the event's message) for the integrator's
-      // diagnostics.
-      const refusal = thrown as Partial<PresenterRefusal>;
-      this.#context.delete(flowId);
-      const code = typeof refusal.code === "string" ? refusal.code : "SIGN_REFUSED";
-      const detail =
-        [refusal.kind, refusal.error_code].filter((part): part is string => typeof part === "string").join("/") || code;
-      return this.#refusal("engine-refusal", `the wasm presenter refused (${detail})`, code);
+      return this.#wasmRefusal(flowId, thrown);
     }
+  }
+
+  /** The wasm's uniform refusal shape — the engine's ask gets the
+   *  allowlisted code, never the presenter's internals. The refusal's
+   *  cause is the wasm itself (its own {error_code, kind, code} shape
+   *  rides in the event's message) for the integrator's diagnostics. */
+  #wasmRefusal(flowId: string, thrown: unknown): { refusal: { code: string; cause: PresenterRefusalCause; message: string } } {
+    const refusal = thrown as Partial<PresenterRefusal>;
+    this.#context.delete(flowId);
+    const code = typeof refusal.code === "string" ? refusal.code : "SIGN_REFUSED";
+    const detail =
+      [refusal.kind, refusal.error_code].filter((part): part is string => typeof part === "string").join("/") || code;
+    return this.#refusal("engine-refusal", `the wasm presenter refused (${detail})`, code);
   }
 }

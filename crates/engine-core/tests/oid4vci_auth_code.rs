@@ -10,16 +10,6 @@ use engine_ports::{HttpClient, HttpError, HttpRequest, Rng};
 static PREFERENCE: std::sync::LazyLock<engine_core::oid4vci::key_algorithm::KeyPreference> =
     std::sync::LazyLock::new(engine_core::oid4vci::key_algorithm::KeyPreference::default);
 
-struct FakeRng;
-impl Rng for FakeRng {
-    fn fill(&self, buf: &mut [u8]) -> bool {
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = (i as u8).wrapping_add(7);
-        }
-        true
-    }
-}
-
 struct FailingRng;
 impl Rng for FailingRng {
     fn fill(&self, _buf: &mut [u8]) -> bool {
@@ -464,24 +454,27 @@ async fn the_code_exchange_carries_the_attestation_and_retries_the_challenge() {
 
 // ─── PKCE ─────────────────────────────────────────────────────────
 
+/// RFC 7636 Appendix B gives the entropy, the verifier and the S256 challenge.
 #[test]
-fn the_verifier_is_43_unreserved_characters() {
-    let pkce = PkcePair::generate(&FakeRng).expect("generate");
-    assert_eq!(pkce.code_verifier.len(), 43);
-    assert!(pkce
-        .code_verifier
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-}
+fn the_generated_pkce_pair_matches_the_rfc_vector() {
+    struct AppendixB;
+    impl Rng for AppendixB {
+        fn fill(&self, buf: &mut [u8]) -> bool {
+            buf.copy_from_slice(&[
+                116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22,
+                212, 37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83, 132, 141, 121,
+            ]);
+            true
+        }
+    }
 
-#[test]
-fn the_challenge_is_the_s256_of_the_verifier() {
-    let pkce = PkcePair::generate(&FakeRng).expect("generate");
-    assert_eq!(pkce.code_challenge, s256_challenge(&pkce.code_verifier));
-    // RFC 7636's own test vector (appendix B): the deterministic
-    // verifier and its challenge.
+    let pkce = PkcePair::generate(&AppendixB).expect("generate");
     assert_eq!(
-        s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        pkce.code_verifier(),
+        "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    );
+    assert_eq!(
+        pkce.code_challenge(),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
 }
@@ -544,7 +537,7 @@ async fn a_par_error_carries_the_as_error_code() {
     let err = push_authorization_request(&http, "https://as.example/par", &[])
         .await
         .expect_err("refuses");
-    assert!(matches!(err, ParError::Status { status: 400, .. }));
+    assert!(matches!(err, ParError::Status { status: 400, error } if error == "invalid_client"));
 }
 
 #[tokio::test]
@@ -580,31 +573,18 @@ fn the_par_url_carries_only_client_id_and_request_uri() {
 #[test]
 fn the_plain_url_carries_all_parameters_and_preserves_the_fixed_ones() {
     let url = build_authorization_url(
-        "https://as.example/authorize?tenant=x",
+        "https://as.example/authorize?tenant=x+y%26a&client_id=fixed",
         "client-1",
         &[
             ("response_type".to_owned(), "code".to_owned()),
-            ("scope".to_owned(), "openid".to_owned()),
+            ("scope".to_owned(), "openid ~é".to_owned()),
         ],
         None,
     );
-    assert!(url.contains("tenant=x"));
-    assert!(url.contains("response_type=code"));
-    assert!(url.contains("scope=openid"));
-    assert!(url.contains("client_id=client-1"));
-}
-
-#[test]
-fn an_appended_parameter_overrides_a_fixed_one() {
-    let url = build_authorization_url(
-        "https://as.example/authorize?client_id=fixed",
-        "client-1",
-        &[],
-        None,
+    assert_eq!(
+        url,
+        "https://as.example/authorize?tenant=x%2By%26a&client_id=client-1&response_type=code&scope=openid%20~%C3%A9"
     );
-    // client_id is set, not duplicated.
-    assert!(url.contains("client_id=client-1"));
-    assert!(!url.contains("client_id=fixed"));
 }
 
 // ─── the exchange ─────────────────────────────────────────────────

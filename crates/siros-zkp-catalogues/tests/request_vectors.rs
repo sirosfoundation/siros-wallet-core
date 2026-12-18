@@ -8,21 +8,15 @@
     clippy::indexing_slicing
 )]
 
-use std::fs;
-use std::path::PathBuf;
+#[path = "support/vectors.rs"]
+mod vectors;
 
 use serde_json::{json, Value};
-use siros_dcql::CredentialQuery;
 use siros_zkp_catalogues::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
-use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
-
-fn member(vector: &Value, value_key: &str, text_key: &str) -> Value {
-    match (vector.get(value_key), vector.get(text_key)) {
-        (Some(v), _) => v.clone(),
-        (None, Some(Value::String(t))) => serde_json::from_str(t).unwrap_or(Value::Null),
-        _ => Value::Null,
-    }
-}
+use siros_zkp_catalogues::pattern::grammar::{Query, Read};
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
+use siros_zkp_catalogues::testing::read_query;
+use siros_zkp_req::{RequestReview, ZkpFormats, ZkpReqQuery};
 
 fn rule_json(rule: CatalogueRule) -> Value {
     let mut out = json!({"error": rule.code()});
@@ -46,49 +40,29 @@ fn rule_json(rule: CatalogueRule) -> Value {
     out
 }
 
-fn verdict(vector: &Value) -> Value {
-    let query = member(vector, "query", "query_text");
-    let metadata = member(vector, "client_metadata", "client_metadata_text");
-    let query = match CredentialQuery::parse(&query) {
-        Ok(query) => query,
-        Err(error) => return json!({"error": error.code()}),
+fn verdict(name: &str, vector: &Value) -> Value {
+    let parsed = match read_query(&vector["query"], ZkpReqQuery::parse) {
+        Err(refusal) => return RequestReview::dcql(&refusal).to_json(),
+        Ok(Err(rule)) => return json!({"error": rule.code()}),
+        Ok(Ok(parsed)) => parsed,
     };
-    let parsed = match ZkpReqQuery::parse(&query) {
-        Ok(parsed) => parsed,
-        Err(rule) => return json!({"error": rule.code()}),
-    };
-    if let Err(rule) = ZkpFormats::from_client_metadata(&metadata) {
+    if let Err(rule) = ZkpFormats::from_client_metadata(&vector["client_metadata"]) {
         return json!({"error": rule.code()});
     }
-    match NymAuthQuery::from_query(parsed) {
-        Ok(applies) => json!({"valid": {"catalogue": matches!(applies, Catalogued::NymAuth(_))}}),
+    let native = NymAuthQuery::from_query(parsed.clone())
+        .map(|query| matches!(query, Catalogued::NymAuth(_)));
+    let configured =
+        Query::<NymAuthRulebook>::read(parsed).map(|query| matches!(query, Read::Query(_)));
+    assert_eq!(native, configured, "{name}");
+    match native {
+        Ok(applies) => json!({"valid": {"catalogue": applies}}),
         Err(rule) => rule_json(rule),
     }
 }
 
 #[test]
 fn request_vectors() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/request");
-    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    paths.sort();
-    assert!(!paths.is_empty(), "no vector in {}", dir.display());
-    let failures: Vec<String> = paths
-        .iter()
-        .filter_map(|path| {
-            let vector: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            let got = verdict(&vector);
-            (got != vector["expect"]).then(|| {
-                format!(
-                    "{}: got {got}, want {}",
-                    path.file_stem().unwrap().to_string_lossy(),
-                    vector["expect"]
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    for (name, vector) in vectors::cases("tests/vectors/request") {
+        assert_eq!(verdict(&name, &vector), vector["expect"], "{name}");
+    }
 }

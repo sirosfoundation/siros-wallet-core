@@ -59,18 +59,31 @@ structural resemblance to the oracle as a blocker.
 
 The [README's build section](README.md#build-and-test) lists what CI checks.
 
+[AGENTS.md](AGENTS.md)'s [Tests](AGENTS.md#tests), [Types](AGENTS.md#types)
+and [Wording](AGENTS.md#wording) sections bind every change: tests live in each
+crate's `tests/` and enforce a source of truth outside the code they test,
+types parse once at construction, and the crates ship no End-User text: each
+declares its errors and statements as an id and named arguments, and
+siros-testkit's `locales/` word every one in English and German for the tests.
+`cargo xtask layout` checks the layout these rules give.
+
 `proving/` is a second workspace: the proof backends and the browser presenter,
-whose dependency zk-cred-longfellow needs Rust 1.91 (`bigint_helper_methods`),
-above the root workspace's 1.89 floor. Run its commands from there.
+whose dependencies need Rust 1.95, above the root workspace's floor. Run its
+commands from there.
 
-`siros-dcql` is published to crates.io and therefore may not depend on any other
-crate in this workspace. CI enforces this with `cargo publish --dry-run`; please
-do not work around it.
+Rust 1.89 is the floor of this workspace. A crate that needs a newer compiler
+raises `rust-version` in its own manifest and says why there. wmp-mls does, for
+openmls 0.10. The MSRV job checks the workspace on 1.89, less the crates with a
+higher floor. It then checks each crate on its own floor, with its default
+features and with `--no-default-features`. Last, it checks each crate's `mls`
+feature on wmp-mls's floor, since that feature builds wmp-mls.
 
-Rust 1.89 is the floor of every crate in this workspace. The MSRV job checks
-the workspace on 1.89, then each crate with its default features and with
-`--no-default-features`. If you raise a floor, raise it in the manifest that
-owns it and say why there.
+A build compiles what it registers. `cargo xtask builds` checks each build of
+`xtask/builds.json`, the design's section 4.11, against the crates it must not
+compile, the siros-i18n features it compiles, and the count of crates it stays
+below; `cargo xtask alone` builds and documents each crate alone, and checks the
+workspace crates it names. A change that adds a feature or a dependency edge
+updates the table in the same pull request.
 
 Nothing panics outside the tests: a type makes the impossible state
 unrepresentable, or the caller receives an error. CI holds each crate to it with
@@ -81,17 +94,10 @@ root denies the panic lints outside the tests, as the other roots do.
 ## Changelog
 
 Changes that a user or a downstream consumer would notice go in
-[`CHANGELOG.md`](CHANGELOG.md), under `Unreleased`, in the same PR. Changes to
-`siros-dcql`'s public API also go in [its own
-changelog](crates/siros-dcql/CHANGELOG.md), which is versioned independently
-because the crate is released on crates.io on its own schedule.
+[`CHANGELOG.md`](CHANGELOG.md), under `Unreleased`, in the same PR.
 
 Releasing renames `Unreleased` to the version and dates it; that is the only
 time the heading changes.
-
-A breaking change to `siros-dcql` needs a minor bump — pre-1.0 that is what
-`cargo semver-checks` demands, and it will fail the build until the version
-admits to the change.
 
 ## Pull requests
 

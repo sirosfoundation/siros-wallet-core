@@ -38,10 +38,10 @@ pub mod verify;
 #[cfg(feature = "credential")]
 pub mod witness;
 
-use serde_json::Value;
 #[cfg(feature = "request")]
-use siros_codec::signature::Signature;
-use siros_mdoc::DigestAlgorithm;
+use crate::signature::Signature;
+use siros_mdoc::stored::DigestAlgorithm;
+use siros_openid4vp::json::Node;
 use siros_zkp_req::{CredentialType, InputName};
 use std::fmt::Debug;
 
@@ -56,7 +56,6 @@ use self::features::Feature;
 use self::grammar::{GrammarFault, Pseudonym};
 use self::mdoc_form::{ClaimSpec, Claims, FormFault, MdocParts};
 use self::systems::SystemSpec;
-use siros_display::proof::Wording;
 
 /// A rulebook as the standard pattern reads it: the config and the derivation closures the
 /// flow composes. nym_auth's implementation is
@@ -137,15 +136,6 @@ pub trait Rulebook {
     /// hand (the native-plugin form, the module docs' escape hatch).
     const FEATURES: &'static [Feature];
 
-    /// The rulebook's presentation vocabulary (G9): per feature, locale-keyed,
-    /// what each function proves — the wording the ask rows carry and every
-    /// renderer (the SDKs, the mini-wallet) shows. One entry per function,
-    /// keyed by its `fn_id`; a feature the table does not word falls back to
-    /// the `fn_id` as its label, never a caller's own text. The entries'
-    /// `fn_id`s are the [`FEATURES`](Self::FEATURES) table's own — a stale
-    /// key words nothing.
-    const VOCABULARY: &'static [(&'static str, &'static [Wording])];
-
     /// The named configuration `name`, with its `verifier_context`: the rulebook's
     /// vocabulary of `pseudonym` configurations and their context rules.
     ///
@@ -153,7 +143,7 @@ pub trait Rulebook {
     ///
     /// [`ConfigFault`](grammar::ConfigFault): `config` names none, or `verifier_context`
     /// breaks its rule for the configuration.
-    fn read_config(name: &str, context: Option<&Value>) -> Result<Config, grammar::ConfigFault>;
+    fn read_config(name: &str, context: Option<&Node<'_>>) -> Result<Config, grammar::ConfigFault>;
 
     /// The PRF the rulebook names `text`.
     fn prf_of(text: &str) -> Option<Prf>;

@@ -2,14 +2,17 @@
 //! fallback), the exact identity check, the `metadata_type` policy, and
 //! the 10 MB size limit — the S1 resolver's second step.
 
-use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy};
+use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, Pdp, RedirectPolicy};
+use serde::Deserialize;
+use serde_json::Value;
 
+use super::signed_metadata::{self, Lookup, MetadataSigner, SignedForm, SignedMetadataRefusal};
 use super::types::{IssuerMetadata, IssuerMetadataError, MetadataType};
 
 /// The maximum size of an issuer metadata document: 10 MB (the P0.6
 /// correction: `maxResponseBodyBytes` in the Go resolver is 10 MB; 1 MiB is
 /// the AS-metadata limit).
-const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 
 /// Resolves the issuer metadata for the given `credential_issuer` URL.
 ///
@@ -27,12 +30,20 @@ const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 ///   exact: no normalization, no trailing-slash stripping.
 /// - A signed document that fails verification is a terminal error, never
 ///   a fallback to unsigned.
+/// - A `require-*` policy refuses the other form: `require-signed` a
+///   document without a verified signature.
 /// - 406 fallback only when the `metadata_type` policy allows it.
+///
+/// `now_unix` is the Clock port's time. A signed metadata's `exp` and `nbf`
+/// are read against it. `pdp` answers the trust question of a signed
+/// metadata whose header names its key by `kid` or `trust_chain`.
 pub async fn resolve_issuer_metadata(
     http: &dyn HttpClient,
+    pdp: &dyn Pdp,
     credential_issuer: &str,
     metadata_type: MetadataType,
     allow_plaintext: bool,
+    now_unix: i64,
 ) -> Result<IssuerMetadata, IssuerMetadataError> {
     // Build the candidate URLs: the 1.0 literal form first, then the
     // 1.1-draft form (one terminating slash removed), only when different.
@@ -72,10 +83,29 @@ pub async fn resolve_issuer_metadata(
 
         match response.status {
             200 => {
-                // Parse the document.
-                let mut metadata = parse_metadata(&response.body, &response.headers)?;
-                if metadata_type == MetadataType::RequireSigned && !metadata.is_signed {
-                    return Err(IssuerMetadataError::SignedVerificationFailed);
+                let mut metadata = parse_metadata(
+                    &response.body,
+                    &response.headers,
+                    credential_issuer,
+                    now_unix,
+                    Lookup {
+                        pdp,
+                        http,
+                        allow_plaintext,
+                        document: None,
+                    },
+                )
+                .await?;
+
+                // The deployment's `metadata_type` policy: a `require-*` policy refuses the
+                // other form (OpenID4VCI 1.0 §12.2.2). `parse_metadata` refused a signature that
+                // does not verify, under every policy, so a signed document holds its signer.
+                let signed = metadata.signer.is_some();
+                if !metadata_type.admits(signed) {
+                    return Err(IssuerMetadataError::FormRefused {
+                        policy: metadata_type,
+                        signed,
+                    });
                 }
 
                 // Exact identity: `credential_issuer` must equal the
@@ -176,119 +206,95 @@ fn build_fallback_url(credential_issuer: &str) -> String {
     literal.strip_suffix('/').unwrap_or(&literal).to_owned()
 }
 
-/// Parses the metadata document. A JWT media type is accepted only after its
-/// compact JWS verifies under the leaf key of its `x5c` chain, or its embedded
-/// `jwk` (RFC 7515 §4.1.6, §4.1.3).
-fn parse_metadata(
+/// Parses the metadata document. The engine verifies a signed form before it reads a value of
+/// the document.
+/// - A `Content-Type` of a signed form's media type marks a served JWT
+///   ([`signed_metadata::MEDIA_TYPES`]). Its verified payload is the metadata (§12.2.3: "All
+///   metadata parameters ... MUST be added as top-level claims in the JWS payload").
+/// - A JSON document's `signed_metadata` member is a signed JWT (draft 13 §11.2.3). Its verified
+///   claims replace the plain members of the same name: "metadata values conveyed in the signed
+///   JWT MUST take precedence over the corresponding values conveyed using plain JSON elements".
+async fn parse_metadata(
     body: &[u8],
     headers: &[(String, String)],
+    credential_issuer: &str,
+    now_unix: i64,
+    lookup: Lookup<'_>,
 ) -> Result<IssuerMetadata, IssuerMetadataError> {
     let content_type = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map(|(_, value)| value.to_owned())
+        .map(|(_, value)| value.as_str())
         .unwrap_or_default();
-    let is_signed = content_type.contains("openid-credential-issuer+jwt")
-        || content_type.contains("application/jwt");
-
-    if is_signed {
-        return parse_signed_metadata(body);
+    // RFC 9110 §8.3.1: parameters follow the type and subtype after a `;`.
+    let media_type = content_type
+        .split_once(';')
+        .map_or(content_type, |(essence, _)| essence)
+        .trim();
+    if signed_metadata::MEDIA_TYPES
+        .iter()
+        .any(|signed| media_type.eq_ignore_ascii_case(signed))
+    {
+        // An HTTP body may end with a line break. No part of a compact JWS holds whitespace
+        // (RFC 7515 §7.1).
+        let jws = std::str::from_utf8(body)
+            .map_err(|_| SignedMetadataRefusal::Malformed)?
+            .trim_ascii();
+        let verified = signed_metadata::verify(
+            jws,
+            SignedForm::Document,
+            credential_issuer,
+            now_unix,
+            &lookup,
+        )
+        .await?;
+        return metadata_of(
+            &Value::Object(verified.claims),
+            Some(verified.signer),
+            verified.payload,
+        );
     }
 
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| IssuerMetadataError::NotAnObject)?;
-    let mut metadata: IssuerMetadata =
-        serde_json::from_value(value).map_err(|_| IssuerMetadataError::NotAnObject)?;
-    metadata.is_signed = false;
-    metadata.raw = body.to_vec();
-    Ok(metadata)
+    let Ok(Value::Object(mut document)) = serde_json::from_slice::<Value>(body) else {
+        return Err(IssuerMetadataError::NotAnObject);
+    };
+    match document.remove(signed_metadata::MEMBER) {
+        // A document without a signature: the body is the metadata.
+        None | Some(Value::Null) => metadata_of(&Value::Object(document), None, body.to_vec()),
+        Some(Value::String(jws)) => {
+            // The member's `kid` may name a key of the document's own JWK Set.
+            let lookup = Lookup {
+                document: Some(&document),
+                ..lookup
+            };
+            let verified = signed_metadata::verify(
+                &jws,
+                SignedForm::Member,
+                credential_issuer,
+                now_unix,
+                &lookup,
+            )
+            .await?;
+            document.extend(verified.claims);
+            let document = Value::Object(document);
+            let raw = document.to_string().into_bytes();
+            metadata_of(&document, Some(verified.signer), raw)
+        }
+        Some(_) => Err(SignedMetadataRefusal::Member.into()),
+    }
 }
 
-/// Verifies and parses a compact issuer-metadata JWS. No payload member is
-/// deserialized before the signature and algorithm checks succeed.
-fn parse_signed_metadata(body: &[u8]) -> Result<IssuerMetadata, IssuerMetadataError> {
-    use base64::Engine as _;
-
-    let failed = || IssuerMetadataError::SignedVerificationFailed;
-    let text = std::str::from_utf8(body).map_err(|_| failed())?;
-    let parts: Vec<&str> = text.split('.').collect();
-    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
-        return Err(failed());
-    }
-    let header_bytes = parts
-        .first()
-        .and_then(|segment| decode_base64url(segment))
-        .ok_or_else(failed)?;
-    let header: serde_json::Value = serde_json::from_slice(&header_bytes).map_err(|_| failed())?;
-    let algorithm = header
-        .get("alg")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(failed)?;
-    // The deployment's JOSE profile accepts only the asymmetric algorithms
-    // used by its issuer and verifier metadata. In particular `none` and
-    // symmetric HMAC keys are never inferred from attacker-supplied material.
-    if !matches!(algorithm, "ES256" | "ES384" | "EdDSA") {
-        return Err(failed());
-    }
-
-    let material = header
-        .get("x5c")
-        .or_else(|| header.get("jwk"))
-        .cloned()
-        .ok_or_else(failed)?;
-    let jwk = if let Some(chain) = material.as_array() {
-        let leaf = chain
-            .first()
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(failed)?;
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(leaf)
-            .map_err(|_| failed())?;
-        jose_rs::jwk::cert::public_jwk_from_certificate_der(&der).map_err(|_| failed())?
-    } else {
-        serde_json::from_value::<jose_rs::jwk::Jwk>(material.clone()).map_err(|_| failed())?
-    };
-    if jwk.alg.as_deref().is_some_and(|alg| alg != algorithm) {
-        return Err(failed());
-    }
-    let payload = jose_rs::jws::compact::verify_with_jwk(&jwk, text).map_err(|_| failed())?;
-    let metadata: IssuerMetadata =
-        serde_json::from_slice(&payload).map_err(|_| IssuerMetadataError::NotAnObject)?;
+/// The metadata of a document, its signer and its raw text.
+fn metadata_of(
+    document: &Value,
+    signer: Option<MetadataSigner>,
+    raw: Vec<u8>,
+) -> Result<IssuerMetadata, IssuerMetadataError> {
+    let metadata =
+        IssuerMetadata::deserialize(document).map_err(|_| IssuerMetadataError::NotAnObject)?;
     Ok(IssuerMetadata {
-        is_signed: true,
-        envelope_key_material: Some(serde_json::to_vec(&material).map_err(|_| failed())?),
-        raw: payload,
+        signer,
+        raw,
         ..metadata
     })
-}
-
-/// Minimal base64url decoding.
-fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = encoded.as_bytes();
-    if bytes.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in bytes {
-        let v = value(b)?;
-        buffer = (buffer << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
 }

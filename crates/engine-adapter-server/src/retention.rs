@@ -12,8 +12,9 @@
 //! beside it. Three composites, one per ended session:
 //!
 //! - **The expire hook** ([`SessionExpirer`]): the engine registers one
-//!   [`Retention`] on the [`SessionService`](wmp_core::sessionservice::
-//!   SessionService), so an expired session's state releases the moment
+//!   [`Retention`] on the
+//!   [`SessionService`](wmp_core::sessionservice::SessionService), so an
+//!   expired session's state releases the moment
 //!   the sweep (or a resume attempt, core §4.5) expires the record.
 //! - **The close path**: `wmp.session.close` (core §4.3) releases
 //!   through [`Retention::release_session`] once the deletion happened.

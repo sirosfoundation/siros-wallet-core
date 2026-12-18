@@ -1,0 +1,79 @@
+// Copyright 2026 SIROS Foundation. BSD 2-Clause License.
+//! Layout v1: magic including version, little-endian u32 index size and total size,
+//! a compact JSON index, then pooled blobs. Every span is relative to the pool.
+//! Only the index and matching groups' spans are read by Credential Manager.
+
+use serde::{Deserialize, Serialize};
+
+use crate::Format;
+
+pub(crate) const MAGIC: [u8; 4] = *b"SPK\x01";
+pub(crate) const HEADER: usize = 12;
+// android-credman Host::credentials uses this same upper bound.
+pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_INDEX: usize = 1024 * 1024;
+pub(crate) const MAX_LABEL: usize = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct Span(pub u32, pub u32);
+
+// A fallback title can reuse an existing type string in the index.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(from = "Span", into = "Span")]
+pub(crate) enum Label {
+    Text(Span),
+    Type(u32),
+}
+
+// Every stored label is nonempty. Zero length therefore encodes a type ID.
+impl From<Span> for Label {
+    fn from(span: Span) -> Self {
+        match span {
+            Span(id, 0) => Self::Type(id),
+            other => Self::Text(other),
+        }
+    }
+}
+
+impl From<Label> for Span {
+    fn from(label: Label) -> Self {
+        match label {
+            Label::Type(id) => Self(id, 0),
+            Label::Text(span) => span,
+        }
+    }
+}
+
+#[cfg(feature = "android")]
+impl Label {
+    pub fn span(self) -> Option<Span> {
+        match self {
+            Self::Text(span) => Some(span),
+            Self::Type(_) => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Row {
+    pub format: Format,
+    pub types: Vec<u32>,
+    pub title: Label,
+    pub issuer: Option<Label>,
+    pub icon: Span,
+    pub references: Span,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Index {
+    pub types: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
+pub(crate) fn safe_text(text: &str) -> bool {
+    !text.trim().is_empty() && !text.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}

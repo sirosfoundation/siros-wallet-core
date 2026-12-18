@@ -8,12 +8,13 @@
     clippy::indexing_slicing
 )]
 
-use std::fs;
-use std::path::PathBuf;
+#[path = "support/vectors.rs"]
+mod vectors;
 
-use serde_json::Value;
-use siros_dcql::CredentialQuery;
-use siros_zkp_catalogues::prover::ProofFailure;
+use serde_json::{json, Value};
+use siros_zkp_catalogues::pattern::verify as configured;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
+use siros_zkp_catalogues::testing::read_query;
 use siros_zkp_catalogues::verify::{check_presentation, Rejection};
 use siros_zkp_req::{presentations_of, EncodingError, StructureRejection, ZkpReqQuery};
 
@@ -39,66 +40,43 @@ fn rejection_code(r: &Rejection) -> &'static str {
         Rejection::Presentation(EncodingError::WrongType(_)) => "presentation_member_wrong_type",
         Rejection::Presentation(EncodingError::OutOfRange(_)) => "presentation_member_range",
         Rejection::Structure(s) => structure_code(s),
-        Rejection::Request(_) | Rejection::Unsupported(_) => "request",
-        Rejection::ProofEncoding(_) | Rejection::Proof(ProofFailure::Encoding) => "proof_encoding",
-        Rejection::IssuerKeySet(_) => "issuer_key_set",
-        Rejection::ProofTime(_) => "proof_time",
-        Rejection::Results(_) => "results",
-        Rejection::Proof(ProofFailure::Invalid) => "proof_invalid",
-        Rejection::Proof(ProofFailure::PublicInput) => "public_input",
-        Rejection::Proof(ProofFailure::Internal) => "verifier_internal",
+        _ => r.code(),
     }
 }
 
-/// The first rule the vector breaks, or `None` when every presentation follows the draft.
-fn verdict(vector: &Value) -> Option<&'static str> {
+/// Both rulebooks must report the same typed rejection, including its position.
+fn verdict(name: &str, vector: &Value) -> Result<(), &'static str> {
     let query = &vector["query"];
     let metadata = &vector["client_metadata"];
-    let Ok(parsed) = CredentialQuery::parse(query).map(|query| ZkpReqQuery::parse(&query)) else {
-        return Some("request");
-    };
-    let Ok(parsed) = parsed else {
-        return Some("request");
+    let Ok(Ok(parsed)) = read_query(query, ZkpReqQuery::parse) else {
+        return Err("request");
     };
     let text = match (vector.get("vp_token"), vector.get("vp_token_text")) {
         (Some(v), _) => v.to_string(),
         (None, Some(Value::String(t))) => t.clone(),
-        _ => panic!("a vector has vp_token or vp_token_text"),
+        _ => panic!("{name} needs vp_token or vp_token_text"),
     };
-    let presentations = match presentations_of(&text, parsed.id(), parsed.multiplicity()) {
-        Ok(p) => p,
-        Err(e) => return Some(e.code()),
-    };
-    presentations.iter().find_map(|bytes| {
-        check_presentation(query, metadata, bytes)
-            .err()
-            .map(|r| rejection_code(&r))
-    })
+    let presentations = presentations_of(&text, parsed.id(), parsed.multiplicity())
+        .map_err(|error| error.code())?;
+    for bytes in presentations {
+        let native = check_presentation(query, metadata, &bytes).err();
+        let config =
+            configured::check_presentation::<NymAuthRulebook>(query, metadata, &bytes).err();
+        assert_eq!(native, config, "{name}");
+        if let Some(error) = native {
+            return Err(rejection_code(&error));
+        }
+    }
+    Ok(())
 }
 
 #[test]
 fn presentation_vectors() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/presentation");
-    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    paths.sort();
-    assert!(!paths.is_empty(), "no vector in {}", dir.display());
-    let failures: Vec<String> = paths
-        .iter()
-        .filter_map(|path| {
-            let vector: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            let want = vector["expect"]["error"].as_str();
-            let got = verdict(&vector);
-            (got != want).then(|| {
-                format!(
-                    "{}: got {got:?}, want {want:?}",
-                    path.file_stem().unwrap().to_string_lossy()
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    for (name, vector) in vectors::cases("tests/vectors/presentation") {
+        let result = match verdict(&name, &vector) {
+            Ok(()) => json!({"valid": true}),
+            Err(code) => json!({"error": code}),
+        };
+        assert_eq!(result, vector["expect"], "{name}");
+    }
 }

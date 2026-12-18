@@ -158,7 +158,7 @@ impl CircuitCurves {
     /// The curves of the catalog entry `entry`: its top-level [`ISSUER_ALG`] and
     /// [`DEVICE_ALG`] (sirosfoundation/go-zk-circuits#49), fully-specified identifiers
     /// (RFC 9864) mapped by [`Curve::of_sigalg`]. An entry that names neither falls
-    /// back to its [`CATALOG_PARAMS`] as [`from_catalog`] reads them.
+    /// back to its [`CATALOG_PARAMS`] as [`Self::from_catalog`] reads them.
     ///
     /// A mixed pair — an `ESP384` issuer with an `ESP256` device key — is refused
     /// ([`CatalogCurveError::MixedPair`]) until the catalog decides whether such

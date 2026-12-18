@@ -45,7 +45,7 @@ const fn window_end(window: i64) -> i64 {
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
     /// The window's start, unix seconds (aligned to
-    /// [`MINT_WINDOW_SECS`]).
+    /// 60 seconds).
     window: i64,
     /// The mints counted in the window so far.
     used: usize,
@@ -71,7 +71,7 @@ pub struct MintLimiter {
 
 impl MintLimiter {
     /// A limiter allowing `cap` mints per principal per
-    /// [`MINT_WINDOW_SECS`] window. A zero cap refuses every mint — the
+    /// 60-second window. A zero cap refuses every mint — the
     /// honest shape, so no constructor call can silently mean unlimited.
     pub fn new(cap: usize) -> Self {
         Self {

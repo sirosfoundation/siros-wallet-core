@@ -1,0 +1,21 @@
+# The test app's English wording of siros-openid4vp's statements.
+@locale en
+@dir ltr
+---
+
+[openid4vp.wallet]
+deny = Cancel
+share = Share
+none = None
+credential = Credential
+request_title = Share your data
+yes = Yes
+no = No
+claim = claim
+null = None
+text = {$value}
+number = {$value :number}
+date = {$value :date}
+date_time = {$value :datetime}
+bytes = {$length} bytes
+label = {$label}

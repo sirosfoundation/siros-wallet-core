@@ -7,15 +7,15 @@
     clippy::indexing_slicing
 )]
 
+use ciborium::Value as CborValue;
 use serde_json::Value;
-use siros_codec::date::Date;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_dcql::DocType;
-use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
-use siros_oid4vp::ClientId;
-use siros_oid4vp::{Handover, JwkThumbprint};
-use siros_zkp_catalogues::age::{AgeRange, Bound, Bounds};
+use sha2::{Digest, Sha256};
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType};
+use siros_mdoc::SessionTranscript;
+use siros_openid4vp::ids::ClientId;
+use siros_zkp_catalogues::age::{AgeRange, Bound};
 use siros_zkp_catalogues::catalogue::Config;
+use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::verifier_id::{
     pseudonym_sha256, verifier_input, Intermediary, ProverInput, VerifierId,
 };
@@ -33,21 +33,18 @@ fn date(text: &str) -> Date {
     Date::parse(text).unwrap()
 }
 
-fn hex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-        .collect()
+fn unhex(text: &str) -> Vec<u8> {
+    base16ct::mixed::decode_vec(text).expect("hexadecimal")
 }
 
 /// e2: the digest of the data the device key signs, with no `DeviceSigned` element.
 fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> Vec<u8> {
     device_signing_input(
-        &SessionTranscript::new(session_transcript.to_vec()),
+        &SessionTranscript::decode(session_transcript.to_vec()).unwrap(),
         &DocType::new(doc_type),
         &DeviceNameSpaces::empty(),
-        SignatureAlgorithm::Es256,
     )
+    .unwrap()
     .digest()
     .as_bytes()
     .to_vec()
@@ -153,11 +150,15 @@ fn age_check_bounds() {
     ];
     for (range, d, e, c, why) in cases {
         let bounds = AgeRange::parse(range).unwrap().bounds(date(d));
-        let want = Bounds {
-            earliest: e.map(|e| Bound::Date(date(e))),
-            cutoff: c.map(|c| Bound::Date(date(c))),
-        };
-        assert_eq!(bounds, want, "{range} at {d}: {why}");
+        let want = (
+            e.map(|e| Bound::Date(date(e))),
+            c.map(|c| Bound::Date(date(c))),
+        );
+        assert_eq!(
+            (bounds.earliest(), bounds.cutoff()),
+            want,
+            "{range} at {d}: {why}"
+        );
     }
 }
 
@@ -167,12 +168,12 @@ fn age_check_bounds() {
 fn age_check_bounds_out_of_every_window() {
     let d = date("2026-10-09");
     let bounds = AgeRange::parse("2027+").unwrap().bounds(d);
-    assert!(matches!(bounds.cutoff, Some(Bound::Date(c)) if c.year() == -1));
+    assert!(matches!(bounds.cutoff(), Some(Bound::Date(c)) if c.year() == -1));
     assert!(!bounds.within(Date::FIRST, Date::LAST));
     let huge = AgeRange::parse("99999999999999999999999+")
         .unwrap()
         .bounds(d);
-    assert_eq!(huge.cutoff, Some(Bound::Unencodable));
+    assert_eq!(huge.cutoff(), Some(Bound::Unencodable));
     assert!(!huge.within(Date::FIRST, Date::LAST));
 }
 
@@ -180,7 +181,9 @@ fn age_check_bounds_out_of_every_window() {
 #[test]
 fn pseudonym_vectors() {
     let v = vectors("pseudonym.json");
-    let seed: [u8; 16] = hex(v["secret_seed"].as_str().unwrap()).try_into().unwrap();
+    let seed: [u8; 16] = unhex(v["secret_seed"].as_str().unwrap())
+        .try_into()
+        .unwrap();
     let config = Config::KnownOffenderMatchingSsc;
     for verifier in v["verifiers"].as_array().unwrap() {
         let client_id = verifier["client_id"].as_str().unwrap();
@@ -189,16 +192,35 @@ fn pseudonym_vectors() {
         let vi = verifier_input(&config, &id);
         assert_eq!(
             vi.as_bytes().to_vec(),
-            hex(verifier["verifier_input"].as_str().unwrap()),
+            unhex(verifier["verifier_input"].as_str().unwrap()),
             "{client_id}"
         );
         let nym = pseudonym_sha256(&config, &seed, &ProverInput::ZEROS, &vi);
         assert_eq!(
             nym.as_bytes().to_vec(),
-            hex(verifier["pseudonym"].as_str().unwrap()),
+            unhex(verifier["pseudonym"].as_str().unwrap()),
             "{client_id}"
         );
     }
+}
+
+/// B.2.6's `SessionTranscript = [null, null, [name, bstr SHA-256(CBOR(info))]]`, the CDDL written
+/// with ciborium: the vectors state a thumbprint of no key, which only a key makes in the core.
+fn session_transcript(name: &str, info: Vec<CborValue>) -> Vec<u8> {
+    let cbor = |value: &CborValue| {
+        let mut out = Vec::new();
+        ciborium::into_writer(value, &mut out).unwrap();
+        out
+    };
+    let hash = Sha256::digest(cbor(&CborValue::Array(info))).to_vec();
+    cbor(&CborValue::Array(vec![
+        CborValue::Null,
+        CborValue::Null,
+        CborValue::Array(vec![
+            CborValue::Text(name.to_owned()),
+            CborValue::Bytes(hash),
+        ]),
+    ]))
 }
 
 /// The SessionTranscript of both channels and e2, against the challenge vectors the provers
@@ -208,45 +230,52 @@ fn session_vectors() {
     let v = vectors("session.json");
     for e in v["redirect"].as_array().unwrap() {
         let s = |k: &str| e[k].as_str().unwrap();
-        let thumbprint = JwkThumbprint::new(hex(s("jwk_thumbprint_hex")).try_into().unwrap());
-        let handover = Handover::redirect(
-            s("client_id"),
-            s("nonce"),
-            Some(&thumbprint),
-            s("response_uri"),
+        let transcript = session_transcript(
+            "OpenID4VPHandover",
+            vec![
+                CborValue::Text(s("client_id").to_owned()),
+                CborValue::Text(s("nonce").to_owned()),
+                CborValue::Bytes(unhex(s("jwk_thumbprint_hex"))),
+                CborValue::Text(s("response_uri").to_owned()),
+            ],
         );
-        let transcript = handover.session_transcript();
         assert_eq!(
             transcript,
-            hex(s("session_transcript_hex")),
+            unhex(s("session_transcript_hex")),
             "{}",
             s("name")
         );
         assert_eq!(
             challenge_digest(&transcript, s("doc_type")),
-            hex(s("challenge_digest_hex")),
+            unhex(s("challenge_digest_hex")),
             "{}",
             s("name")
         );
     }
     for e in v["dc_api"].as_array().unwrap() {
         let s = |k: &str| e[k].as_str().unwrap();
-        let transcript = hex(s("session_transcript_hex"));
+        let transcript = unhex(s("session_transcript_hex"));
         assert_eq!(
             challenge_digest(&transcript, s("doc_type")),
-            hex(s("challenge_digest_hex")),
+            unhex(s("challenge_digest_hex")),
             "{}",
             s("name")
         );
         if let Some(thumbprint) = e["jwk_thumbprint_hex"].as_str() {
-            let thumbprint = JwkThumbprint::new(hex(thumbprint).try_into().unwrap());
-            let handover = Handover::dc_api(s("origin"), s("nonce"), Some(&thumbprint));
-            assert_eq!(handover.session_transcript(), transcript, "{}", s("name"));
+            let core = session_transcript(
+                "OpenID4VPDCAPIHandover",
+                vec![
+                    CborValue::Text(s("origin").to_owned()),
+                    CborValue::Text(s("nonce").to_owned()),
+                    CborValue::Bytes(unhex(thumbprint)),
+                ],
+            );
+            assert_eq!(core, transcript, "{}", s("name"));
         }
     }
     for e in v["transcript_only"].as_array().unwrap() {
         let s = |k: &str| e[k].as_str().unwrap();
-        let digest = challenge_digest(&hex(s("session_transcript_hex")), s("doc_type"));
-        assert_eq!(digest, hex(s("challenge_digest_hex")), "{}", s("name"));
+        let digest = challenge_digest(&unhex(s("session_transcript_hex")), s("doc_type"));
+        assert_eq!(digest, unhex(s("challenge_digest_hex")), "{}", s("name"));
     }
 }

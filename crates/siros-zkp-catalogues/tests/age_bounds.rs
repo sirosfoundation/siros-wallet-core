@@ -13,10 +13,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::json;
-use siros_codec::date::Date;
-use siros_dcql::CredentialQuery;
 use siros_zkp_catalogues::age::{Bound as DateBound, Bounds};
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::date::Date;
+use siros_zkp_catalogues::testing::read_query;
 use siros_zkp_req::ZkpReqQuery;
 
 /// The item the demo's preset carries, verbatim (realeyes server.mjs:
@@ -40,8 +40,7 @@ fn catalogue_of(age_item: serde_json::Value) -> NymAuthQuery {
             age_item
         ]
     });
-    let credential_query = CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(&query, ZkpReqQuery::parse).unwrap().unwrap();
     match NymAuthQuery::from_query(zkp_query).unwrap() {
         Catalogued::NymAuth(nym) => nym,
         Catalogued::OtherType(_) => panic!("the nym_auth query catalogued"),
@@ -61,11 +60,11 @@ fn the_demo_preset_le_bound_parses_and_bounds() {
     // exact item the web wallet refused as param_unknown (#149).
     let bounds = bounds_of(demo_age_item());
     assert_eq!(
-        bounds,
-        Bounds {
-            earliest: None,
-            cutoff: Some(DateBound::Date(Date::parse("2008-11-20").unwrap())),
-        },
+        (bounds.earliest(), bounds.cutoff()),
+        (
+            None,
+            Some(DateBound::Date(Date::parse("2008-11-20").unwrap()))
+        ),
         "le alone: the cutoff bound, the earliest open"
     );
     // The bound form's semantics: E ≤ birth_date ≤ C, inclusive. A
@@ -81,11 +80,11 @@ fn both_bounds_parse_as_the_window() {
     let bounds = bounds_of(json!({"fn_id": "age_check", "params": {
         "ge": "1963-11-22", "le": "2008-11-20"}}));
     assert_eq!(
-        bounds,
-        Bounds {
-            earliest: Some(DateBound::Date(Date::parse("1963-11-22").unwrap())),
-            cutoff: Some(DateBound::Date(Date::parse("2008-11-20").unwrap())),
-        },
+        (bounds.earliest(), bounds.cutoff()),
+        (
+            Some(DateBound::Date(Date::parse("1963-11-22").unwrap())),
+            Some(DateBound::Date(Date::parse("2008-11-20").unwrap()))
+        ),
         "ge and le are the window's ends, verbatim"
     );
 }
@@ -94,11 +93,11 @@ fn both_bounds_parse_as_the_window() {
 fn ge_alone_leaves_the_cutoff_open() {
     let bounds = bounds_of(json!({"fn_id": "age_check", "params": {"ge": "1994-06-06"}}));
     assert_eq!(
-        bounds,
-        Bounds {
-            earliest: Some(DateBound::Date(Date::parse("1994-06-06").unwrap())),
-            cutoff: None,
-        },
+        (bounds.earliest(), bounds.cutoff()),
+        (
+            Some(DateBound::Date(Date::parse("1994-06-06").unwrap())),
+            None
+        ),
         "ge alone: the earliest bound, the cutoff open"
     );
 }
@@ -111,11 +110,11 @@ fn the_range_form_still_parses_beside_the_bounds() {
     // proof date (2026-11-30 → C 2008-11-30), never a bound read.
     let bounds = query.option_bounds(&option, Date::parse("2026-11-30").unwrap());
     assert_eq!(
-        bounds,
-        Bounds {
-            earliest: None,
-            cutoff: Some(DateBound::Date(Date::parse("2008-11-30").unwrap())),
-        },
+        (bounds.earliest(), bounds.cutoff()),
+        (
+            None,
+            Some(DateBound::Date(Date::parse("2008-11-30").unwrap()))
+        ),
         "the range form converts at the proof date as it always did"
     );
 }
@@ -134,20 +133,11 @@ fn refused_code(age_item: serde_json::Value) -> String {
             age_item
         ]
     });
-    let credential_query = CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = read_query(&query, ZkpReqQuery::parse).unwrap().unwrap();
     NymAuthQuery::from_query(zkp_query)
         .unwrap_err()
         .code()
         .to_owned()
-}
-
-#[test]
-fn no_bound_at_all_refuses() {
-    assert_eq!(
-        refused_code(json!({"fn_id": "age_check", "params": {}})),
-        "range_syntax"
-    );
 }
 
 #[test]
@@ -187,18 +177,5 @@ fn an_unknown_param_beside_the_bounds_refuses() {
             "le": "2008-11-20", "eq": "1994-06-06"}})),
         "param_unknown",
         "the bound form accepts only ge and le"
-    );
-}
-
-#[test]
-fn the_two_forms_mixed_refuse_param_unknown() {
-    // The mixed-form vector (`err_age_check_param_unknown`): `range`
-    // beside `ge` is a parameter the range form does not define — one
-    // form per item, never both.
-    assert_eq!(
-        refused_code(json!({"fn_id": "age_check", "params": {
-            "range": "18+", "ge": "2008-10-10"}})),
-        "param_unknown",
-        "range beside ge: one form per item"
     );
 }

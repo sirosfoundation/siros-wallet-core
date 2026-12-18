@@ -23,6 +23,12 @@
 async function engineConfig() {
   if (window.MINI_WALLET_CONFIG) return window.MINI_WALLET_CONFIG;
   const endpoints = await loadEndpoints();
+  // The mini host uses the same registered wallet and consent plans as the SDK.
+  const sources = await Promise.all(['en.mf2', 'openid4vp.mf2'].map(async name => {
+    const resource = await fetch(name);
+    if (!resource.ok) throw new Error('Cannot load mini-wallet resource ' + name);
+    return resource.text();
+  }));
 
   const fetchImpl = async (request) => {
     const headers = new Headers();
@@ -87,8 +93,8 @@ async function engineConfig() {
   };
 
   window.__mini_debug = { clientKey: endpoints.clientKeyJwk ? 'present' : 'absent' };
-  // The engine's outgoing notifications (wmp.flow.progress, complete,
-  // error) as JSON text — the flow results the resolved start answer
+  // The engine's flow notifications (wmp.flow.progress, complete) as
+  // JSON text — the flow results the resolved start answer
   // alone never carries (the Digital Credentials API response:
   // OpenID4VP 1.0 §8.4) land on window.__last_flow_message.
   const onNotification = (text) => {
@@ -106,6 +112,7 @@ async function engineConfig() {
   return {
     fetch: fetchImpl,
     host: 'mini',
+    wording: { locales: ['en'], sources },
     txCode: endpoints.txCode,
     onNotification,
     // The user-agent navigations: the authorization-code flow's AS
@@ -301,9 +308,17 @@ async function startRequest(requestUrl) {
   // rides the params beside the by-value request — the binding the
   // §8.4 check and the KB-JWT's aud name. Absent on the URL channel.
   const origin = query('origin') || '';
-  const params = looksLikeJwt
-    ? (origin ? { request: requestUrl, origin } : { request: requestUrl })
-    : requestUrl;
+  // Preserve the protocol explicitly. In particular a general JWS is JSON
+  // text, and guessing its protocol from a string would select compact JWS.
+  let params = requestUrl;
+  if (looksLikeJwt) {
+    if (!origin) throw new Error('A Digital Credentials API request requires the caller origin');
+    params = {
+      protocol: isJsonObject ? 'openid4vp-v1-multisigned' : 'openid4vp-v1-signed',
+      data: isJsonObject ? requestUrl : { request: requestUrl },
+      origin,
+    };
+  }
   const result = await wmp('wmp.flow.start', {
     wmp: { session_id: sessionId, version: '0.1' },
     flow_id: flowId,
@@ -329,9 +344,11 @@ async function startUnsignedRequest(encoded) {
   const sessionId = session.wmp.session_id;
   const flowId = 'flow-' + crypto.randomUUID();
   const decoded = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-  const data = JSON.parse(decoded);
+  const data = new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(decoded, ch => ch.charCodeAt(0)),
+  );
   const origin = query('origin') || '';
-  const params = { ...data, origin };
+  const params = { protocol: 'openid4vp-v1-unsigned', data, origin };
   const result = await wmp('wmp.flow.start', {
     wmp: { session_id: sessionId, version: '0.1' },
     flow_id: flowId,

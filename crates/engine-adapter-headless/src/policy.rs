@@ -4,7 +4,8 @@
 //! rules where a human wallet asks its user; a transport error, an
 //! unconfigured PDP, or a denial are all refusals, never a silent yes).
 
-use engine_ports::{ConsentParams, ConsentResult, HostError};
+use crate::presentation::now;
+use engine_ports::{AuthenticationResult, HostError};
 use serde_json::json;
 
 /// The PDP's answer to a disclosure ask.
@@ -23,6 +24,7 @@ impl ConsentPolicy {
         Self {
             client: reqwest::Client::builder()
                 .use_rustls_tls()
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
             url: url.trim_end_matches('/').to_owned(),
@@ -35,58 +37,36 @@ impl ConsentPolicy {
         !self.url.is_empty()
     }
 
-    /// The disclosure decision: the credential-verifier evaluation the
-    /// engine's trust side runs, mirrored for the consent — the subject
-    /// is the wallet's own disclosure action, the resource the claims.
-    pub async fn decide_disclosure(
+    /// AuthZEN Trust Registry Profile: subject and resource identify the same flow.
+    /// A permit authorizes exactly the presented disclosure. Strong authentication
+    /// additionally requires evidence from this evaluation, in the engine's wire form.
+    pub(crate) async fn approve(
         &self,
-        params: &ConsentParams,
-    ) -> Result<ConsentResult, HostError> {
+        flow_id: &str,
+        mut resource: serde_json::Value,
+    ) -> Result<Option<AuthenticationResult>, HostError> {
         if !self.configured() {
             return Err(HostError::Cannot(
-                "the headless holder's consent policy is not configured: every disclosure refuses (fail-closed)".to_owned(),
+                "no disclosure policy configured".to_owned(),
             ));
         }
-        // The PDP's own profile (the AuthZEN Trust Registry Profile,
-        // go-trust pkg/authzen/types.go): subject.id == resource.id on
-        // every evaluation surface. The consent's holder-vs-claims
-        // split was refused by the profile's validation itself (the
-        // round's live finding, 2026-12-04). The reshape: the subject
-        // IS the disclosing flow; the resource carries the same id
-        // under the claims type, the claims and the purpose as its
-        // members. The org's disclose policy (the always-trusted
-        // registry) allows the action, and the flow's own id binds
-        // the two sides.
-        let subject_id = format!("headless-holder:{}", params.flow_id);
-        // OpenID4VP 1.0 §5.2: the client identifier and its scheme name
-        // the peer. The already-evaluated trust context rides with them so
-        // the PDP can authorize this verifier, these claims, this purpose
-        // and these transaction entries — not an anonymous synthetic flow.
-        let mut verifier = serde_json::to_value(&params.verifier).map_err(|error| {
-            HostError::Cannot(format!("the verifier does not serialize: {error}"))
-        })?;
-        if let Some(object) = verifier.as_object_mut() {
-            object.insert(
-                "client_id_scheme".to_owned(),
-                serde_json::Value::String(params.verifier.client_id_scheme.name().to_owned()),
-            );
-        }
+        let subject_id = format!("headless-holder:{flow_id}");
+        resource
+            .as_object_mut()
+            .ok_or_else(|| HostError::Cannot("invalid policy resource".into()))?
+            .insert("id".into(), json!(subject_id));
+        // The AuthZEN Trust Registry Profile requires matching flow ids.
+        // Bind both entities to the same OpenID4VP §5.2 verifier as well.
+        let verifier = resource
+            .get("verifier")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| HostError::Cannot("missing policy verifier".into()))?;
         let body = json!({
-            "subject": {
-                "type": "key",
-                "id": subject_id,
-                "verifier": verifier,
-            },
-            "resource": {
-                "type": "claims",
-                "id": subject_id,
-                "verifier": verifier,
-                "claims": params.requested_claims,
-                "purpose": params.purpose,
-                "transaction_data": params.transaction_data,
-            },
+            "subject": { "type": "key", "id": subject_id, "verifier": verifier },
+            "resource": resource,
             "action": { "name": "disclose" },
         });
+        let requested_at = now()?;
         let endpoint = self
             .url
             .split('#')
@@ -116,19 +96,8 @@ impl ConsentPolicy {
         let decision: serde_json::Value = response.json().await.map_err(|e| {
             HostError::Cannot(format!("the consent policy's answer is unreadable: {e}"))
         })?;
-        // The AuthZEN decision, in every form the PDPs answer it: the
-        // boolean (go-trust's {decision: true} — the engine's own PDP
-        // client reads exactly this, ports.rs's EvaluationResponse),
-        // the string (the AuthZEN spec's {decision: "Permit"}), and
-        // the nested ({decision: {decision: "allow"}} — the shape this
-        // parser alone expected, the shape no PDP answers). The nested
-        // read alone — the original — returned false for EVERY flat
-        // answer: every consent in the acceptance round declined
-        // silently, the PDP allowing on its own log while the holder
-        // read it as a refusal (the fifth-cut finding, 2026-12-04:
-        // the flow terminal {declined: true} with the PDP's log
-        // reading 'trust decision: allow' — the root of the whole
-        // consent arc's refusal).
+        // Accept the boolean, textual or nested AuthZEN decision used by the
+        // deployments. All other shapes fail closed.
         let allowed = decision
             .get("decision")
             .and_then(|d| match d {
@@ -145,6 +114,17 @@ impl ConsentPolicy {
                 _ => None,
             })
             .unwrap_or(false);
-        Ok(ConsentResult { consented: allowed })
+        if !allowed {
+            return Err(HostError::Declined);
+        }
+        let Some(evidence) = decision.get("authentication") else {
+            return Ok(None);
+        };
+        let authentication: AuthenticationResult = serde::Deserialize::deserialize(evidence)
+            .map_err(|_| HostError::Cannot("invalid authentication evidence".into()))?;
+        if !(requested_at..=now()?).contains(&authentication.completed_at) {
+            return Err(HostError::Declined);
+        }
+        Ok(Some(authentication))
     }
 }

@@ -94,8 +94,7 @@ impl EngineHandler {
                 // #282: the expire hook — the ended session's mailbox
                 // box, outbox log and group memberships release with
                 // the record.
-                expire_hooks: vec![retention.clone()
-                    as std::sync::Arc<dyn wmp_core::sessionservice::SessionExpirer>],
+                expire_hooks: vec![flows.clone(), retention.clone()],
                 // The flows capability the engine's families gate on
                 // (core §10.3): the session create advertises it, so a
                 // client that did not offer it refuses at the session,
@@ -290,9 +289,15 @@ impl EngineHandler {
     /// flow the server started with no session (the in-process shape)
     /// binds to nothing and keeps the runtime's own answer.
     fn flows_owned_session(&self, ctx: &RequestContext, flow_id: &str) -> Result<(), HandlerError> {
-        // A poisoned note map answers as no session bound (#237): the
-        // gate treats it as nothing, so the flow keeps the runtime's own
-        // answer — a poison never widens into an ownership oracle.
+        // The peer supplies the session it resolved. Flow ids may be
+        // equal across sessions (WMP Core §6.2), so check that session
+        // before considering the notes used by in-process callers.
+        if let Some(session) = &ctx.session {
+            return self
+                .callers_session(ctx, &session.id)?
+                .map(|_| ())
+                .ok_or_else(|| flow_not_found(flow_id));
+        }
         let Some(session) = self
             .flows
             .session_of(flow_id)
@@ -407,7 +412,18 @@ impl Handler for EngineHandler {
             }
             invitation_reservation = Some(reservation);
         }
-        let result = match self.session.session_create(ctx, params) {
+        // OpenID4x §2.3 gates on the offered version. SessionService
+        // intersects capability names using our parameters, so remove an
+        // incompatible offer before its version could be replaced by ours.
+        let mut params = params.clone();
+        if let Some(offered) = &mut params.capabilities_offered {
+            if !offered.offers_transaction_data(wmp_core::types::TRANSACTION_DATA_VERSION_1) {
+                offered
+                    .0
+                    .remove(wmp_core::types::CAPABILITY_TRANSACTION_DATA);
+            }
+        }
+        let result = match self.session.session_create(ctx, &params) {
             Ok(result) => result,
             Err(err) => {
                 // The settlement of a refused create (§5.2): by who the
@@ -486,6 +502,7 @@ impl Handler for EngineHandler {
         // piece names the leftover in the log (issue #237): the close
         // itself is done, and a notification carries no refusal.
         if let Ok(None) = self.session_store.get(&params.wmp.session_id) {
+            self.flows.close(&params.wmp.session_id);
             self.retention.release_session(&params.wmp.session_id);
         }
     }
@@ -1004,7 +1021,10 @@ impl Handler for EngineHandler {
             // gated against and the host asks would route under. A
             // poison names the leftover note (issue #295): the start
             // refusal itself stands.
-            if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+            if let Err(crate::PoisonedLock) = self
+                .flows
+                .forget_in(&params.flow_id, &params.wmp.session_id)
+            {
                 eprintln!(
                     "engine-server: the flow session notes are poisoned; the refused start \
                      of flow {} left its note behind",
@@ -1022,25 +1042,9 @@ impl Handler for EngineHandler {
     ) -> Result<FlowActionResult, HandlerError> {
         // The ownership gate before the runtime resolves anything (#276).
         self.flows_owned_session(ctx, &params.flow_id)?;
-        // The select_credentials closed set (wmp-openid4x 3.2.3.1,
-        // spec #102): the action's params are exactly consent and
-        // selections, each selection exactly query_id — a closed set,
-        // so core 9.5's unknown-members-ignored rule does not apply
-        // ("ignoring a member would still have received it"). The
-        // selection_handle of earlier drafts is the canonical stray:
-        // refused here, as the orchestrator, before the translation or
-        // the family sees anything — and the refusal names the rule,
-        // never the offending member (the orchestrator MUST NOT log,
-        // store or forward it).
-        if params.action == "select_credentials" {
-            if let Err(reason) = check_select_credentials(params.params.as_deref()) {
-                return Err(RpcError::new(
-                    wmp_core::error::ERR_INVALID_PARAMS,
-                    Some(serde_json::json!({ "reason": reason })),
-                )
-                .into());
-            }
-        }
+        // OID4VP owns its closed action grammar. It checks selections against
+        // the authenticated request and terminates the parent on a violation
+        // (WMP OpenID4x §3.2.3.1), in addition to answering the action itself.
         // The OpenID4x action translation (3.1.2/3.2.2): the client's
         // user-response actions arrive under their OpenID4x names; the
         // engine's flow families answer the engine names. Translated
@@ -1069,18 +1073,6 @@ impl Handler for EngineHandler {
         // reach it. The gate's refusal is byte-identical to the runtime's
         // unknown-flow error, so the cancel reveals nothing either.
         self.flows_owned_session(ctx, &params.flow_id)?;
-        // The flow is off: its session note goes with it — a poison
-        // names the leftover note (issues #237 and #295: a leak, not a
-        // broken flow) and the cancel still runs: the runtime's cancel
-        // is the operation the client asked for, and refusing here
-        // would leave the flow running over a missed note.
-        if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
-            eprintln!(
-                "engine-server: the flow session notes are poisoned; flow {}'s note was \
-                 not forgotten",
-                params.flow_id
-            );
-        }
         let result = tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
@@ -1088,10 +1080,16 @@ impl Handler for EngineHandler {
             tokio::runtime::Handle::current()
                 .block_on(async move { runtime.handle_cancel(&ctx, &params).await })
         })?;
+        if result.status != "cancelled" {
+            return Ok(result);
+        }
         // The flow is off: its session note goes with it, now that the
         // cancel actually ran. A poison names the leftover note (issues
         // #295, #237: a leak, not a broken cancel) — the cancel stands.
-        if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+        if let Err(crate::PoisonedLock) = self
+            .flows
+            .forget_in(&params.flow_id, &params.wmp.session_id)
+        {
             eprintln!(
                 "engine-server: the flow session notes are poisoned; flow {}'s note was \
                  not forgotten after its cancel",
@@ -1234,6 +1232,23 @@ pub(crate) fn supported_capabilities(
     config: &Config,
 ) -> Result<wmp_core::types::Capabilities, String> {
     let mut supported = flows_capability(config.max_concurrent_flows)?;
+    if !config.relay_mode {
+        // WMP OpenID4x §§2.2–2.3. A relay runs no OpenID4VP family.
+        let presentation: wmp_core::types::Capabilities =
+            serde_json::from_value(serde_json::json!({
+                "oid4vp": {
+                    "supported_response_modes": ["direct_post", "direct_post.jwt"],
+                    "supported_formats": ["dc+sd-jwt", "mso_mdoc", "zkp_req"],
+                    "supported_algorithms": ["ES256"],
+                },
+                "transaction_data": {
+                    "versions": [wmp_core::types::TRANSACTION_DATA_VERSION_1],
+                    "hash_algs": ["sha-256", "sha-384", "sha-512"],
+                },
+            }))
+            .map_err(|err| format!("the presentation capabilities do not serialize: {err}"))?;
+        supported.0.extend(presentation.0);
+    }
     if config.mcp_tools {
         let params = serde_json::to_value(crate::mcp_tools::McpToolProfile::new(true).capability())
             .map_err(|err| format!("the mcp capability does not serialize: {err}"))?;
@@ -1309,99 +1324,13 @@ fn flow_not_found(flow_id: &str) -> HandlerError {
 /// | OpenID4x (the client sends) | The engine's flow action |
 /// | --- | --- |
 /// | `authorize` | `authorization_complete` |
-/// | `select_credentials` | `select_credential` |
+/// | `select_credentials` | (passed through, OpenID4x §3.2.3.1) |
 /// | `provide_tx_code` | `provide_pin` |
 /// | `accept_offer` | `consent` (the offer consented) |
 /// | `cancel` | (passed through: the flow cancel is its own method) |
-/// The select_credentials action's closed set (wmp-openid4x 3.2.3.1,
-/// spec #102): `params` is exactly `consent` (boolean) and `selections`
-/// (an array), each selection exactly `query_id` (1 to 256 characters,
-/// no ASCII or Unicode whitespace, no C0/C1 control, no zero-width or
-/// byte-order-mark characters, at most once). `consent` true needs at
-/// least one selection; false needs none. Anything else — an unknown
-/// member at any depth, the `selection_handle` of the earlier drafts
-/// among them — is the reason string, which names the rule and never
-/// echoes the offending member.
-fn check_select_credentials(raw: Option<&serde_json::value::RawValue>) -> Result<(), String> {
-    let Some(raw) = raw else {
-        return Err("the select_credentials params are required".to_owned());
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-        return Err("the select_credentials params are not a JSON object".to_owned());
-    };
-    let Some(object) = value.as_object() else {
-        return Err("the select_credentials params are not a JSON object".to_owned());
-    };
-    for member in object.keys() {
-        if !matches!(member.as_str(), "consent" | "selections") {
-            return Err("the select_credentials params have an unknown member".to_owned());
-        }
-    }
-    let consent = match object.get("consent") {
-        Some(serde_json::Value::Bool(consent)) => *consent,
-        Some(_) => return Err("the select_credentials consent is not a boolean".to_owned()),
-        None => return Err("the select_credentials params lack consent".to_owned()),
-    };
-    let selections = match object.get("selections") {
-        None => Vec::new(),
-        Some(serde_json::Value::Array(selections)) => selections.clone(),
-        Some(_) => return Err("the select_credentials selections are not an array".to_owned()),
-    };
-    if consent && selections.is_empty() {
-        return Err("a consenting select_credentials needs a selection".to_owned());
-    }
-    if !consent && !selections.is_empty() {
-        return Err("a declined select_credentials carries no selection".to_owned());
-    }
-    let mut seen: std::collections::BTreeSet<&str> = Default::default();
-    for selection in &selections {
-        let Some(selection) = selection.as_object() else {
-            return Err("a select_credentials selection is not an object".to_owned());
-        };
-        for member in selection.keys() {
-            if member != "query_id" {
-                // The selection is closed: the selection_handle of the
-                // earlier drafts is the canonical stray (3.2.3.1).
-                return Err("a select_credentials selection has an unknown member".to_owned());
-            }
-        }
-        let Some(serde_json::Value::String(query_id)) = selection.get("query_id") else {
-            return Err("a select_credentials selection lacks query_id".to_owned());
-        };
-        if !valid_query_id(query_id) {
-            return Err("a select_credentials query_id is not a query id".to_owned());
-        }
-        if !seen.insert(query_id.as_str()) {
-            return Err("a select_credentials query_id is repeated".to_owned());
-        }
-    }
-    Ok(())
-}
-
-/// The query_id form (wmp-openid4x 3.2.3.1): 1 to 256 characters, no
-/// ASCII or Unicode whitespace, no C0/C1 control characters, no
-/// zero-width or byte-order-mark characters.
-fn valid_query_id(id: &str) -> bool {
-    let mut length = 0usize;
-    for character in id.chars() {
-        if character.is_whitespace()
-            || character.is_control()
-            || matches!(
-                character,
-                '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
-            )
-        {
-            return false;
-        }
-        length += 1;
-    }
-    length > 0 && length <= 256
-}
-
 fn translate_action(action: &str) -> String {
     match action {
         "authorize" => "authorization_complete".to_owned(),
-        "select_credentials" => "select_credential".to_owned(),
         "provide_tx_code" => "provide_pin".to_owned(),
         "accept_offer" => "consent".to_owned(),
         other => other.to_owned(),

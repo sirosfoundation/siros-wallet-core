@@ -1,0 +1,40 @@
+[package]
+name = "siros-federation"
+version = "0.1.0"
+description = "The openid_federation Client Identifier Prefix of the SIROS wallet core: OpenID4VP 1.0 §5.9.3 over OpenID Federation 1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["signed"]
+# The claim, its refusals and `PrefixHost`, which a build that authenticates registers. Without
+# it the crate declares the prefix alone, for a matcher's `RegistryBuilder::declared_prefix`.
+signed = [
+    "siros-openid4vp/signed",
+    "dep:siros-explain",
+    "dep:siros-i18n",
+    "dep:thiserror",
+    "dep:fluent-uri",
+]
+
+[dependencies]
+siros-openid4vp = { workspace = true }
+siros-syntax = { workspace = true }
+siros-explain = { workspace = true, optional = true }
+siros-i18n = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+fluent-uri = { workspace = true, optional = true }
+
+[dev-dependencies]
+siros-testkit = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "openid_federation"
+required-features = ["signed"]

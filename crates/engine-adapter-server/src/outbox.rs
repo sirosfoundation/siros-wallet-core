@@ -143,7 +143,7 @@ impl Outbox {
     /// [`ReplayError::Poisoned`] (issue #237 — never half-written);
     /// a dead store [`ReplayError::Store`] (#227 — never an empty log).
     ///
-    /// The redaction (the log's [`redact`], go-wmp's #163) already guards
+    /// The redaction (the log's `redact`, go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
     /// `seenEventIds`), so a redelivered overlap is dropped, not doubled.
     pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
@@ -191,7 +191,7 @@ impl Outbox {
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`, answered from the
     /// same log the SSE route replays (go-wmp's replayer contract). The
-    /// [`MessageReplayer`] trait is infallible, so a poisoned log counts
+    /// [`MessageReplayer`](wmp_core::sessionservice::MessageReplayer) trait is infallible, so a poisoned log counts
     /// as missed (the safe direction — the answer tells the client it is
     /// behind, never that it is caught up) and names the poison in the
     /// log (issue #237).
@@ -370,8 +370,31 @@ fn redact(message: &[u8]) -> Vec<u8> {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(message) else {
         return message.to_vec();
     };
+    let state = presentation_state(&value).map(str::to_owned);
     redact_value(&mut value, None);
+    if let (Some(state), Some(serde_json::Value::Object(sign))) =
+        (state, value.pointer_mut("/params/params"))
+    {
+        sign.insert("state".to_owned(), serde_json::Value::String(state));
+    }
     serde_json::to_vec(&value).unwrap_or_else(|_| message.to_vec())
+}
+
+/// WMP OpenID4x §7.7 requires the wallet to seal the verifier's state
+/// inside direct_post.jwt. Preserve that one string on the signing ask.
+/// OAuth issuance state and every nested member still undergo redaction.
+fn presentation_state(message: &serde_json::Value) -> Option<&str> {
+    let params = message.get("params")?;
+    let sign = params.get("params")?;
+    if message.get("method")?.as_str()? != wmp_core::methods::METHOD_FLOW_START
+        || params.get("flow_type")?.as_str()? != "sign"
+        || sign.get("action")?.as_str()? != "sign_presentation"
+        || sign.get("response_mode")?.as_str()? != "direct_post.jwt"
+        || !sign.get("response_encryption")?.is_object()
+    {
+        return None;
+    }
+    sign.get("state")?.as_str()
 }
 
 /// Secret member names from OAuth/OID4VCI grant, token, PKCE and user-code
@@ -424,7 +447,7 @@ fn redact_value(value: &mut serde_json::Value, parent: Option<&str>) {
 // ─── The shared-outbox trait over the memory log (issue #65) ──────────────
 
 /// The memory log AS the shared outbox: the deployment's default backend.
-/// The trait's [`SharedOutbox::write`] takes the session and the
+/// The trait's [`SharedOutbox::write`](crate::shared_outbox::SharedOutbox::write) takes the session and the
 /// **already-redacted** data (the redaction stays the transport's job —
 /// a shared store never sees the withheld members); the memory log's own
 /// [`Outbox::write`] derives the session from the message, so the adapter

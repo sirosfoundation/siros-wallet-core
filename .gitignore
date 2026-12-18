@@ -4,3 +4,10 @@ Cargo.lock.orig
 .DS_Store
 /mutants.out*
 __pycache__/
+/proving/artifacts/*
+!/proving/artifacts/longfellow-v2/
+/proving/artifacts/longfellow-v2/*
+!/proving/artifacts/longfellow-v2/nym_auth_mdoc_v2_compact.lfa2.zst
+!/proving/artifacts/longfellow-v2/nym_auth_mdoc_v2_compact_age.lfa2.zst
+!/proving/artifacts/longfellow-v2/nym_auth_mdoc_v2_item.lfa2.zst
+!/proving/artifacts/longfellow-v2/nym_auth_mdoc_v2_item_age.lfa2.zst

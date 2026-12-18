@@ -1,0 +1,170 @@
+---
+# The value kinds siros-syntax's parsers read today, as schemas.
+
+[tables]
+# The days of each month of a year that is no leap year.
+calendar.days =
+  1 31
+  2 28
+  3 31
+  4 30
+  5 31
+  6 30
+  7 31
+  8 31
+  9 30
+  10 31
+  11 30
+  12 31
+# Sakamoto's month terms: the weekday shift of each month's first day.
+calendar.shift =
+  1 0
+  2 3
+  3 2
+  4 5
+  5 0
+  6 3
+  7 5
+  8 1
+  9 4
+  10 6
+  11 2
+  12 4
+# ISO 4217 List One: each alphabetic code and its minor units. The build writes the rows from
+# list-one.xml.
+iso4217 =
+
+# A natural number of any length.
+[schemas.count]
+read = {number:*}
+
+# Digits as written, leading zeros kept.
+[schemas.digits]
+read = {digits:[0-9]1-}
+
+# An exact decimal of any length.
+[schemas.decimal]
+read = {number:-*.0-}
+
+# An ISO 4217 alphabetic code.
+[schemas.currency]
+read = {currency:[A-Z]3}
+check = currency: currency @ iso4217
+
+# An ISO 4217 alphabetic code in either case (MF2's `currency` option, spec/functions/number.md
+# "`:currency` Operands"): `currency` is the code as List One writes it.
+[schemas.currency_code]
+read = {code:[A-Za-z]3}
+let = currency = key(iso4217, code)
+check = code: currency?
+
+# A decimal in a currency.
+[schemas.amount]
+read = {:decimal} {:currency}
+
+# A calendar date of the proleptic Gregorian calendar (ISO 8601), years 0000 to 9999.
+# weekday: 1 for Monday to 7 for Sunday. era: 0 before year 1.
+[schemas.date]
+read = {year:4}-{month:2}-{day:2}
+let =
+  leap = year % 4 = 0 and (year % 100 != 0 or year % 400 = 0)
+  month_days = calendar.days[month] + (month = 2) * leap
+  march_year = year - (month < 3)
+  weekday = (march_year + march_year / 4 - march_year / 100 + march_year / 400 + calendar.shift[month] + day + 6) % 7 + 1
+  era = year > 0
+  era_year = if(year > 0, year, 1 - year)
+check =
+  month: month >= 1 and month <= 12
+  day: day >= 1 and day <= month_days
+
+# A time of day with its seconds as written, hh:mm:ss[.f] (RFC 3339 partial-time): the seconds
+# reach 60, which only a date and an offset place, and their fraction has any number of digits
+# (RFC 3339 time-secfrac; ISO 8601 leaves the count to the interchange).
+[schemas.seconds_clock]
+read = {hour:2}:{minute:2}:{second:2.0-}
+let =
+  h12 = (hour + 11) % 12 + 1
+  h11 = hour % 12
+  h24 = (hour + 23) % 24 + 1
+  period = hour >= 12
+check =
+  hour: hour <= 23
+  minute: minute <= 59
+  second: second < 61
+
+# A time of day as written, hh:mm[:ss[.f]].
+[schemas.clock]
+read =
+  {:seconds_clock}
+  {hour:2}:{minute:2}
+
+# A time of day (ISO 8601).
+[schemas.time]
+read = {:clock}
+check = second: second < 60
+
+# A UTC offset (ISO 8601): `Z`, or ±hh:mm up to ±23:59, which writes zero as `+00:00`.
+# `offset` is in minutes east.
+[schemas.offset]
+read =
+  {zulu:[Z]}
+  {zone_sign:[+-]}{zone_hours:2}:{zone_minutes:2}
+let =
+  offset = if(zulu?, 0, (1 - 2 * (zone_sign = '-')) * (zone_hours * 60 + zone_minutes))
+  offset_sign = offset < 0
+  offset_hours = if(offset < 0, -offset, offset) / 60
+  offset_minutes = if(offset < 0, -offset, offset) % 60
+check =
+  zone_sign: zone_sign = '+' or offset != 0
+  zone_hours: zone_hours <= 23
+  zone_minutes: zone_minutes <= 59
+
+# A UTC offset (RFC 3339 time-offset): `Z` or `z`, or ±hh:mm. `-00:00` places an instant in UTC
+# and leaves its local offset unknown (RFC 3339 §4.3): it gives `unknown_offset` and no
+# `offset`. `utc_offset` is the offset that places the instant.
+[schemas.rfc3339_offset]
+read =
+  {zulu:[z]}
+  {unknown_offset:[-]}00:00
+  {:offset}
+let = utc_offset = if(unknown_offset?, 0, offset)
+
+# A time of day with its seconds and its offset in either case (RFC 3339 full-time), or with
+# its offset when written (ISO 8601). The RFC 3339 form reads first, so `-00:00` after seconds
+# is RFC 3339's unknown offset.
+[schemas.offset_time]
+read =
+  {:seconds_clock}{:rfc3339_offset}
+  {:time}{:offset}
+  {:time}
+check = second: second < 60
+
+# A date and a time with its seconds and its offset, `T` or `t` and `Z` or `z` (RFC 3339
+# date-time, §5.6), which reads first; or with its offset when written (ISO 8601), `T` between
+# them. Its seconds reach 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339
+# §5.7, Appendix D).
+[schemas.date_time]
+read =
+  {:date}T{:seconds_clock}{:rfc3339_offset}
+  {:date}t{:seconds_clock}{:rfc3339_offset}
+  {:date}T{:clock}{:offset}
+  {:date}T{:clock}
+let =
+  utc_minute = hour * 60 + minute - utc_offset
+check =
+  second: second < 60 or (utc_minute = 1439 and day = month_days) or (utc_minute = -1 and day = 1)
+
+# A time zone of MF2's `timeZone` option (spec/functions/datetime.md) other than a time zone
+# name: `input`, the operand's own; `UTC`; or an offset ±hh:mm up to ±23:59 (RFC 3339
+# time-numoffset). `to_offset`, in minutes east, places an instant; `-00:00` places it in UTC
+# and gives `to_unknown`, an unknown local offset.
+[schemas.time_zone]
+read =
+  {to_input:[i]}nput
+  {to_utc:[U]}TC
+  {to_unknown:[-]}00:00
+  {to_sign:[+-]}{to_hours:2}:{to_minutes:2}
+let = to_offset = if(to_utc? or to_unknown?, 0, (1 - 2 * (to_sign = '-')) * (to_hours * 60 + to_minutes))
+check =
+  to_hours: to_hours <= 23
+  to_minutes: to_minutes <= 59

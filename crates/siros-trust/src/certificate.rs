@@ -4,7 +4,7 @@
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode, Header, Reader, SliceReader, Tag};
 use p256::ecdsa::signature::Verifier;
-use siros_codec::date::DateTime;
+use siros_openid4vp::host::Timestamp;
 use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_cert::time::Time;
 
@@ -35,6 +35,30 @@ impl DistinguishedName {
     }
 }
 
+/// The SEC 1 encoding of a certificate's P-256 key: a point of the curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct P256Point<'c>(&'c [u8]);
+
+impl<'c> P256Point<'c> {
+    /// The encoding.
+    #[must_use]
+    pub fn as_bytes(self) -> &'c [u8] {
+        self.0
+    }
+}
+
+/// The SEC 1 encoding of a certificate's P-384 key: a point of the curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct P384Point<'c>(&'c [u8]);
+
+impl<'c> P384Point<'c> {
+    /// The encoding.
+    #[must_use]
+    pub fn as_bytes(self) -> &'c [u8] {
+        self.0
+    }
+}
+
 /// A DER X.509 certificate.
 #[derive(Debug, Clone)]
 pub struct Certificate {
@@ -44,8 +68,8 @@ pub struct Certificate {
     algorithm: SignatureAlgorithm,
     issuer: DistinguishedName,
     subject: DistinguishedName,
-    not_before: DateTime,
-    not_after: DateTime,
+    not_before: Timestamp,
+    not_after: Timestamp,
     key: SubjectKey,
     authority_key_identifier: Option<KeyIdentifier>,
     subject_key_identifier: Option<KeyIdentifier>,
@@ -74,15 +98,6 @@ enum SubjectKey {
     P384(p384::ecdsa::VerifyingKey, Vec<u8>),
     /// A key of another type.
     Other,
-}
-
-/// A time of a certificate's validity period (RFC 5280, Section 4.1.2.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ValidityTime {
-    /// `notBefore`.
-    NotBefore,
-    /// `notAfter`.
-    NotAfter,
 }
 
 /// A name of a certificate (RFC 5280, Section 4.1.2.4 and 4.1.2.6).
@@ -132,8 +147,6 @@ pub enum CertificateError {
     Signature,
     /// This name does not encode.
     Name(NameField, #[source] der::Error),
-    /// This time of the validity period lies outside 0000 to 9999.
-    Validity(ValidityTime),
     /// The subject's key is declared P-256 or P-384 and is no key of that curve.
     PublicKey(#[source] PublicKeyFault),
     /// The certificate holds the extension of this identifier twice (RFC 5280, Section 4.2).
@@ -159,7 +172,6 @@ impl CertificateError {
             Self::AlgorithmMismatch => "certificate_algorithm_mismatch",
             Self::Signature => "certificate_signature",
             Self::Name(..) => "certificate_name",
-            Self::Validity(_) => "certificate_validity",
             Self::PublicKey(_) => "certificate_public_key",
             Self::ExtensionRepeated(_) => "certificate_extension_repeated",
             Self::BasicConstraints(_) => "certificate_basic_constraints",
@@ -211,11 +223,11 @@ impl Certificate {
     /// [`CertificateError`]: the first rule the bytes break.
     pub fn parse(der: &[u8]) -> Result<Self, CertificateError> {
         let certificate = x509_cert::Certificate::from_der(der).map_err(CertificateError::Der)?;
-        let tbs_certificate = &certificate.tbs_certificate;
-        if certificate.signature_algorithm != tbs_certificate.signature {
+        let tbs_certificate = certificate.tbs_certificate();
+        if certificate.signature_algorithm() != tbs_certificate.signature() {
             return Err(CertificateError::AlgorithmMismatch);
         }
-        let extensions = match &tbs_certificate.extensions {
+        let extensions = match tbs_certificate.extensions() {
             Some(extensions) => Extensions::read(extensions)?,
             None => Extensions::NONE,
         };
@@ -224,21 +236,21 @@ impl Certificate {
                 .map(DistinguishedName)
                 .map_err(|error| CertificateError::Name(field, error))
         };
-        let validity = &tbs_certificate.validity;
+        let validity = tbs_certificate.validity();
         Ok(Self {
             der: der.to_vec(),
             tbs: tbs_bytes(der).map_err(CertificateError::Der)?.to_vec(),
             signature: certificate
-                .signature
+                .signature()
                 .as_bytes()
                 .ok_or(CertificateError::Signature)?
                 .to_vec(),
-            algorithm: SignatureAlgorithm::of(&certificate.signature_algorithm),
-            issuer: name(NameField::Issuer, &tbs_certificate.issuer)?,
-            subject: name(NameField::Subject, &tbs_certificate.subject)?,
-            not_before: time(validity.not_before, ValidityTime::NotBefore)?,
-            not_after: time(validity.not_after, ValidityTime::NotAfter)?,
-            key: SubjectKey::read(&tbs_certificate.subject_public_key_info)
+            algorithm: SignatureAlgorithm::of(certificate.signature_algorithm()),
+            issuer: name(NameField::Issuer, tbs_certificate.issuer())?,
+            subject: name(NameField::Subject, tbs_certificate.subject())?,
+            not_before: time(validity.not_before),
+            not_after: time(validity.not_after),
+            key: SubjectKey::read(tbs_certificate.subject_public_key_info())
                 .map_err(CertificateError::PublicKey)?,
             authority_key_identifier: extensions.authority_key_identifier,
             subject_key_identifier: extensions.subject_key_identifier,
@@ -302,20 +314,20 @@ impl Certificate {
         self.issuer == self.subject
     }
 
-    /// The SEC 1 encoding of the subject's key, when it is a P-256 key.
+    /// The subject's key, when it is a P-256 key.
     #[must_use]
-    pub fn p256_key(&self) -> Option<&[u8]> {
+    pub fn p256_key(&self) -> Option<P256Point<'_>> {
         match &self.key {
-            SubjectKey::P256(_, sec1) => Some(sec1),
+            SubjectKey::P256(_, sec1) => Some(P256Point(sec1)),
             SubjectKey::P384(..) | SubjectKey::Other => None,
         }
     }
 
-    /// The SEC 1 encoding of the subject's key, when it is a P-384 key.
+    /// The subject's key, when it is a P-384 key.
     #[must_use]
-    pub fn p384_key(&self) -> Option<&[u8]> {
+    pub fn p384_key(&self) -> Option<P384Point<'_>> {
         match &self.key {
-            SubjectKey::P384(_, sec1) => Some(sec1),
+            SubjectKey::P384(_, sec1) => Some(P384Point(sec1)),
             SubjectKey::P256(..) | SubjectKey::Other => None,
         }
     }
@@ -323,7 +335,7 @@ impl Certificate {
     /// Whether `time` lies in the validity period, both ends included (RFC 5280, Section
     /// 4.1.2.5).
     #[must_use]
-    pub(crate) fn valid_at(&self, time: DateTime) -> bool {
+    pub(crate) fn valid_at(&self, time: Timestamp) -> bool {
         self.not_before <= time && time <= self.not_after
     }
 
@@ -423,15 +435,14 @@ impl SubjectKey {
 fn tbs_bytes(der: &[u8]) -> Result<&[u8], der::Error> {
     let mut reader = SliceReader::new(der)?;
     let header = Header::decode(&mut reader)?;
-    if header.tag != Tag::Sequence {
-        return Err(header.tag.unexpected_error(Some(Tag::Sequence)));
+    if header.tag() != Tag::Sequence {
+        return Err(header.tag().unexpected_error(Some(Tag::Sequence)).into());
     }
     reader.tlv_bytes()
 }
 
-/// `time`, the time `which` of the validity period, as a UTC time of the years 0000 to 9999.
-fn time(time: Time, which: ValidityTime) -> Result<DateTime, CertificateError> {
-    let seconds = i64::try_from(time.to_unix_duration().as_secs())
-        .map_err(|_| CertificateError::Validity(which))?;
-    DateTime::from_unix(seconds).ok_or(CertificateError::Validity(which))
+/// `time`, a time of the validity period, in seconds since 1970-01-01T00:00:00Z: an X.509 time
+/// lies in the years 1970 to 9999 (RFC 5280, Section 4.1.2.5).
+fn time(time: Time) -> Timestamp {
+    Timestamp(time.to_unix_duration().as_secs())
 }

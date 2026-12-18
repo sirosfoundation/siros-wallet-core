@@ -1,0 +1,14 @@
+{
+  "WasmEngineConfig": [
+    "fetch", "host", "pdp", "kv", "onNotification", "now", "txCode", "openAuthorization",
+    "clientKeyJwk", "pidSigningJwk", "wording", "policy"
+  ],
+  "WalletHost": [
+    "sign", "match", "consent", "txCode", "openAuthorization", "vp", "dpopProof",
+    "attestation", "signingKey", "responseEncryptionKey", "decryptCredentialResponse",
+    "credentialSelection", "keyAttestation", "holderCommitment", "auxiliaryData", "receiveIssuance",
+    "wallet", "review", "authentication", "act", "seed", "prove"
+  ],
+  "TrustPdp": ["evaluate", "resolve"],
+  "FlowStash": ["get", "put", "del"]
+}

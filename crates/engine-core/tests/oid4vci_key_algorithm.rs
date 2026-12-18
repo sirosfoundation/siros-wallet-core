@@ -115,11 +115,10 @@ fn metadata(algs: Value) -> IssuerMetadata {
                 "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": algs}}
             }
         }),
-        signed_metadata: None,
-        is_signed: false,
+        key_sources: Default::default(),
+        signer: None,
         raw: Vec::new(),
         batch_credential_issuance: None,
-        envelope_key_material: None,
     }
 }
 
@@ -141,30 +140,8 @@ fn proof_header(body: &[u8]) -> Value {
     let body: Value = serde_json::from_slice(body).unwrap();
     let proof = body["proofs"]["jwt"][0].as_str().unwrap();
     let header = proof.split('.').next().unwrap();
-    let header = base64_url_decode(header);
+    let header = jose_rs::base64url::decode(header).expect("base64url");
     serde_json::from_slice(&header).unwrap()
-}
-
-fn base64_url_decode(text: &str) -> Vec<u8> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => c - b'A',
-        b'a'..=b'z' => c - b'a' + 26,
-        b'0'..=b'9' => c - b'0' + 52,
-        b'-' => 62,
-        _ => 63,
-    };
-    let mut bits = 0u32;
-    let mut count = 0;
-    let mut out = Vec::new();
-    for c in text.bytes() {
-        bits = (bits << 6) | u32::from(value(c));
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    out
 }
 
 async fn request(
@@ -345,6 +322,21 @@ fn the_dpop_algorithm_follows_the_server() {
         preference.dpop_algorithm(&as_metadata(Some(json!(["PS256"])))),
         Err(KeyAlgorithmError::NoCommon { .. })
     ));
+    // RFC 9449 §5.1: a JSON array of `alg` values. A member that holds another value is
+    // refused as malformed, its ES256 among the names notwithstanding.
+    for malformed in [
+        json!(["ES256", 256]),
+        json!("ES256"),
+        json!({"alg": "ES256"}),
+    ] {
+        assert!(
+            matches!(
+                preference.dpop_algorithm(&as_metadata(Some(malformed.clone()))),
+                Err(KeyAlgorithmError::Malformed { .. })
+            ),
+            "{malformed}"
+        );
+    }
     let es384 = preference
         .dpop_algorithm(&as_metadata(Some(json!(["ES384"]))))
         .unwrap();
@@ -356,12 +348,15 @@ fn the_dpop_algorithm_follows_the_server() {
     let proof = key
         .proof(&rng, "POST", "https://as.example/token", None, None, 1_000)
         .unwrap();
-    let header: Value =
-        serde_json::from_slice(&base64_url_decode(proof.split('.').next().unwrap())).unwrap();
+    let header: Value = serde_json::from_slice(
+        &jose_rs::base64url::decode(proof.split('.').next().unwrap()).expect("base64url"),
+    )
+    .unwrap();
     assert_eq!(header["alg"], "ES384");
     assert_eq!(header["typ"], "dpop+jwt");
     assert_eq!(header["jwk"]["crv"], "P-384");
-    let signature = base64_url_decode(proof.rsplit('.').next().unwrap());
+    let signature =
+        jose_rs::base64url::decode(proof.rsplit('.').next().unwrap()).expect("base64url");
     assert_eq!(signature.len(), 96);
 
     // The renewal relay keeps the key's algorithm.
@@ -378,59 +373,47 @@ fn the_dpop_algorithm_follows_the_server() {
 /// constrained, the legacy ask. The preference's order wins over the
 /// server's: `["ES384", "ES256"]` still carries ES256 first.
 #[test]
-fn the_dpop_algorithm_list_follows_the_server() {
-    let preference = KeyPreference::default();
-    assert_eq!(
-        preference.dpop_algorithms(&as_metadata(Some(json!(["PS256", "ES256"])))),
-        [KeyAlgorithm::Es256]
+fn published_algorithms_never_relax_to_an_unconstrained_ask() {
+    let pref = KeyPreference::default();
+    let absent = as_metadata(None);
+    assert_eq!(pref.dpop_algorithms(&absent).unwrap(), Vec::new());
+    assert_eq!(pref.attestation_pop_algorithms(&absent), Some(Vec::new()));
+    let advertised = as_metadata_with(
+        Some(json!(["ES384", "ES256"])),
+        Some(json!(["PS256", "ES384"])),
     );
     assert_eq!(
-        preference.dpop_algorithms(&as_metadata(Some(json!(["ES384", "ES256"])))),
+        pref.dpop_algorithms(&advertised).unwrap(),
         [KeyAlgorithm::Es256, KeyAlgorithm::Es384]
     );
-    // A wallet that prefers ES384 keeps its order.
-    let es384_first = KeyPreference::of_params(&json!({"key_algorithms": ["ES384"]})).unwrap();
     assert_eq!(
-        es384_first.dpop_algorithms(&as_metadata(Some(json!(["ES384", "ES256"])))),
+        pref.attestation_pop_algorithms(&advertised).unwrap(),
+        [KeyAlgorithm::Es384]
+    );
+    let restricted = KeyPreference::of_params(&json!({"key_algorithms": ["ES384"]})).unwrap();
+    assert_eq!(
+        restricted.dpop_algorithms(&advertised).unwrap(),
+        [KeyAlgorithm::Es384]
+    );
+    let separate = as_metadata_with(Some(json!(["ES384"])), Some(json!(["PS256", "ES256"])));
+    assert_eq!(
+        pref.dpop_algorithms(&separate).unwrap(),
         [KeyAlgorithm::Es384]
     );
     assert_eq!(
-        preference.dpop_algorithms(&as_metadata(Some(json!(["ES384"])))),
-        [KeyAlgorithm::Es384]
-    );
-    // A server naming none of the wallet's algorithms: no list to ask
-    // with (the caller that needs one algorithm refused already).
-    assert!(preference
-        .dpop_algorithms(&as_metadata(Some(json!(["PS256"]))))
-        .is_empty());
-    // A server publishing no list constrains nothing: the legacy ask.
-    assert!(preference.dpop_algorithms(&as_metadata(None)).is_empty());
-}
-
-/// The client-attestation PoP list (issue #404): the same negotiation over
-/// the AS's `client_attestation_pop_signing_alg_values_supported`
-/// (draft-ietf-oauth-attestation-based-client-auth, Section 5.1).
-#[test]
-fn the_attestation_pop_algorithm_list_follows_the_server() {
-    let preference = KeyPreference::default();
-    assert_eq!(
-        preference.attestation_pop_algorithms(&as_metadata_with(None, Some(json!(["ES384"])))),
-        [KeyAlgorithm::Es384]
-    );
-    // The PoP member rides beside the DPoP member: each negotiates alone.
-    assert_eq!(
-        preference.attestation_pop_algorithms(&as_metadata_with(
-            Some(json!(["ES384"])),
-            Some(json!(["PS256", "ES256"]))
-        )),
+        pref.attestation_pop_algorithms(&separate).unwrap(),
         [KeyAlgorithm::Es256]
     );
-    assert!(
-        preference
-            .attestation_pop_algorithms(&as_metadata_with(None, None))
-            .is_empty(),
-        "a server publishing no list constrains nothing"
-    );
+    for invalid in [
+        json!([]),
+        json!(["PS256"]),
+        json!(["ES256", false]),
+        json!("ES256"),
+    ] {
+        let as_meta = as_metadata_with(Some(invalid.clone()), Some(invalid));
+        assert!(pref.dpop_algorithms(&as_meta).is_err());
+        assert_eq!(pref.attestation_pop_algorithms(&as_meta), None);
+    }
 }
 
 /// Randomness for the proof's `jti`.

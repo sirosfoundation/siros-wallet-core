@@ -1,0 +1,81 @@
+{
+  "vct": "https://issuer.bank.example/credentials/sca/account/1.0",
+  "name": "Example Bank SCA Account Attestation",
+  "extends": "https://webuildconsortium.eu/sca/sca-iban/1.0",
+  "category": "urn:eu:europa:ec:eudi:sua:sca",
+  "transaction_data_types": {
+    "urn:eudi:sca:account_access:1": {
+      "claims": [
+        {
+          "path": ["payload", "aisp"],
+          "display": [{ "lang": "en", "label": "Account information service" }]
+        },
+        {
+          "path": ["payload", "aisp", "legal_name"],
+          "display": [{ "lang": "en", "label": "Legal name" }]
+        },
+        {
+          "path": ["payload", "aisp", "brand_name"],
+          "display": [{ "lang": "en", "label": "Brand" }]
+        },
+        {
+          "path": ["payload", "aisp", "domain_name"],
+          "display": [{ "lang": "en", "label": "Domain" }]
+        },
+        {
+          "path": ["payload", "description"],
+          "visualisation": 1,
+          "display": [{ "lang": "en", "label": "Access" }]
+        }
+      ],
+      "ui_labels": {
+        "transaction_title": [{ "lang": "en", "value": "Account access" }],
+        "affirmative_action_label": [{ "lang": "en", "value": "Allow access" }]
+      }
+    },
+    "urn:eudi:sca:emandate:1": {
+      "claims": [
+        {
+          "path": ["payload", "start_date"],
+          "display": [{ "lang": "en", "label": "Valid from" }]
+        },
+        {
+          "path": ["payload", "end_date"],
+          "display": [{ "lang": "en", "label": "Valid until" }]
+        },
+        {
+          "path": ["payload", "reference_number"],
+          "display": [{ "lang": "en", "label": "Mandate reference" }]
+        },
+        {
+          "path": ["payload", "creditor_id"],
+          "display": [{ "lang": "en", "label": "Creditor" }]
+        },
+        {
+          "path": ["payload", "purpose"],
+          "visualisation": 1,
+          "display": [{ "lang": "en", "label": "Mandate" }]
+        },
+        {
+          "path": ["payload", "payment_payload"],
+          "display": [{ "lang": "en", "label": "First collection" }]
+        },
+        {
+          "path": ["payload", "payment_payload", "payee"],
+          "display": [{ "lang": "en", "label": "Payee" }]
+        },
+        {
+          "path": ["payload", "payment_payload", "payee", "name"],
+          "display": [{ "lang": "en", "label": "Name" }]
+        },
+        {
+          "path": ["payload", "payment_payload", "amount"],
+          "display": [{ "lang": "en", "label": "Amount" }]
+        }
+      ],
+      "ui_labels": {
+        "affirmative_action_label": [{ "lang": "en", "value": "Sign mandate" }]
+      }
+    }
+  }
+}

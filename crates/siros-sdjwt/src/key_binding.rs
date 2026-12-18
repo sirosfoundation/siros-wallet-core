@@ -1,47 +1,19 @@
-//! The presentation as sent and its Key Binding JWT (RFC 9901, Sections 4.3 and 4.3.1).
+//! The presentation as sent and its Key Binding JWT (S4; RFC 9901 §4.3, §4.3.1).
 
-use rustc_hash::FxHashSet;
-use serde_json::Value;
-use siros_codec::base64url;
-use siros_codec::date::DateTime;
-use siros_codec::signature::{Signature, SignatureAlgorithm};
+use std::borrow::Cow;
 
-use crate::alg::HashAlg;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use siros_openid4vp::json::Node;
+
+use crate::alg::{HashAlg, SigningAlg};
 use crate::error::KeyBindingError;
 
-/// The payload claims Section 4.3 requires.
-const REQUIRED: [&str; 4] = ["iat", "aud", "nonce", "sd_hash"];
-
-/// `iat` of a KB-JWT: a NumericDate of whole seconds since 1970-01-01T00:00:00Z (RFC 7519,
-/// Section 2).
+/// `iat` of a Key Binding JWT: whole seconds since 1970-01-01T00:00:00Z (RFC 7519 §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NumericDate(u64);
+pub struct NumericDate(pub u64);
 
-/// A time before 1970-01-01T00:00:00Z, which no NumericDate of whole seconds writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("time_before_epoch")]
-pub struct BeforeEpoch;
-
-impl NumericDate {
-    /// The NumericDate of `time`.
-    ///
-    /// # Errors
-    ///
-    /// [`BeforeEpoch`] for a time before 1970-01-01T00:00:00Z.
-    pub fn of(time: DateTime) -> Result<Self, BeforeEpoch> {
-        u64::try_from(time.unix())
-            .map(Self)
-            .map_err(|_| BeforeEpoch)
-    }
-
-    /// The seconds since 1970-01-01T00:00:00Z.
-    #[must_use]
-    pub fn seconds(self) -> u64 {
-        self.0
-    }
-}
-
-/// `aud` of a KB-JWT: the verifier the presentation is meant for (Section 4.3).
+/// `aud` of a Key Binding JWT: the Verifier the presentation is meant for (§4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Audience(String);
 
@@ -51,15 +23,9 @@ impl Audience {
     pub fn new(text: &str) -> Self {
         Self(text.to_owned())
     }
-
-    /// The audience.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
-/// `nonce` of a KB-JWT: the value the verifier's request gives for freshness (Section 4.3).
+/// `nonce` of a Key Binding JWT: the value the Verifier's request gives for freshness (§4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KbNonce(String);
 
@@ -69,19 +35,27 @@ impl KbNonce {
     pub fn new(text: &str) -> Self {
         Self(text.to_owned())
     }
-
-    /// The nonce.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
-/// An SD-JWT as sent to a verifier: the issuer JWT, then the selected disclosures, each
-/// followed by `~` (Section 4).
+/// An SD-JWT as sent to a Verifier: the Issuer-signed JWT, then the selected disclosures, each
+/// followed by `~` (§4).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presentation {
     text: String,
     alg: HashAlg,
+}
+
+/// What a Key Binding JWT claims (§4.3).
+#[derive(Debug, Clone, Copy)]
+pub struct Binding<'b> {
+    /// The holder key's JWS algorithm, the header's `alg`.
+    pub alg: &'b SigningAlg,
+    /// When the wallet signs.
+    pub iat: NumericDate,
+    /// The Verifier.
+    pub aud: &'b Audience,
+    /// The freshness value.
+    pub nonce: &'b KbNonce,
 }
 
 impl Presentation {
@@ -89,62 +63,40 @@ impl Presentation {
         Self { text, alg }
     }
 
-    /// The compact form, sent alone when the verifier requires no key binding.
+    /// The compact form, sent alone when no key binds the credential.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
     }
 
-    /// The presentation with the signing input of its KB-JWT, which the holder key signs by
-    /// `algorithm`: the header is `{"typ":"kb+jwt","alg":<algorithm>}` (Section 4.3).
-    ///
-    /// The payload holds `iat`, `aud`, `nonce`, and `sd_hash` over [`as_str`](Self::as_str)
-    /// with the credential's `_sd_alg` (Section 4.3.1), then the `extra` claims in their order.
+    /// The presentation with the signing input of its Key Binding JWT: the header `{"typ", "alg"}`
+    /// and the payload `iat`, `aud`, `nonce`, `sd_hash` over [`Self::as_str`] with the credential's
+    /// `_sd_alg` (§4.3.1), then the `extra` claims in their order.
     ///
     /// # Errors
     ///
     /// [`KeyBindingError`]: an extra claim repeats one of the four or another extra claim.
-    pub fn key_binding(
+    pub fn key_binding<'x>(
         self,
-        algorithm: SignatureAlgorithm,
-        iat: NumericDate,
-        aud: &Audience,
-        nonce: &KbNonce,
-        extra: &[(String, Value)],
+        binding: Binding<'_>,
+        extra: impl IntoIterator<Item = (Cow<'x, str>, Node<'x>)>,
     ) -> Result<KeyBinding, KeyBindingError> {
-        let mut names = FxHashSet::default();
-        for (name, _) in extra {
-            if REQUIRED.contains(&name.as_str()) {
-                return Err(KeyBindingError::RequiredClaim(name.clone()));
-            }
-            if !names.insert(name.as_str()) {
-                return Err(KeyBindingError::RepeatedClaim(name.clone()));
-            }
-        }
+        let text = |value: &str| Node::String(Cow::Owned(value.to_owned()));
+        let header = Node::object([
+            (Cow::Borrowed("typ"), text("kb+jwt")),
+            (Cow::Borrowed("alg"), text(binding.alg.as_str())),
+        ])?;
         let sd_hash = self.alg.digest(self.text.as_bytes());
-        let mut payload = format!(
-            r#"{{"iat":{},"aud":{},"nonce":{},"sd_hash":"{}""#,
-            iat.seconds(),
-            json_string(aud.as_str()),
-            json_string(nonce.as_str()),
-            sd_hash.as_str(),
-        );
-        for (name, value) in extra {
-            payload.push(',');
-            payload.push_str(&json_string(name));
-            payload.push(':');
-            payload.push_str(&value.to_string());
-        }
-        payload.push('}');
-        let header = format!(
-            r#"{{"typ":"kb+jwt","alg":{}}}"#,
-            json_string(algorithm.jose_name())
-        );
-        let signing_input = format!(
-            "{}.{}",
-            base64url::encode(header.as_bytes()),
-            base64url::encode(payload.as_bytes()),
-        );
+        let seconds = i128::from(binding.iat.0);
+        let mut claims: Vec<(Cow<'x, str>, Node<'x>)> = vec![
+            (Cow::Borrowed("iat"), Node::integer(seconds)),
+            (Cow::Borrowed("aud"), text(&binding.aud.0)),
+            (Cow::Borrowed("nonce"), text(&binding.nonce.0)),
+            (Cow::Borrowed("sd_hash"), text(sd_hash.as_str())),
+        ];
+        claims.extend(extra);
+        let payload = Node::object(claims)?;
+        let signing_input = format!("{}.{}", encoded(&header), encoded(&payload));
         Ok(KeyBinding {
             presentation: self.text,
             signing_input,
@@ -152,34 +104,70 @@ impl Presentation {
     }
 }
 
-/// `text` as a JSON string.
-fn json_string(text: &str) -> String {
-    Value::from(text).to_string()
+/// base64url without padding over the compact JSON of an object, its numbers as written.
+fn encoded(node: &Node<'_>) -> String {
+    URL_SAFE_NO_PAD.encode(node.json_compact().to_string())
 }
 
-/// A presentation and the signing input of the KB-JWT bound to it.
+/// The bytes the keystore signs for a Key Binding JWT: its encoded header and payload, joined by
+/// `.` (RFC 7515 §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KbSigningInput<'a>(&'a [u8]);
+
+impl<'a> KbSigningInput<'a> {
+    /// The bytes.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// The signature of a [`KbSigningInput`], as the keystore made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KbSignature<'a>(&'a [u8]);
+
+impl<'a> KbSignature<'a> {
+    /// The signature `bytes`.
+    #[must_use]
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+}
+
+/// An SD-JWT+KB in compact form: a presentation and its Key Binding JWT (RFC 9901 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdJwtKb(String);
+
+impl SdJwtKb {
+    /// The compact form.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A presentation and the signing input of the Key Binding JWT bound to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyBinding {
     presentation: String,
     signing_input: String,
 }
 
 impl KeyBinding {
-    /// The bytes the host signs: the KB-JWT's encoded header and payload, joined by `.` (RFC
-    /// 7515, Section 5.1).
+    /// The bytes the keystore signs.
     #[must_use]
-    pub fn signing_input(&self) -> &[u8] {
-        self.signing_input.as_bytes()
+    pub fn signing_input(&self) -> KbSigningInput<'_> {
+        KbSigningInput(self.signing_input.as_bytes())
     }
 
-    /// The SD-JWT+KB: the presentation, then the KB-JWT that `signature`, the holder key's
-    /// signature over the signing input by the header's algorithm, completes (RFC 7518,
-    /// Section 3.4).
+    /// The SD-JWT+KB: the presentation, then the compact Key Binding JWT `signature` completes.
     #[must_use]
-    pub fn assemble(self, signature: &Signature) -> String {
-        let mut sd_jwt_kb = self.presentation;
-        sd_jwt_kb.push_str(&self.signing_input);
-        sd_jwt_kb.push('.');
-        sd_jwt_kb.push_str(base64url::encode(signature.as_bytes()).as_str());
-        sd_jwt_kb
+    pub fn assemble(self, signature: KbSignature<'_>) -> SdJwtKb {
+        SdJwtKb(format!(
+            "{}{}.{}",
+            self.presentation,
+            self.signing_input,
+            URL_SAFE_NO_PAD.encode(signature.0)
+        ))
     }
 }

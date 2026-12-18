@@ -31,6 +31,25 @@ fn expiring(expires_at: &str) -> Invitation {
 }
 
 #[test]
+fn an_unreadable_or_unrepresentable_expiry_cannot_extend_a_nonce() {
+    for invalid in [
+        "2030-02-29T00:00:00Z",
+        "2030-01-01T24:61:00Z",
+        "2030-01-01T00:00:00junkZ",
+    ] {
+        assert!(expiring(invalid).is_expired(0));
+    }
+    assert!(matches!(
+        new_invitation("provider", "sender", 1, i64::MAX, &entropy()),
+        Err(InvitationError::Expiry)
+    ));
+    assert!(matches!(
+        new_invitation("provider", "sender", 1, 253_402_300_799, &entropy()),
+        Err(InvitationError::Expiry)
+    ));
+}
+
+#[test]
 fn nonce_round_trips_through_the_uri() {
     let inv = new_invitation(
         "x509:san:dns:example.com",

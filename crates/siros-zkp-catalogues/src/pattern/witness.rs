@@ -10,15 +10,14 @@
 
 use std::fmt;
 
-use siros_codec::date::DateTime;
-use siros_mdoc::{signature_verifies, Mdoc};
+use crate::date::DateTime;
+use crate::signature::verifies;
+use siros_mdoc::stored::StoredMdoc as Mdoc;
 use siros_trust::AdmittedIssuer;
-use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use crate::attestation::{DocumentSigner, DocumentSignerError, SecretSeed};
 use crate::outcome::CredentialCode;
-use crate::verifier_id::sha256;
 
 use super::grammar::Query;
 use super::mdoc_form::{self, Claims, MdocParts, Read, Reading};
@@ -128,9 +127,9 @@ impl<R: Rulebook + ?Sized> Tested<R> {
             Ok(Reading::OtherDocType) => return Err(Unusable::OtherDocType),
             Err(e) => return Err(Unusable::Unreadable(Unreadable::Form(e))),
         };
-        let signer = DocumentSigner::parse(document_signer)
+        let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
-        let signed = signature_verifies(
+        let signed = verifies(
             &signer.public_key(),
             read.parts().sig_structure.as_bytes(),
             &read.parts().issuer_signature,
@@ -240,10 +239,7 @@ impl<R: Rulebook + ?Sized> Usable<R> {
         if issuer.leaf() != Some(tested.signer().certificate()) {
             return Err(OtherIssuer::Certificate);
         }
-        if !issuer
-            .authorities()
-            .are_those_of(query.query().credential_query())
-        {
+        if !issuer.is_for(query.query().id(), query.query().trusted_authorities()) {
             return Err(OtherIssuer::Query);
         }
         Ok(Self { tested, issuer })
@@ -296,13 +292,7 @@ impl Opened {
             .commitment(R::SEED_CLAIM)
             .map(|element| element.value);
         match commitment {
-            Some(commitment)
-                if bool::from(
-                    sha256(secret_seed.as_bytes())
-                        .as_slice()
-                        .ct_eq(commitment.as_slice()),
-                ) =>
-            {
+            Some(commitment) if super::receipt::opens_ssc(secret_seed.as_bytes(), &commitment) => {
                 Ok(Self(Zeroizing::new(*secret_seed.as_bytes())))
             }
             _ => Err(SeedMismatch),
