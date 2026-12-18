@@ -425,17 +425,15 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         run: |
           make xcframework
-          # The product the SDKs link: two static-library slices (the
-          # device and the simulator) and the FFI headers, named by
-          # whatever xcodebuild names them (the slice directory depends
-          # on the architectures it finds in the archives).
-          test -d target/xcframework/engine_adapter_sdk.xcframework
-          # The layout, for the assertion failures' diagnosis. The counts
-          # are stripped: BSD wc pads its output.
-          find target/xcframework -type f | sort
-          test "$(find target/xcframework -name 'libengine_adapter_sdk.a' | wc -l | tr -d '[:space:]')" = 2
-          test "$(find target/xcframework -name 'engine_adapter_sdkFFI.h' | wc -l | tr -d '[:space:]')" -ge 1
-          test "$(find target/xcframework -name 'module.modulemap' | wc -l | tr -d '[:space:]')" -ge 1
+          root=target/xcframework/engine_adapter_sdk.xcframework
+          find "$root" -type f | sort
+          test -s "$root/Info.plist"
+          # The device and simulator target arm64. SwiftPM also links the macOS host.
+          for slice in "$root"/ios-arm64 "$root"/ios-arm64-simulator "$root"/macos-*; do
+            test -s "$slice/libengine_adapter_sdk.a"
+            test -s "$slice/Headers/engine_adapter_sdkFFI/engine_adapter_sdkFFI.h"
+            test -s "$slice/Headers/engine_adapter_sdkFFI/module.modulemap"
+          done
 
   aar:
     name: AAR packaging
