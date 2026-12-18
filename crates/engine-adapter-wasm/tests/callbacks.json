@@ -7,7 +7,7 @@
     "sign", "match", "consent", "txCode", "openAuthorization", "vp", "dpopProof",
     "attestation", "signingKey", "responseEncryptionKey", "decryptCredentialResponse",
     "credentialSelection", "keyAttestation", "holderCommitment", "auxiliaryData", "receiveIssuance",
-    "wallet", "review", "authentication", "act", "seed", "prove"
+    "wallet", "review", "authentication", "act", "seed", "prove", "proofSystems"
   ],
   "TrustPdp": ["evaluate", "resolve"],
   "FlowStash": ["get", "put", "del"]

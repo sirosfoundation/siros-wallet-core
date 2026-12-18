@@ -1474,7 +1474,10 @@ fn the_constructor_reads_the_declared_callbacks() {
             kv: watch("FlowStash", {get: callback, put: callback, del: callback}),
         });
         return {
-            page: config(watch("WalletHost", {sign: callback})),
+            page: config(watch("WalletHost", {
+                sign: callback, wallet: callback, review: callback, authentication: callback,
+                act: callback, seed: callback, prove: callback, proofSystems: [],
+            })),
             mini: config("mini"),
             keys() {
                 // Older hosts can still supply this unused callback.

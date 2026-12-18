@@ -61,7 +61,7 @@ impl EngineIssuerTrust {
 impl IssuerTrust for EngineIssuerTrust {
     /// RFC 5280 §6.1's path from the chain, leaf first, to an entry of the store at `at`.
     fn anchor(&self, chain: &X5c, at: Timestamp) -> Option<RootCertificate> {
-        let store = self.0.as_ref()?;
+        let store = self.store()?;
         let mut certificates = chain
             .certificates()
             .map(|item| Certificate::parse(item.der()));
