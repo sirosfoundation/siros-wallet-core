@@ -27,6 +27,12 @@ status or an exclusion such as revocation. An absent instance has unknown status
 returns every query's candidates, whether a complete selection exists and reasons for
 omissions. Only a wallet presentation obtains consent and sends an answer.
 
+Before a platform provider receives a request, intersect its entitled types with
+`matcher.documentTypes(current: current, transactions: transactionDataEnabled)` in Swift.
+This includes inherited types and, when enabled, credentials reserved for a supported
+transaction. Use the original request for matching and approval. A bare DCQL query
+correctly excludes payment credentials that require a transaction.
+
 Use `createEngineWithProofs` for a wallet with a prover. Use `createEngine` for an
 issuance-only host. Route remote WMP sessions through the existing transport. Local calls
 receive their own results directly. Keep each wallet handle for its account's lifetime.

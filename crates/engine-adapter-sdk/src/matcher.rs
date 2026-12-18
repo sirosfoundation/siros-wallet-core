@@ -11,6 +11,15 @@ use parking_lot::Mutex;
 
 use crate::{ports::SystemClock, registration::StoredCredential, SdkError};
 
+/// Types a platform provider may advertise before receiving a request.
+#[derive(uniffi::Enum)]
+pub enum DocumentType {
+    /// ISO mdoc docType.
+    MobileDocument(String),
+    /// SD-JWT VC type, including inherited types.
+    VerifiableCredential(String),
+}
+
 /// Original bytes from the host's metadata cache.
 #[derive(uniffi::Record)]
 pub struct FetchedMetadata {
@@ -541,6 +550,30 @@ impl WalletMatcher {
                 Some(RegistrationStatus { id, standing })
             })
             .collect()
+    }
+
+    /// Return distinct types only. Discovery grants no permission to present.
+    ///
+    /// # Errors
+    /// Invalid live wallet or registration data.
+    pub fn document_types(
+        &self,
+        current: LiveWallet,
+        transactions: bool,
+    ) -> Result<Vec<DocumentType>, SdkError> {
+        let types = self
+            .snapshot(current)?
+            .document_types(transactions)
+            .map_err(cannot)?;
+        Ok(types
+            .into_iter()
+            .map(|kind| match kind {
+                core::DocumentType::MobileDocument(name) => DocumentType::MobileDocument(name),
+                core::DocumentType::VerifiableCredential(name) => {
+                    DocumentType::VerifiableCredential(name)
+                }
+            })
+            .collect())
     }
 
     /// Search an original DCQL query.

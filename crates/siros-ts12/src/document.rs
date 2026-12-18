@@ -232,6 +232,9 @@ fn translate(
         let metadata = written_type(base, entry, fetched)?;
         written.set(Cow::Borrowed(&base.kind), Node::Object(metadata));
     }
+    if written.members().is_empty() {
+        return Ok(reservation());
+    }
     let document = known_object! {
         "transaction_data_types" => Some(Node::Object(written)),
     };
@@ -255,6 +258,13 @@ pub fn reserving(own: &Node<'_>, types: &[&str], served: Served<'_>) -> Option<C
 }
 
 const RESERVATION: &[u8] = br#"{"transaction_data_types":{}}"#;
+
+/// Whether the bytes from [`Registration::content`] only reserve the credential,
+/// without enabling a transaction type for discovery.
+#[must_use]
+pub fn is_reservation(content: &[u8]) -> bool {
+    content == RESERVATION
+}
 
 fn reservation() -> ComposedDocument {
     ComposedDocument(RESERVATION.to_vec())

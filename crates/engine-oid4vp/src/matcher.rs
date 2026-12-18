@@ -12,7 +12,7 @@ use siros_openid4vp::{
     host::Timestamp,
     ids::Origin,
     matching::{Accepted, Consent, Match},
-    plugins::{NoHost, Registry},
+    plugins::{Format, NoHost, Registry},
     request::Request,
 };
 
@@ -246,6 +246,15 @@ pub enum MatchError {
     Processing,
 }
 
+/// A provider can advertise a type without identifying any instance or claim.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DocumentType {
+    /// An ISO mdoc docType available for ordinary presentation.
+    MobileDocument(String),
+    /// An SD-JWT VC type, including types extended by the held credential.
+    VerifiableCredential(String),
+}
+
 /// One live reading of an inventory. Consume it once, for search or a presenter wallet read.
 pub struct Snapshot {
     answer: WalletResult,
@@ -376,6 +385,48 @@ impl Snapshot {
     #[must_use]
     pub fn into_wallet(self) -> WalletResult {
         self.answer
+    }
+
+    /// Discover types before a request exists. A transaction-only type can be
+    /// advertised, but only a real matching transaction can make it a candidate.
+    ///
+    /// # Errors
+    /// Invalid wallet resources or a malformed registered format view.
+    pub fn document_types(self, transactions: bool) -> Result<Vec<DocumentType>, MatchError> {
+        let wallet = WalletData::of(self.answer, self.now)?;
+        let offered = wallet.wallet(&[])?;
+        let mdoc = siros_mdoc::Mdoc::new().map_err(BuildError::from)?;
+        let sd_jwt = siros_sdjwt::SdJwtVc::new().map_err(BuildError::from)?;
+        let mut types = Vec::new();
+        for credential in offered.credentials() {
+            if credential
+                .document(siros_ts12::DOCUMENT)
+                .is_some_and(|doc| !transactions || siros_ts12::document::is_reservation(doc))
+            {
+                continue;
+            }
+            let format: &dyn Format = if credential.format == mdoc.id() {
+                &mdoc
+            } else if credential.format == sd_jwt.id() {
+                &sd_jwt
+            } else {
+                continue;
+            };
+            let view = format
+                .additions(credential)
+                .map_err(|_| MatchError::Processing)?;
+            for kind in view.types() {
+                let name = kind.as_str();
+                if credential.format == sd_jwt.id() {
+                    types.push(DocumentType::VerifiableCredential(name.to_owned()));
+                } else if !siros_mdoc::NonDisclosure::hides(name) {
+                    types.push(DocumentType::MobileDocument(name.to_owned()));
+                }
+            }
+        }
+        types.sort_unstable();
+        types.dedup();
+        Ok(types)
     }
 
     /// Search a bare DCQL query. Parse its exact JSON as a single value before placing

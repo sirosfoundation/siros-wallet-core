@@ -793,6 +793,14 @@ public func FfiConverterTypeWallet_lower(_ value: Wallet) -> UnsafeMutableRawPoi
 public protocol WalletMatcherProtocol : AnyObject {
     
     /**
+     * Return distinct types only. Discovery grants no permission to present.
+     *
+     * # Errors
+     * Invalid live wallet or registration data.
+     */
+    func documentTypes(current: LiveWallet, transactions: Bool) throws  -> [DocumentType]
+    
+    /**
      * Search a DC API request with its transaction data and verifier metadata.
      *
      * # Errors
@@ -899,6 +907,21 @@ public convenience init() {
 
     
 
+    
+    /**
+     * Return distinct types only. Discovery grants no permission to present.
+     *
+     * # Errors
+     * Invalid live wallet or registration data.
+     */
+open func documentTypes(current: LiveWallet, transactions: Bool)throws  -> [DocumentType] {
+    return try  FfiConverterSequenceTypeDocumentType.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
+    uniffi_engine_adapter_sdk_fn_method_walletmatcher_document_types(self.uniffiClonePointer(),
+        FfiConverterTypeLiveWallet.lower(current),
+        FfiConverterBool.lower(transactions),$0
+    )
+})
+}
     
     /**
      * Search a DC API request with its transaction data and verifier metadata.
@@ -12844,6 +12867,85 @@ extension Delivery: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Types a platform provider may advertise before receiving a request.
+ */
+
+public enum DocumentType {
+    
+    /**
+     * ISO mdoc docType.
+     */
+    case mobileDocument(String
+    )
+    /**
+     * SD-JWT VC type, including inherited types.
+     */
+    case verifiableCredential(String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDocumentType: FfiConverterRustBuffer {
+    typealias SwiftType = DocumentType
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DocumentType {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .mobileDocument(try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .verifiableCredential(try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DocumentType, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .mobileDocument(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .verifiableCredential(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDocumentType_lift(_ buf: RustBuffer) throws -> DocumentType {
+    return try FfiConverterTypeDocumentType.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDocumentType_lower(_ value: DocumentType) -> RustBuffer {
+    return FfiConverterTypeDocumentType.lower(value)
+}
+
+
+
+extension DocumentType: Equatable, Hashable {}
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * The entitlement finding's code. Mirrors
  * `engine_ports::EntitlementCode`.
  */
@@ -19874,6 +19976,31 @@ fileprivate struct FfiConverterSequenceTypeAuxiliaryValue: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDocumentType: FfiConverterRustBuffer {
+    typealias SwiftType = [DocumentType]
+
+    public static func write(_ value: [DocumentType], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDocumentType.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DocumentType] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DocumentType]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDocumentType.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeReviewStep: FfiConverterRustBuffer {
     typealias SwiftType = [ReviewStep]
 
@@ -20527,6 +20654,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_wallet_resume() != 48920) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_walletmatcher_document_types() != 13088) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dc_api() != 52022) {

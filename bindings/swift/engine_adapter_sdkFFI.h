@@ -575,6 +575,11 @@ void*_Nonnull uniffi_engine_adapter_sdk_fn_constructor_walletmatcher_new(RustCal
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+RustBuffer uniffi_engine_adapter_sdk_fn_method_walletmatcher_document_types(void*_Nonnull ptr, RustBuffer current, int8_t transactions, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DC_API
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DC_API
 RustBuffer uniffi_engine_adapter_sdk_fn_method_walletmatcher_match_dc_api(void*_Nonnull ptr, RustBuffer protocol, RustBuffer data, RustBuffer origin, RustBuffer current, RustCallStatus *_Nonnull out_status
@@ -1239,6 +1244,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_present(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_RESUME
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_RESUME
 uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_resume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_document_types(void
     
 );
 #endif

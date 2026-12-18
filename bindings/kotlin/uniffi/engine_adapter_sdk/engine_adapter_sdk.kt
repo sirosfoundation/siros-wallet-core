@@ -1152,6 +1152,8 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1197,6 +1199,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_constructor_walletmatcher_new(uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
+    fun uniffi_engine_adapter_sdk_fn_method_walletmatcher_document_types(`ptr`: Pointer,`current`: RustBuffer.ByValue,`transactions`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_method_walletmatcher_match_dc_api(`ptr`: Pointer,`protocol`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`origin`: RustBuffer.ByValue,`current`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_method_walletmatcher_match_dcql(`ptr`: Pointer,`query`: RustBuffer.ByValue,`current`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1467,6 +1471,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_wallet_resume(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_walletmatcher_document_types(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dc_api(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dcql(
@@ -1664,6 +1670,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_wallet_resume() != 48920.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_walletmatcher_document_types() != 13088.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dc_api() != 52022.toShort()) {
@@ -2717,6 +2726,14 @@ public object FfiConverterTypeWallet: FfiConverter<Wallet, Pointer> {
 public interface WalletMatcherInterface {
     
     /**
+     * Return distinct types only. Discovery grants no permission to present.
+     *
+     * # Errors
+     * Invalid live wallet or registration data.
+     */
+    fun `documentTypes`(`current`: LiveWallet, `transactions`: kotlin.Boolean): List<DocumentType>
+    
+    /**
      * Search a DC API request with its transaction data and verifier metadata.
      *
      * # Errors
@@ -2855,6 +2872,25 @@ open class WalletMatcher: Disposable, AutoCloseable, WalletMatcherInterface {
             UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_clone_walletmatcher(pointer!!, status)
         }
     }
+
+    
+    /**
+     * Return distinct types only. Discovery grants no permission to present.
+     *
+     * # Errors
+     * Invalid live wallet or registration data.
+     */
+    @Throws(SdkException::class)override fun `documentTypes`(`current`: LiveWallet, `transactions`: kotlin.Boolean): List<DocumentType> {
+            return FfiConverterSequenceTypeDocumentType.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SdkException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_method_walletmatcher_document_types(
+        it, FfiConverterTypeLiveWallet.lower(`current`),FfiConverterBoolean.lower(`transactions`),_status)
+}
+    }
+    )
+    }
+    
 
     
     /**
@@ -10298,6 +10334,85 @@ public object FfiConverterTypeDelivery : FfiConverterRustBuffer<Delivery>{
 
 
 /**
+ * Types a platform provider may advertise before receiving a request.
+ */
+sealed class DocumentType {
+    
+    /**
+     * ISO mdoc docType.
+     */
+    data class MobileDocument(
+        val v1: kotlin.String) : DocumentType() {
+        companion object
+    }
+    
+    /**
+     * SD-JWT VC type, including inherited types.
+     */
+    data class VerifiableCredential(
+        val v1: kotlin.String) : DocumentType() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDocumentType : FfiConverterRustBuffer<DocumentType>{
+    override fun read(buf: ByteBuffer): DocumentType {
+        return when(buf.getInt()) {
+            1 -> DocumentType.MobileDocument(
+                FfiConverterString.read(buf),
+                )
+            2 -> DocumentType.VerifiableCredential(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: DocumentType) = when(value) {
+        is DocumentType.MobileDocument -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+        is DocumentType.VerifiableCredential -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: DocumentType, buf: ByteBuffer) {
+        when(value) {
+            is DocumentType.MobileDocument -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is DocumentType.VerifiableCredential -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * The entitlement finding's code. Mirrors
  * `engine_ports::EntitlementCode`.
  */
@@ -16888,6 +17003,34 @@ public object FfiConverterSequenceTypeAuxiliaryValue: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAuxiliaryValue.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDocumentType: FfiConverterRustBuffer<List<DocumentType>> {
+    override fun read(buf: ByteBuffer): List<DocumentType> {
+        val len = buf.getInt()
+        return List<DocumentType>(len) {
+            FfiConverterTypeDocumentType.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DocumentType>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDocumentType.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DocumentType>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDocumentType.write(it, buf)
         }
     }
 }
