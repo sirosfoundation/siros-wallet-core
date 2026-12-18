@@ -65,7 +65,7 @@ func Directory(path string) Loader {
 }
 
 var (
-	ErrUnavailable = errors.New("nymv2: rebuild with CGO_ENABLED=1 and -tags nymv2")
+	ErrUnavailable = errors.New("nymv2: requires CGO_ENABLED=1, -tags nymv2 and a supported CPU")
 	ErrCircuit     = errors.New("nymv2: circuit unavailable or pin mismatch")
 )
 

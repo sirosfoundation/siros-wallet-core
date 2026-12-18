@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 v2/stage.py --check
+# Longfellow uses PMULL on AArch64. Match the CPU check in nymauth/native.go.
+if [[ $(uname -sm) == "Linux aarch64" ]]; then
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+aes,+sha2"
+fi
 cargo build --locked --release -p siros-zkp-go-ffi
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 out=../target/go-cabi
