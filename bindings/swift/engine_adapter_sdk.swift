@@ -5694,6 +5694,11 @@ public struct LiveWallet {
      * Current limits for this inventory. Omit for unrestricted reuse.
      */
     public var exhausted: Exhausted?
+    /**
+     * Local copies with a protected witness. An empty list disables only the
+     * proof forms. External proof hosts may omit this filter.
+     */
+    public var proofCredentials: [String]?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5724,7 +5729,11 @@ public struct LiveWallet {
          */proofSystems: [String]? = nil, 
         /**
          * Current limits for this inventory. Omit for unrestricted reuse.
-         */exhausted: Exhausted? = nil) {
+         */exhausted: Exhausted? = nil, 
+        /**
+         * Local copies with a protected witness. An empty list disables only the
+         * proof forms. External proof hosts may omit this filter.
+         */proofCredentials: [String]? = nil) {
         self.instances = instances
         self.locales = locales
         self.sources = sources
@@ -5734,6 +5743,7 @@ public struct LiveWallet {
         self.proofs = proofs
         self.proofSystems = proofSystems
         self.exhausted = exhausted
+        self.proofCredentials = proofCredentials
     }
 }
 
@@ -5768,6 +5778,9 @@ extension LiveWallet: Equatable, Hashable {
         if lhs.exhausted != rhs.exhausted {
             return false
         }
+        if lhs.proofCredentials != rhs.proofCredentials {
+            return false
+        }
         return true
     }
 
@@ -5781,6 +5794,7 @@ extension LiveWallet: Equatable, Hashable {
         hasher.combine(proofs)
         hasher.combine(proofSystems)
         hasher.combine(exhausted)
+        hasher.combine(proofCredentials)
     }
 }
 
@@ -5800,7 +5814,8 @@ public struct FfiConverterTypeLiveWallet: FfiConverterRustBuffer {
                 paymentMetadata: FfiConverterSequenceTypePaymentMetadata.read(from: &buf), 
                 proofs: FfiConverterBool.read(from: &buf), 
                 proofSystems: FfiConverterOptionSequenceString.read(from: &buf), 
-                exhausted: FfiConverterOptionTypeExhausted.read(from: &buf)
+                exhausted: FfiConverterOptionTypeExhausted.read(from: &buf), 
+                proofCredentials: FfiConverterOptionSequenceString.read(from: &buf)
         )
     }
 
@@ -5814,6 +5829,7 @@ public struct FfiConverterTypeLiveWallet: FfiConverterRustBuffer {
         FfiConverterBool.write(value.proofs, into: &buf)
         FfiConverterOptionSequenceString.write(value.proofSystems, into: &buf)
         FfiConverterOptionTypeExhausted.write(value.exhausted, into: &buf)
+        FfiConverterOptionSequenceString.write(value.proofCredentials, into: &buf)
     }
 }
 
@@ -19883,6 +19899,31 @@ fileprivate struct FfiConverterSequenceTypeReviewStep: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = [String?]
+
+    public static func write(_ value: [String?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceOptionTypeProofKey: FfiConverterRustBuffer {
     typealias SwiftType = [ProofKey?]
 
@@ -20141,6 +20182,22 @@ public func authzenResolved(reply: String)throws  -> ResolveResponse {
 })
 }
 /**
+ * Pair a verified batch with its protected V4 entries in issuer order. Shared
+ * entries apply to every copy (privatedata §5A), individual ones to exactly
+ * their enclosing credential (Credential Auxiliary Data §7). Store the returned
+ * JSON unchanged alongside each credential in one encrypted update.
+ *
+ * # Errors
+ * Refuses the whole batch for plaintext, incomplete, ambiguous or invalid delivery.
+ */
+public func checkedProofOpenings(batch: IssuedBatch)throws  -> [String?] {
+    return try  FfiConverterSequenceOptionString.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_checked_proof_openings(
+        FfiConverterTypeIssuedBatch.lower(batch),$0
+    )
+})
+}
+/**
  * The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
  *
  * The app's `files` answer first, then its `download`. A held copy that fails the pin is
@@ -20299,6 +20356,21 @@ public func ping()async  -> String {
         )
 }
 /**
+ * Read an issuer-known nym_auth seed after approval. Reopen the commitment
+ * against this exact copy. Clear the returned buffer as soon as it is used.
+ *
+ * # Errors
+ * A malformed, unsupported or mismatched opening declines without disclosing its contents.
+ */
+public func proofSeed(credential: String, auxiliaryData: String)throws  -> Data {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_proof_seed(
+        FfiConverterString.lower(credential),
+        FfiConverterString.lower(auxiliaryData),$0
+    )
+})
+}
+/**
  * The registration of `credential` as the core reads it, or the reason it is unusable. `None`
  * for a format the core path holds no plug-in for. The app leaves out each credential that
  * gives no `Registered`, and each credential its status check revokes.
@@ -20406,6 +20478,9 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_authzen_resolved() != 43320) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_func_checked_proof_openings() != 7709) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -20425,6 +20500,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_proof_seed() != 58056) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563) {
@@ -20640,3 +20718,26 @@ private func uniffiEnsureInitialized() {
 }
 
 // swiftlint:enable all
+extension IssuedInstance: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "IssuedInstance(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension ProtectedMetadata: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ProtectedMetadata(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension ProtectedRenewal: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ProtectedRenewal(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension ProofJob: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ProofJob(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}

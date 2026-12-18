@@ -1148,6 +1148,10 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1271,6 +1275,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_authzen_resolved(`reply`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_engine_adapter_sdk_fn_func_checked_proof_openings(`batch`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_circuit_artifact(`systemId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,`download`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_create_engine(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`issuance`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1291,6 +1297,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_ping(
     ): Long
+    fun uniffi_engine_adapter_sdk_fn_func_proof_seed(`credential`: RustBuffer.ByValue,`auxiliaryData`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_register_credential(`credential`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_register_credentials(`credentials`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1419,6 +1427,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_authzen_resolved(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_checked_proof_openings(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_circuit_artifact(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_create_engine(
@@ -1438,6 +1448,8 @@ internal interface UniffiLib : Library {
     fun uniffi_engine_adapter_sdk_checksum_func_picker_request(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_ping(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_proof_seed(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_register_credential(
     ): Short
@@ -1594,6 +1606,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_authzen_resolved() != 43320.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_checked_proof_openings() != 7709.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1622,6 +1637,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_ping() != 18660.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_proof_seed() != 58056.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563.toShort()) {
@@ -5771,7 +5789,7 @@ data class IssuedInstance (
      */
     var `auxiliaryData`: kotlin.String?
 ) {
-    
+    override fun toString(): String = "IssuedInstance(<redacted>)"
     companion object
 }
 
@@ -5962,7 +5980,12 @@ data class LiveWallet (
     /**
      * Current limits for this inventory. Omit for unrestricted reuse.
      */
-    var `exhausted`: Exhausted? = null
+    var `exhausted`: Exhausted? = null, 
+    /**
+     * Local copies with a protected witness. An empty list disables only the
+     * proof forms. External proof hosts may omit this filter.
+     */
+    var `proofCredentials`: List<kotlin.String>? = null
 ) {
     
     companion object
@@ -5983,6 +6006,7 @@ public object FfiConverterTypeLiveWallet: FfiConverterRustBuffer<LiveWallet> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalSequenceString.read(buf),
             FfiConverterOptionalTypeExhausted.read(buf),
+            FfiConverterOptionalSequenceString.read(buf),
         )
     }
 
@@ -5995,7 +6019,8 @@ public object FfiConverterTypeLiveWallet: FfiConverterRustBuffer<LiveWallet> {
             FfiConverterSequenceTypePaymentMetadata.allocationSize(value.`paymentMetadata`) +
             FfiConverterBoolean.allocationSize(value.`proofs`) +
             FfiConverterOptionalSequenceString.allocationSize(value.`proofSystems`) +
-            FfiConverterOptionalTypeExhausted.allocationSize(value.`exhausted`)
+            FfiConverterOptionalTypeExhausted.allocationSize(value.`exhausted`) +
+            FfiConverterOptionalSequenceString.allocationSize(value.`proofCredentials`)
     )
 
     override fun write(value: LiveWallet, buf: ByteBuffer) {
@@ -6008,6 +6033,7 @@ public object FfiConverterTypeLiveWallet: FfiConverterRustBuffer<LiveWallet> {
             FfiConverterBoolean.write(value.`proofs`, buf)
             FfiConverterOptionalSequenceString.write(value.`proofSystems`, buf)
             FfiConverterOptionalTypeExhausted.write(value.`exhausted`, buf)
+            FfiConverterOptionalSequenceString.write(value.`proofCredentials`, buf)
     }
 }
 
@@ -6693,7 +6719,7 @@ data class ProofJob (
      */
     var `deviceSignature`: kotlin.ByteArray
 ) {
-    
+    override fun toString(): String = "ProofJob(<redacted>)"
     companion object
 }
 
@@ -6812,7 +6838,7 @@ data class ProtectedMetadata (
      */
     var `secretSeed`: kotlin.String?
 ) {
-    
+    override fun toString(): String = "ProtectedMetadata(<redacted>)"
     companion object
 }
 
@@ -6860,7 +6886,7 @@ data class ProtectedRenewal (
      */
     var `dpopJwk`: kotlin.String?
 ) {
-    
+    override fun toString(): String = "ProtectedRenewal(<redacted>)"
     companion object
 }
 
@@ -16900,6 +16926,34 @@ public object FfiConverterSequenceTypeReviewStep: FfiConverterRustBuffer<List<Re
 /**
  * @suppress
  */
+public object FfiConverterSequenceOptionalString: FfiConverterRustBuffer<List<kotlin.String?>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String?> {
+        val len = buf.getInt()
+        return List<kotlin.String?>(len) {
+            FfiConverterOptionalString.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.String?>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterOptionalString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String?>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterOptionalString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceOptionalTypeProofKey: FfiConverterRustBuffer<List<ProofKey?>> {
     override fun read(buf: ByteBuffer): List<ProofKey?> {
         val len = buf.getInt()
@@ -17068,6 +17122,25 @@ public object FfiConverterSequenceSequenceUInt: FfiConverterRustBuffer<List<List
     uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_authzen_resolved(
         FfiConverterString.lower(`reply`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Pair a verified batch with its protected V4 entries in issuer order. Shared
+         * entries apply to every copy (privatedata §5A), individual ones to exactly
+         * their enclosing credential (Credential Auxiliary Data §7). Store the returned
+         * JSON unchanged alongside each credential in one encrypted update.
+         *
+         * # Errors
+         * Refuses the whole batch for plaintext, incomplete, ambiguous or invalid delivery.
+         */
+    @Throws(SdkException::class) fun `checkedProofOpenings`(`batch`: IssuedBatch): List<kotlin.String?> {
+            return FfiConverterSequenceOptionalString.lift(
+    uniffiRustCallWithError(SdkException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_checked_proof_openings(
+        FfiConverterTypeIssuedBatch.lower(`batch`),_status)
 }
     )
     }
@@ -17282,6 +17355,23 @@ public object FfiConverterSequenceSequenceUInt: FfiConverterRustBuffer<List<List
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+        /**
+         * Read an issuer-known nym_auth seed after approval. Reopen the commitment
+         * against this exact copy. Clear the returned buffer as soon as it is used.
+         *
+         * # Errors
+         * A malformed, unsupported or mismatched opening declines without disclosing its contents.
+         */
+    @Throws(SdkException::class) fun `proofSeed`(`credential`: kotlin.String, `auxiliaryData`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(SdkException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_proof_seed(
+        FfiConverterString.lower(`credential`),FfiConverterString.lower(`auxiliaryData`),_status)
+}
+    )
+    }
+    
 
         /**
          * The registration of `credential` as the core reads it, or the reason it is unusable. `None`

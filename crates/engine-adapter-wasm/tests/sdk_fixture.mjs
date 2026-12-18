@@ -2,7 +2,7 @@
 // Run from the core root after make npm-pkg sdk-fixture.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import init, { authzenEvaluation, createMatcher, verifyIssued, WasmEngine } from "../../../target/npm-pkg/engine_adapter_wasm.js";
+import init, { authzenEvaluation, createMatcher, proofSeed, verifyIssued, WasmEngine } from "../../../target/npm-pkg/engine_adapter_wasm.js";
 import { wording } from "../../../target/npm-pkg/wording.js";
 
 const read = file => readFileSync("target/sdk-fixture/" + file);
@@ -48,6 +48,19 @@ await assert.rejects(receive());
 assert.equal(decisions.length, 2);
 const now = Date.now;
 try {
+    // Mobile and browser hosts use the same fixed and item-layout credentials.
+    Date.now = () => Date.UTC(2026, 10, 18);
+    trusted = true;
+    for (const [id, doc_type] of [["nym", "eu.europa.ec.eudi.nym_auth.1"], ["nym-pid", "eu.europa.ec.eudi.pid.1"]]) {
+        const copy = read(id + ".mdoc").toString();
+        const key = { key_id: id, thumbprint: read(id + ".thumbprint").toString() };
+        assert.deepEqual(await receive(copy, issuerId, { ...configuration, id, doc_type }, key), [key]);
+        const entries = JSON.parse(read(id + ".auxiliary.json"));
+        const seed = proofSeed(copy, entries);
+        assert.equal(Buffer.from(seed).toString("base64url"), entries[0].opening);
+        seed.fill(0);
+    }
+    Date.now = now;
     // The MSO expires while waiting for the issuer trust decision.
     await assert.rejects(verifyIssued(issuerId, configuration, [licence], [proof], {
         ...network, pdp: { evaluate: async () => {
@@ -55,6 +68,7 @@ try {
             return { trusted: true };
         } },
     }));
+    assert.notEqual(Date.now, now, "The document must be valid before the trust call");
 } finally {
     Date.now = now;
 }

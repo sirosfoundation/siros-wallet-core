@@ -209,3 +209,61 @@ fn refusals_cross_the_exports_as_the_wire_holds_them() {
         Err(ProofWireError::PseudonymLength { length: 31 })
     );
 }
+
+/// A single unverifiable opening rejects a whole issuance, including siblings
+/// which would have passed on their own (privatedata §5A.2).
+#[test]
+fn protected_delivery_stays_bound_to_every_issued_copy() {
+    use engine_adapter_sdk::receipt::{
+        checked_proof_openings, proof_seed, IssuedBatch, IssuedInstance, ProtectedMetadata,
+    };
+    let fixed = &vectors()[0];
+    let entries = serde_json::json!([{
+        "type":"commitment", "alg":"aes-128",
+        "value_digest":{"namespace":"eu.nym_auth.v1","digest_id":0},
+        "opening": URL_SAFE_NO_PAD.encode(fixed.secret_seed())
+    }])
+    .to_string();
+    let batch = || IssuedBatch {
+        credential_configuration_id: "nym".into(),
+        format: "mso_mdoc".into(),
+        configuration: None,
+        response: None,
+        credentials: (0..2)
+            .map(|_| IssuedInstance {
+                data: fixed.data(),
+                auxiliary_data: None,
+            })
+            .collect(),
+        proof_keys: vec![],
+        protected: ProtectedMetadata {
+            encrypted: true,
+            auxiliary_data: Some(entries.clone()),
+            secret_seed: None,
+        },
+    };
+    let expected = vec![Some(entries.clone()); 2];
+    assert_eq!(checked_proof_openings(batch()).unwrap(), expected);
+    assert_eq!(
+        proof_seed(fixed.data(), entries.clone()).unwrap(),
+        fixed.secret_seed()
+    );
+    let mut plain = batch();
+    plain.protected.encrypted = false;
+    assert!(checked_proof_openings(plain).is_err());
+    let mut wrong_layout = batch();
+    wrong_layout.credentials[1].data = item_vectors()[2].data();
+    assert!(checked_proof_openings(wrong_layout).is_err());
+    let mut ambiguous = batch();
+    ambiguous.credentials[1].auxiliary_data = Some(entries.clone());
+    assert!(checked_proof_openings(ambiguous).is_err());
+    let mut individual = batch();
+    individual.credentials[0].auxiliary_data = individual.protected.auxiliary_data.take();
+    assert!(checked_proof_openings(individual).is_err());
+    let mut individual = batch();
+    individual.protected.auxiliary_data = None;
+    for copy in &mut individual.credentials {
+        copy.auxiliary_data = Some(entries.clone());
+    }
+    assert_eq!(checked_proof_openings(individual).unwrap(), expected);
+}

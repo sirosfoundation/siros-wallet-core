@@ -50,6 +50,7 @@ siros-zkp-req = { workspace = true }
 engine-host-match = { path = "../engine-host-match" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+zeroize = "1.8.1"
 uniffi = { version = "0.28", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread"] }
 async-trait = "0.1"

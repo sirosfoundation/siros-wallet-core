@@ -770,6 +770,11 @@ RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_resolution(RustBuffer reque
 RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_resolved(RustBuffer reply, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CHECKED_PROOF_OPENINGS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CHECKED_PROOF_OPENINGS
+RustBuffer uniffi_engine_adapter_sdk_fn_func_checked_proof_openings(RustBuffer batch, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
 RustBuffer uniffi_engine_adapter_sdk_fn_func_circuit_artifact(RustBuffer system_id, RustBuffer files, RustBuffer download, RustCallStatus *_Nonnull out_status
@@ -804,6 +809,11 @@ RustBuffer uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(RustBuffer answ
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PING
 uint64_t uniffi_engine_adapter_sdk_fn_func_ping(void
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PROOF_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PROOF_SEED
+RustBuffer uniffi_engine_adapter_sdk_fn_func_proof_seed(RustBuffer credential, RustBuffer auxiliary_data, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIAL
@@ -1130,6 +1140,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_authzen_resolved(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CHECKED_PROOF_OPENINGS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CHECKED_PROOF_OPENINGS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_checked_proof_openings(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
 uint16_t uniffi_engine_adapter_sdk_checksum_func_circuit_artifact(void
@@ -1169,6 +1185,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 uint16_t uniffi_engine_adapter_sdk_checksum_func_ping(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PROOF_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PROOF_SEED
+uint16_t uniffi_engine_adapter_sdk_checksum_func_proof_seed(void
     
 );
 #endif

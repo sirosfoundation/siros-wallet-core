@@ -130,6 +130,67 @@ impl From<engine_ports::ProofKey> for ProofKey {
     }
 }
 
+/// Read an issuer-known nym_auth seed after approval. Reopen the commitment
+/// against this exact copy. Clear the returned buffer as soon as it is used.
+///
+/// # Errors
+/// A malformed, unsupported or mismatched opening declines without disclosing its contents.
+#[uniffi::export]
+pub fn proof_seed(credential: String, auxiliary_data: String) -> Result<Vec<u8>, crate::SdkError> {
+    let seed = open(&credential, &auxiliary_data)?;
+    Ok(seed.to_vec())
+}
+
+fn open(
+    credential: &str,
+    auxiliary_data: &str,
+) -> Result<zeroize::Zeroizing<[u8; 16]>, crate::SdkError> {
+    let entries = serde_json::from_str(auxiliary_data).map_err(|_| crate::SdkError::Declined)?;
+    engine_core::oid4vci::seeds::proof_seed(credential, &entries)
+        .map_err(|_| crate::SdkError::Declined)
+}
+
+/// Pair a verified batch with its protected V4 entries in issuer order. Shared
+/// entries apply to every copy (privatedata §5A), individual ones to exactly
+/// their enclosing credential (Credential Auxiliary Data §7). Store the returned
+/// JSON unchanged alongside each credential in one encrypted update.
+///
+/// # Errors
+/// Refuses the whole batch for plaintext, incomplete, ambiguous or invalid delivery.
+#[uniffi::export]
+pub fn checked_proof_openings(batch: IssuedBatch) -> Result<Vec<Option<String>>, crate::SdkError> {
+    use crate::SdkError::Declined;
+    let protected = batch.protected;
+    if batch.credentials.is_empty() || protected.secret_seed.is_some() {
+        return Err(Declined);
+    }
+    let per_copy = batch
+        .credentials
+        .iter()
+        .any(|copy| copy.auxiliary_data.is_some());
+    if !per_copy && protected.auxiliary_data.is_none() {
+        return Ok(vec![None; batch.credentials.len()]);
+    }
+    if !protected.encrypted
+        || batch.format != "mso_mdoc"
+        || (per_copy && protected.auxiliary_data.is_some())
+    {
+        return Err(Declined);
+    }
+    batch
+        .credentials
+        .into_iter()
+        .map(|copy| {
+            let entries = copy
+                .auxiliary_data
+                .or_else(|| protected.auxiliary_data.clone())
+                .ok_or(Declined)?;
+            open(&copy.data, &entries)?;
+            Ok(Some(entries))
+        })
+        .collect()
+}
+
 /// Check an approved SD-JWT or mdoc batch before committing it to protected storage.
 /// The answer pairs each returned credential with its original proof key.
 ///

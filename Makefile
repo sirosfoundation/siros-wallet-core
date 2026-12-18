@@ -65,6 +65,7 @@ bindings-kotlin bindings-swift: bindings-%:
 	cargo run --locked -p $(SDK_CRATE) --features bindgen,$(SDK_FEATURES) --bin uniffi-bindgen -- \
 		generate --library "$(BUILD_DIR)/debug/$(SDK_LIB)" \
 		--language $* --out-dir bindings/$*
+	python3 scripts/redact_bindings.py $*
 
 check-bindings: bindings
 	@found=0; \
@@ -166,6 +167,7 @@ picker:
 .PHONY: sdk-fixture
 sdk-fixture:
 	cargo run --locked --quiet -p siros-testkit --example sdk_fixture
+	cargo run --locked --quiet -p engine-adapter-sdk --example proof_fixture
 
 .PHONY: measure-picker
 measure-picker: picker

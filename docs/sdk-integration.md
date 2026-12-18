@@ -79,18 +79,23 @@ read and excludes credentials whose metadata fails verification.
 
 ## Proofs
 
-Supply a `ProofHost` and set `LiveWallet.proofs` when the required system is available.
-The wallet asks `seed(credentialId)` for the protected 16-byte seed after authentication
-and `prove(job)` for a typed `ProofAnswer` after the device signature. Run the prover off
-the UI thread. The adapter checks the job and handles its encoding. Treat the job as
-sensitive. Keep the seed, witness and issuance secrets out of logs, UI and picker data.
+For encrypted issuer delivery, pass a prover and its installed system IDs.
 
-For experimental [v2](../proving/v2/README.md), pass the exact installed system IDs in
-`EngineConfig.proofSystems` and in the matching resources. The Kotlin SDK takes
-`PresentationServices(proofs = host, proofSystems = ids)`. Swift takes
-`wallet.present(request, interaction: interaction, proofs: host, proofSystems: ids)`.
-The host supplies the prover. An empty list disables every proof system. Omitting the
-list preserves the earlier profiles. Use `AgeProved` for a predicate-only answer.
+- Kotlin uses `PresentationServices(proofs = PresentationProofs.Wallet(::prove), proofSystems = ids)`.
+- Swift uses `wallet.present(request, interaction: interaction, proofs: .wallet(prove), proofSystems: ids)`.
+
+The SDK checks each opening against its signed credential before storage. Only copies
+with an opening can offer these proofs. Other copies remain available for disclosure.
+After authentication the SDK reopens the selected copy and checks it again at signing
+and proving. Run `prove(job)` off the UI thread and return a typed `ProofAnswer`.
+Keep the job, seed and issuance secrets out of logs, UI and picker data.
+
+For a separate witness store, use `PresentationProofs.External(host)` or `.external(host)`.
+The `ProofHost` also supplies `seed(credentialId)`. Direct UniFFI callers set
+`LiveWallet.proofs`, restrict copies with `proofCredentials`, and pass the same
+system IDs to the matcher and `EngineConfig.proofSystems`. An empty list disables
+proofs. Omitting system IDs preserves the earlier profiles. Use `AgeProved` for a
+predicate-only answer. The [v2 profiles](../proving/v2/README.md) remain experimental.
 
 ## Issuance
 
@@ -136,7 +141,7 @@ The release workflow in `.github/workflows/release.yml` builds the platform arti
 Run `bash tools/stage-wallet-core.sh --test` in Kotlin after staging the Android
 artifacts. Both SDK test commands use `make sdk-fixture` from the pinned core.
 Run `make npm-pkg sdk-fixture` and `node crates/engine-adapter-wasm/tests/sdk_fixture.mjs`
-in core to verify the same holder-bound PID and signed mdoc with the compiled browser package.
+in core to verify the same holder-bound PID, signed mdoc and fixed and item proof openings in the browser package.
 In the web wallet, `pnpm wallet-core --test` drives local issuance through the real WASM
 using a simulated issuer and trust service. These credentials use public test keys.
 Keep `target/sdk-fixture` out of applications.

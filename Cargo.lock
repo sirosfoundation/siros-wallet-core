@@ -1467,6 +1467,7 @@ dependencies = [
  "uniffi 0.28.3",
  "wmp-core",
  "wmp-mls",
+ "zeroize",
 ]
 
 [[package]]

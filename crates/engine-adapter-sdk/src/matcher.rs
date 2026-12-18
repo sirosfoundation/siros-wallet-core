@@ -235,6 +235,10 @@ pub struct LiveWallet {
     /// Current limits for this inventory. Omit for unrestricted reuse.
     #[uniffi(default = None)]
     pub exhausted: Option<Exhausted>,
+    /// Local copies with a protected witness. An empty list disables only the
+    /// proof forms. External proof hosts may omit this filter.
+    #[uniffi(default = None)]
+    pub proof_credentials: Option<Vec<String>>,
 }
 
 /// One query's local candidates, in inventory order.
@@ -394,7 +398,9 @@ impl WalletMatcher {
             issuer_trust_store: current.issuer_trust_store,
             proofs: current.proofs,
             proof_systems: current.proof_systems,
-            proof_credentials: None,
+            proof_credentials: current
+                .proof_credentials
+                .map(|ids| ids.into_iter().collect()),
             exhausted: current.exhausted.map(Into::into),
         };
         let status = current
