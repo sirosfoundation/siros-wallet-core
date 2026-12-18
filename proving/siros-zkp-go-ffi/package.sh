@@ -11,7 +11,20 @@ cp ../LICENSE go.mod "$out/"
 cp nymauth/*.go "$out/nymauth/"
 cp siros-zkp-go-ffi/include/*.h "$out/siros-zkp-go-ffi/include/"
 cp artifacts/longfellow-v2/{files.go,*.lfa2.zst} "$out/artifacts/longfellow-v2/"
-cp "$target/release/libsiros_zkp_go_ffi.a" "$out/lib/"
+archive=libsiros_zkp_go_ffi.a
+if [ "$(uname -s)" = Linux ]; then
+  # Other cgo dependencies (including BBS) can statically link their own Rust
+  # runtime. Resolve this archive internally and export only our public ABI.
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  ld -r -z noexecstack --whole-archive "$target/release/$archive" --no-whole-archive -o "$work/ffi.o"
+  objcopy --keep-global-symbol=siros_nym_v2 --strip-debug "$work/ffi.o"
+  test "$(nm -g --defined-only "$work/ffi.o" | awk '{print $NF}')" = siros_nym_v2
+  ar rcs "$work/$archive" "$work/ffi.o"
+  cp "$work/$archive" "$out/lib/"
+else
+  cp "$target/release/$archive" "$out/lib/"
+fi
 git rev-parse HEAD > "$out/REVISION"
 (
   cd "$out"
