@@ -1,7 +1,8 @@
 # Go verifier bundle
 
-The [Go proof verifier workflow](../../.github/workflows/zkp-go.yml) produces a native Go module for Linux x86-64 in
-`target/go-cabi`. To package for the local host, [stage the runtime](../v2/README.md)
+The [Go proof verifier workflow](../../.github/workflows/zkp-go.yml) publishes
+`siros-zkp-go-linux-amd64` and `siros-zkp-go-linux-arm64` as separate build artifacts.
+Each contains the tested `target/go-cabi` directory for that architecture. To package for the local host, [stage the runtime](../v2/README.md)
 and run `bash proving/siros-zkp-go-ffi/package.sh` from the repository root.
 Use Go 1.24 or newer, cgo, a C linker and GNU binutils on Linux. The consumer needs no Rust toolchain.
 Keep the module, header, static library and circuit files from one revision.

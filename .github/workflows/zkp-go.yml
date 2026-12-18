@@ -17,7 +17,12 @@ permissions:
 
 jobs:
   bundle:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -39,6 +44,6 @@ jobs:
       - run: bash proving/siros-zkp-go-ffi/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: siros-zkp-go-linux-amd64
+          name: siros-zkp-go-linux-${{ matrix.arch }}
           path: target/go-cabi/
           if-no-files-found: error
