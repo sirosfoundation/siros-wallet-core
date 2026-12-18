@@ -48,17 +48,8 @@ async function engineConfig() {
     return { status: response.status, headers: flat, body: Array.from(body) };
   };
 
-  // The engine's EvaluationRequest, translated to the trust proxy's
-  // AuthZEN shape (go-trust's POST /evaluation): the subject is the
-  // issuer or verifier's identifier, the resource the key material,
-  // the action the trust role. The answer translates back — tolerantly:
-  // go-trust answers decision: "PERMIT" (AuthZEN), and the internal
-  // shape also carries trusted/reason/trust_framework for the context.
-  // The engine's EvaluationRequest, translated to go-trust's AuthZEN
-  // /evaluation: the subject is the issuer's identifier, the resource
-  // the key material (go-trust requires the resource's id too — the
-  // issuer's identifier), the action the trust role. The answer's
-  // decision is a boolean; the context's reason names the registry.
+  // The suite hosts its callback separately from its certificate DNS name.
+  // The test wallet knows this registration independently of the request.
   const evaluate = (request) =>
     fetch(endpoints.trustProxyUrl, {
       method: 'POST',
@@ -76,8 +67,16 @@ async function engineConfig() {
       .then((r) => r.json())
       .then((answer) => {
         const reason = answer.context && answer.context.reason;
+        const trusted = answer.decision === true || (answer.decision == null && answer.trusted === true);
+        const verifier = endpoints.suiteVerifier;
+        const context = answer.context ?? {};
+        if (trusted && request.resource_type === 'credential-verifier' &&
+            verifier && request.subject === verifier.clientId && !('endpoints' in context)) {
+          context.endpoints = [verifier.responseUri];
+        }
         return {
-          trusted: answer.decision === true || answer.trusted === true,
+          trusted,
+          context,
           decision: typeof reason === 'string'
             ? reason
             : ((reason && (reason.registry || reason.type)) || '') + '',
@@ -326,7 +325,7 @@ async function startRequest(requestUrl) {
     params,
   });
   window.__last_result = result;
-  document.body.setAttribute('data-flow-state', 'presented');
+  document.body.setAttribute('data-flow-state', window.__flow_result?.refused ? 'error' : 'presented');
   return result;
 }
 
@@ -356,7 +355,7 @@ async function startUnsignedRequest(encoded) {
     params,
   });
   window.__last_result = result;
-  document.body.setAttribute('data-flow-state', 'presented');
+  document.body.setAttribute('data-flow-state', window.__flow_result?.refused ? 'error' : 'presented');
   return result;
 }
 

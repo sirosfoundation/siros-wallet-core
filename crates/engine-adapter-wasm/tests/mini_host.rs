@@ -394,3 +394,31 @@ async fn the_wallet_registers_the_held_pid_and_mdl() {
     assert_eq!(mdl["values"]["org.iso.18013.5.1"]["given_name"], "Alice");
     assert!(wallet.credentials.iter().all(|credential| credential.bound));
 }
+
+#[wasm_bindgen_test]
+async fn automated_returns_require_a_verified_recipient_and_a_valid_request_object() {
+    use engine_ports::{Act, ActParams, Recipient};
+
+    let wallet = MiniHost::new(String::new(), None, None, None).expect("the fixture wallet");
+    let host = "verifier.example".to_owned();
+    let verified = Recipient::Verifier { host: host.clone() };
+    for (recipient, error, expected) in [
+        (
+            Recipient::Unverified { host },
+            "invalid_request",
+            Act::Dismiss,
+        ),
+        (verified.clone(), "invalid_request_object", Act::Dismiss),
+        (verified, "access_denied", Act::Return),
+    ] {
+        let reply = wallet
+            .request_act(ActParams {
+                flow_id: "vp".to_owned(),
+                recipient,
+                error: error.to_owned(),
+            })
+            .await
+            .expect("a decision on the held reply");
+        assert_eq!(reply.act, expected);
+    }
+}

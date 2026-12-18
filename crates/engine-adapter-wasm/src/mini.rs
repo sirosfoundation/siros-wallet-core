@@ -843,10 +843,16 @@ impl Host for MiniHost {
         })
     }
 
-    /// The act on a held error: the End-User returns to the Verifier, as the automatic consent
-    /// shares.
-    async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
-        Ok(ActResult { act: Act::Return })
+    /// The automated wallet never returns to an unverified site. It also stops on a bad
+    /// Request Object even if the verifier registered the endpoint independently.
+    async fn request_act(&self, params: ActParams) -> Result<ActResult, HostError> {
+        use engine_ports::Recipient;
+        let act = match (params.recipient, params.error.as_str()) {
+            (Recipient::Unverified { .. }, _)
+            | (Recipient::Verifier { .. }, "invalid_request_object") => Act::Dismiss,
+            (Recipient::Verifier { .. } | Recipient::DcApi, _) => Act::Return,
+        };
+        Ok(ActResult { act })
     }
 
     /// Progress: swallowed. The page observes the flow through the
