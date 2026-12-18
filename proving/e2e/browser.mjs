@@ -31,7 +31,7 @@ try {
   const page = await browser.newPage({ viewport: null });
   await page.goto("http://127.0.0.1:" + server.address().port);
   const result = await page.evaluate(async ({ fixture: f, sources, jwk, bundled }) => {
-    const { default: init, createMatcher, WasmEngine } = await import("/npm-pkg/engine_adapter_wasm.js");
+    const { default: init, createMatcher, proofSeed, WasmEngine } = await import("/npm-pkg/engine_adapter_wasm.js");
     const { createZkpProver } = await import(bundled ? "/zkp-v2/bundled/index.js" : "/zkp-v2/slim/index.js");
     await init();
     Date.now = () => f.clock * 1000;
@@ -47,7 +47,7 @@ try {
     matcher.register([{ id:"nym", format:"mso_mdoc", data:f.credential, key_id:"key" }]);
     const current = {
       instances: [{id:"nym", status:"signature", key_id:"key", algorithm:"ES256"}],
-      settings: {wording:{locales:["en"], sources}, proofs:true, proof_systems:prover.proofSystems}
+      settings: {wording:{locales:["en"], sources}, proofs:true, proof_systems:prover.proofSystems, proof_credentials:["nym"]}
     };
     async function http({url,method,body}) {
       const ok = (type, text) => ({status:200, headers:["content-type",type], body:Array.from(new TextEncoder().encode(text))});
@@ -74,7 +74,7 @@ try {
       seed: async id => {
         if (id !== "nym" || events.join() !== "review,authenticate") throw Error("seed order");
         events.push("seed");
-        seedBytes = Uint8Array.from(f.seed);
+        seedBytes = proofSeed(f.credential, f.auxiliary);
         return seedBytes;
       },
       sign: async ({to_sign,algorithm,key_id}) => {

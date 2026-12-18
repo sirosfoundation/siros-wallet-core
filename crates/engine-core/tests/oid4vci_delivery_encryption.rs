@@ -251,8 +251,9 @@ impl ScriptedHttp {
             serde_json::from_value(encryption["jwk"].clone()).expect("the offered jwk");
         let mut recipient = recipient;
         recipient.alg = Some("ECDH-ES".to_owned());
-        let response = if self.metadata.get("batch_credential_issuance").is_some() {
+        let response = if let Some(batch) = self.metadata.get("batch_credential_issuance") {
             serde_json::json!({
+                "notification_id": batch.get("test_notification"),
                 "credentials": [
                     {"credential":"first", "auxiliary_data":[{"type":"local","opening":"A"}]},
                     {"credential":"second","auxiliary_data":[{"type":"local","opening":"B"}]}
@@ -909,6 +910,12 @@ async fn local_issuance_keeps_each_opening_with_its_credential() {
     );
     metadata["batch_credential_issuance"] = json!({"batch_size":2});
     metadata["display"] = json!([{"name":"School","auxiliary_data":"private"}]);
+    let missing = Arc::new(KeyAskHost::default());
+    let (ctx, _) = test_context_with_host(metadata.clone(), missing.clone());
+    assert!(Oid4vciFlow.start_flow(&ctx, &start_params()).await.is_err());
+    assert!(missing.received.lock().unwrap().is_empty());
+
+    metadata["batch_credential_issuance"]["test_notification"] = json!("receipt-id");
     let host = Arc::new(KeyAskHost::default());
     let (ctx, _) = test_context_with_host(metadata, host.clone());
     Oid4vciFlow.start_flow(&ctx, &start_params()).await.unwrap();

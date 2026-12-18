@@ -24,6 +24,7 @@ use serde_json::Value;
 use siros_mdoc::stored::StoredMdoc;
 use siros_zkp_catalogues::attestation::{SeedCheckError, SeedLocation};
 use siros_zkp_catalogues::catalogue::MDOC_DOCTYPE;
+use zeroize::Zeroizing;
 
 use super::auxiliary::AUXILIARY_DATA_MEMBER;
 use super::credential::CredentialResponse;
@@ -92,6 +93,40 @@ pub(super) fn check(response: &CredentialResponse) -> Result<(), SeedError> {
     Ok(())
 }
 
+/// Open a V4 credential's protected `auxiliary_data` for one proof. A wallet that
+/// supports only nym_auth seed delivery must not drop or guess between entries.
+/// The issuer-known seed opens BSC (or SSC), never the holder's PSC.
+///
+/// # Errors
+/// Missing, ambiguous, unsupported or mismatched openings fail before use.
+pub fn proof_seed(credential: &str, entries: &Value) -> Result<Zeroizing<[u8; 16]>, SeedError> {
+    let bad = SeedError::Malformed(AUXILIARY_DATA_MEMBER);
+    let Some([entry]) = entries.as_array().map(Vec::as_slice) else {
+        return Err(bad);
+    };
+    let mut held = Held::new(Some(credential));
+    let mdoc = held.mdoc()?;
+    let expected = SeedLocation::of_secret_seed(mdoc).ok_or(SeedError::Mismatch)?;
+    let alg = commitment_alg(entry).ok_or(bad.clone())?;
+    if location(entry, alg, mdoc.doc_type().as_str()) != Some(expected) {
+        return Err(SeedError::Mismatch);
+    }
+    let encoded = entry.get("opening").and_then(Value::as_str).ok_or(bad)?;
+    let mut seed = Zeroizing::new([0_u8; 16]);
+    if URL_SAFE_NO_PAD.decode_slice(encoded, seed.as_mut()) != Ok(seed.len()) {
+        return Err(SeedError::Encoding("16-byte base64url opening"));
+    }
+    judge(expected.opens(mdoc, seed.as_ref()))?;
+    Ok(seed)
+}
+
+fn commitment_alg(entry: &Value) -> Option<&str> {
+    match entry.get("type")?.as_str()? {
+        "commitment" | "hash_commitment" => entry.get("alg")?.as_str(),
+        _ => None,
+    }
+}
+
 /// The entries' seeds: each `opening` at a seed location opens its commitment.
 fn check_entries(credential: &mut Held<'_>, entries: &Value) -> Result<(), SeedError> {
     let entries = entries
@@ -103,11 +138,7 @@ fn check_entries(credential: &mut Held<'_>, entries: &Value) -> Result<(), SeedE
         let Some(opening) = entry.get("opening").and_then(Value::as_str) else {
             continue;
         };
-        let typed = entry
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|typ| typ == "commitment" || typ == "hash_commitment");
-        let Some(alg) = entry.get("alg").and_then(Value::as_str).filter(|_| typed) else {
+        let Some(alg) = commitment_alg(entry) else {
             continue;
         };
         // nym_auth's own `docType` holds every seed location. A credential that is no mdoc
@@ -122,6 +153,7 @@ fn check_entries(credential: &mut Held<'_>, entries: &Value) -> Result<(), SeedE
         };
         let opening = URL_SAFE_NO_PAD
             .decode(opening)
+            .map(Zeroizing::new)
             .map_err(|_| SeedError::Encoding("base64url opening"))?;
         judge(location.opens(credential.mdoc()?, &opening))?;
     }

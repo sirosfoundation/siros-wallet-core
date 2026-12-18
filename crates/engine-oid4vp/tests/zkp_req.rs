@@ -441,10 +441,10 @@ async fn direct_post_cwt_seals_to_section_8_3s_key() {
 /// The vector's credential as engine-host-match registers it under the store's id [`NYM`], each
 /// form the formats it registers under.
 fn registered(vector: &Vector) -> Vec<RegisteredCredential> {
-    available(vector, None)
+    available(vector, Settings::default())
 }
 
-fn available(vector: &Vector, exhausted: Option<Exhausted>) -> Vec<RegisteredCredential> {
+fn available(vector: &Vector, policy: Settings) -> Vec<RegisteredCredential> {
     let stored = serde_json::from_value(json!({
         "id": NYM, "format": "mso_mdoc", "data": vector.data(), "key_id": NYM
     }))
@@ -453,8 +453,7 @@ fn available(vector: &Vector, exhausted: Option<Exhausted>) -> Vec<RegisteredCre
     inventory.replace(&[stored], &Documents::default()).unwrap();
     let settings = Settings {
         proofs: true,
-        exhausted,
-        ..Settings::default()
+        ..policy
     };
     Snapshot::read(&inventory, vector.proof_time().unix(), settings, |_, _| {
         Ok(())
@@ -487,12 +486,30 @@ fn an_item_layout_credential_registers_in_its_own_format_unless_it_is_nym_auths(
         );
     }
     let used = || [NYM.to_owned()].into_iter().collect();
-    let forms = available(&pid, Some(Exhausted::Disclosures(used())));
+    let policy = |limit| Settings {
+        exhausted: Some(limit),
+        ..Settings::default()
+    };
+    let forms = available(&pid, policy(Exhausted::Disclosures(used())));
     assert_eq!(
         forms.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(),
         ["zkp_req"]
     );
-    assert!(available(&pid, Some(Exhausted::All(used()))).is_empty());
+    assert!(available(&pid, policy(Exhausted::All(used()))).is_empty());
+    let without_seed = available(
+        &pid,
+        Settings {
+            proof_credentials: Some(Default::default()),
+            ..Settings::default()
+        },
+    );
+    assert_eq!(
+        without_seed
+            .iter()
+            .map(|f| f.format.as_str())
+            .collect::<Vec<_>>(),
+        ["mso_mdoc"]
+    );
 }
 
 /// The host of the item-layout PID as engine-host-match registers it, which proves.

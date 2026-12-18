@@ -1589,6 +1589,7 @@ dependencies = [
  "tokio",
  "wmp-core",
  "x509-cert 0.3.0",
+ "zeroize",
 ]
 
 [[package]]

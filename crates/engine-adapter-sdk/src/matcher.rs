@@ -394,6 +394,7 @@ impl WalletMatcher {
             issuer_trust_store: current.issuer_trust_store,
             proofs: current.proofs,
             proof_systems: current.proof_systems,
+            proof_credentials: None,
             exhausted: current.exhausted.map(Into::into),
         };
         let status = current

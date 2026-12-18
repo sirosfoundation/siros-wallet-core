@@ -90,14 +90,22 @@ fn browser_presentation(vector: &Vector, browser: &str) -> Vec<u8> {
     use serde_json::{json, Value};
     use siros_openid4vp::{host::RequestDecryption, jose::CompactJwe};
     use siros_testkit::TestRequestDecryption;
+    use siros_zkp_catalogues::system::NymAuthSystem::{LongfellowV2Item, LongfellowV2ItemAge};
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
 
     assert!(matches!(browser, "chromium" | "firefox"));
+    let mut entry = match vector.system() {
+        LongfellowV2Item | LongfellowV2ItemAge => json!({"path":["eu.nym_auth.v1", "bsc"]}),
+        _ => json!({"value_digest":{"namespace":"eu.nym_auth.v1", "digest_id":0}}),
+    };
+    entry["type"] = json!("commitment");
+    entry["alg"] = json!("aes-128");
+    entry["opening"] = json!(URL_SAFE_NO_PAD.encode(vector.secret_seed()));
     let fixture = json!({
-        "credential": vector.data(), "seed": vector.secret_seed(),
+        "credential": vector.data(), "auxiliary": [entry],
         "key": URL_SAFE_NO_PAD.encode(vector.device_key().to_bytes()),
         "clock": vector.proof_time().unix(), "request": common::zkp::zkp_request(vector),
         "link": common::link(common::SAN), "requestUri":common::REQUEST_URI,

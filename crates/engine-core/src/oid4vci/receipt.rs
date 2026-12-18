@@ -65,6 +65,32 @@ fn batch(issuer: &IssuerMetadata, entry: &IssuedCredential) -> Result<IssuedBatc
             credentials.push(instance(&item.credential, &item.auxiliary_data)?);
         }
     }
+    let protected = ProtectedMetadata {
+        encrypted: response.encrypted,
+        auxiliary_data: shared.and_then(|m| m.get(AUXILIARY_DATA_MEMBER)).cloned(),
+        secret_seed: shared.and_then(|m| m.get(SECRET_SEED_MEMBER)).cloned(),
+    };
+    // A wallet must be able to report a failed seed delivery (privatedata §5A.2).
+    let openings = protected
+        .auxiliary_data
+        .iter()
+        .chain(
+            credentials
+                .iter()
+                .filter_map(|item| item.auxiliary_data.as_ref()),
+        )
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(|entry| entry.get("opening").is_some());
+    if (openings || protected.secret_seed.is_some())
+        && (!protected.encrypted
+            || response
+                .notification_id
+                .as_deref()
+                .is_none_or(str::is_empty))
+    {
+        return Err(refusal());
+    }
     Ok(IssuedBatch {
         credential_configuration_id: entry.configuration_id.clone(),
         format: entry.format.clone(),
@@ -72,11 +98,7 @@ fn batch(issuer: &IssuerMetadata, entry: &IssuedCredential) -> Result<IssuedBatc
         response: metadata(shared)?,
         credentials,
         proof_keys: response.proof_keys.clone(),
-        protected: ProtectedMetadata {
-            encrypted: response.encrypted,
-            auxiliary_data: shared.and_then(|m| m.get(AUXILIARY_DATA_MEMBER)).cloned(),
-            secret_seed: shared.and_then(|m| m.get(SECRET_SEED_MEMBER)).cloned(),
-        },
+        protected,
     })
 }
 

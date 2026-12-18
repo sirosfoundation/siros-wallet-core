@@ -58,6 +58,9 @@ pub struct Settings {
     pub proofs: bool,
     /// When supplied, restrict matching to these provisioned circuit IDs.
     pub proof_systems: Option<Vec<String>>,
+    /// When supplied, only these instances have a protected proof witness.
+    /// This does not affect their ordinary disclosure forms.
+    pub proof_credentials: Option<FxHashSet<String>>,
     /// Re-evaluated from the wallet's current presentation history.
     pub exhausted: Option<Exhausted>,
 }
@@ -74,6 +77,7 @@ impl Default for Settings {
             issuer_trust_store: None,
             proofs: false,
             proof_systems: None,
+            proof_credentials: None,
             exhausted: None,
         }
     }
@@ -292,6 +296,7 @@ impl Snapshot {
             payment_metadata,
             proofs,
             proof_systems,
+            proof_credentials,
             exhausted,
         } = settings;
         let proofs = crate::registry::proof_format(proofs, proof_systems.as_deref())?;
@@ -317,7 +322,12 @@ impl Snapshot {
                     let mut reason = Exclusion::ProofUnavailable;
                     for mut form in forms {
                         let proof = form.format == "zkp_req";
-                        if proof && proofs.is_none() {
+                        if proof
+                            && (proofs.is_none()
+                                || proof_credentials
+                                    .as_ref()
+                                    .is_some_and(|ids| !ids.contains(id)))
+                        {
                             continue;
                         }
                         if exhausted

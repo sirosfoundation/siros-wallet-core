@@ -194,6 +194,23 @@ impl Wallet {
     }
 }
 
+/// Reopen an issuer-delivered seed against this mdoc before storage and again
+/// after wallet approval. Clear the returned buffer immediately after use.
+///
+/// # Errors
+/// A missing, unsupported or mismatched opening always returns the same error.
+#[wasm_bindgen(js_name = proofSeed)]
+pub fn proof_seed(
+    credential: &str,
+    #[wasm_bindgen(js_name = auxiliaryData, unchecked_param_type = "JsonValue")] entries: JsValue,
+) -> Result<js_sys::Uint8Array, JsValue> {
+    let rejected = || JsValue::from_str("proof_seed_unavailable");
+    let entries = from_js_value(&entries).map_err(|_| rejected())?;
+    let seed =
+        engine_core::oid4vci::seeds::proof_seed(credential, &entries).map_err(|_| rejected())?;
+    Ok(js_sys::Uint8Array::from(seed.as_slice()))
+}
+
 /// Check issuer signatures, type, lifetime and holder bindings before storage.
 /// The result follows the order of the delivered credentials.
 ///

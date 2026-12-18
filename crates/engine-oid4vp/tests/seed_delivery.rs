@@ -342,16 +342,18 @@ fn stored_seed(completion: &Value, delivery: Delivery) -> [u8; 16] {
     let entry = &completion["credentials"][0];
     let seed = match delivery {
         Delivery::Rulebook | Delivery::RulebookPath => {
-            let entries = entry["auxiliary_data"].as_array().expect("the entries");
-            let opening = entries
-                .iter()
-                .find(|e| {
-                    e["value_digest"]["digest_id"] == json!(0)
-                        || e["path"] == json!([NAMESPACE, "bsc"])
-                })
-                .and_then(|e| e["opening"].as_str())
-                .expect("the opening of bsc");
-            URL_SAFE_NO_PAD.decode(opening).expect("base64url")
+            use engine_core::oid4vci::seeds::proof_seed;
+
+            let data = entry["credential"].as_str().expect("credential");
+            let entries = &entry["auxiliary_data"];
+            let seed = proof_seed(data, entries).expect("delivered opening");
+            let mut altered = entries[0].clone();
+            let mut wrong = *seed;
+            wrong[0] ^= 1;
+            altered["opening"] = json!(URL_SAFE_NO_PAD.encode(wrong));
+            assert!(proof_seed(data, &json!([altered])).is_err());
+            assert!(proof_seed(data, &json!([entries[0], entries[0]])).is_err());
+            seed.to_vec()
         }
         Delivery::SecretSeed => unhex(
             entry["credential_metadata"]["org.siros.secret_seed"][NAMESPACE]

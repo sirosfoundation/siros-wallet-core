@@ -925,6 +925,8 @@ export interface LiveWallet {
     issuer_trust_store?: string;
     proofs?: boolean;
     proof_systems?: readonly string[];
+    /** Only instances with a protected witness can supply proofs. */
+    proof_credentials?: readonly string[];
     exhausted?: { limit: "all" | "disclosures"; ids: string[] };
   };
 }
