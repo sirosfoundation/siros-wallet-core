@@ -138,6 +138,17 @@ try {
     inventory.remove("2");
     assert.notEqual((await wallet.present(request)).status, "presented");
     assert.equal(events.length, 4, "A removed choice must not become the other copy");
+
+    // Match the bank subtype against the base VCT. Supplying the parent later must
+    // refresh the existing registration and make the payment reviewable.
+    const bank = JSON.parse(read("payment.json"));
+    const records = [{ id: "1", format: "dc+sd-jwt", data: bank.credential, key_id: "key" }];
+    const types = [bank.metadata, bank.base].map(text => ({ key: JSON.parse(text).vct, text }));
+    const payment = () => inventory.matchDcApi("openid4vp-v1-signed", bank.request, request.verifiedOrigin, current);
+    inventory.register(records, { types: types.slice(0, 1) });
+    assert.equal(payment().satisfiable, false);
+    inventory.register(records, { types });
+    assert.deepEqual(payment().candidates, [{ query: "pay", ids: ["1"] }]);
 } finally {
     wallet.free();
     engine.free();

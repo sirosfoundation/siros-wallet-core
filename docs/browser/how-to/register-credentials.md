@@ -34,6 +34,9 @@ lock or account change.
 In `currentWallet()`, recheck status and key access for every instance. For a usable
 signing key, supply `{id, status: "signature", key_id, algorithm}`. Missing instances
 have unknown status. Supply the wallet's wording and issuer trust store in `settings`.
+For transaction requests, PaSO formats the payment during matching. Import `wording`
+from `@sirosfoundation/siros-wallet-core/wording.js` and supply the same
+`settings.wording = wording(navigator.languages)` for discovery and presentation.
 Include payment metadata and live risk signals when applicable. Enable proofs only
 for a wallet that can supply the seed and prover callbacks.
 

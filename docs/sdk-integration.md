@@ -143,7 +143,11 @@ artifacts. Both SDK test commands use `make sdk-fixture` from the pinned core.
 Run `make npm-pkg sdk-fixture` and `node crates/engine-adapter-wasm/tests/sdk_fixture.mjs`
 in core to verify the same holder-bound PID, signed mdoc and fixed and item proof openings in the browser package.
 In the web wallet, `pnpm wallet-core --test` drives local issuance through the real WASM
-using a simulated issuer and trust service. These credentials use public test keys.
+using a simulated issuer and trust service. The shared `payment.json` contains a bank
+SD-JWT, both type documents, the original TS12 entry, a signed DC API request and
+the test recipient key. The SDKs decrypt the answer, check that only the IBAN was
+disclosed and verify the holder signature over the disclosure and transaction hashes.
+These credentials use public test keys.
 Keep `target/sdk-fixture` out of applications.
 
 ### Picker cost and privacy
