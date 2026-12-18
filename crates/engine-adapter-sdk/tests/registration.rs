@@ -88,7 +88,10 @@ fn rows() -> Vec<Row> {
     let mdl_own = {
         let registered = siros_mdoc::registration::Registered::of(
             &mdl,
-            &siros_mdoc::registration::Resolved::default(),
+            &siros_mdoc::registration::Resolved {
+                issuer_curve: Some(siros_mdoc::stored::Curve::P256),
+                ..Default::default()
+            },
         )
         .expect("registers");
         (
