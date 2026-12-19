@@ -98,16 +98,17 @@ async fn a_flipped_cached_copy_is_evicted_and_the_mirrors_kept() {
     let mut flipped = file.clone();
     flipped[BYTES / 2] ^= 0x01;
     let (cached, mirrored) = install();
+    let key = format!("{SHA256}-{NAME}");
 
-    cached.set(&NAME.into(), &Uint8Array::from(flipped.as_slice()));
+    cached.set(&key.as_str().into(), &Uint8Array::from(flipped.as_slice()));
     let refused = siros_zkp_req_wasm::obtain_prover(input(true, &[]))
         .await
         .err()
         .expect("a flipped copy alone is refused");
     assert_eq!(code(&refused), "artifact_pin");
-    assert!(held(&cached, NAME).is_none(), "the flipped copy is evicted");
+    assert!(held(&cached, &key).is_none(), "the flipped copy is evicted");
 
-    cached.set(&NAME.into(), &Uint8Array::from(flipped.as_slice()));
+    cached.set(&key.as_str().into(), &Uint8Array::from(flipped.as_slice()));
     mirrored.set(
         &format!("{MIRROR}{NAME}").into(),
         &Uint8Array::from(file.as_slice()),
@@ -117,12 +118,12 @@ async fn a_flipped_cached_copy_is_evicted_and_the_mirrors_kept() {
         .map_err(|e| code(&e))
         .unwrap();
     assert_eq!(prover.system(), SYSTEM);
-    let kept = held(&cached, NAME).expect("the mirror's copy is kept");
+    let kept = held(&cached, &key).expect("the mirror's copy is kept");
     assert_eq!(kept.len(), BYTES);
     assert_eq!(hex(&Sha256::digest(&kept)), SHA256);
 
-    let mut provers = siros_zkp_req_wasm::ZkpProvers::new();
-    provers.add(prover);
+    let mut provers = siros_zkp_req_wasm::ZkpProvers::new().unwrap();
+    provers.add(prover).unwrap();
     assert_eq!(provers.systems(), vec![SYSTEM.to_owned()]);
 }
 

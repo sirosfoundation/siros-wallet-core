@@ -19,8 +19,7 @@ use siros_paso::{
 };
 use siros_trust::{Certificate, IssuerChain, TrustStore};
 use siros_x509::X5c;
-use siros_zkp_catalogues::attestation::SecretSeed;
-use siros_zkp_catalogues::plugin::NymSecrets;
+use siros_zkp_catalogues::plugin::{ProofSecrets, SecretSeed};
 use siros_zkp_req::cwt::CwtEncrypt;
 
 use crate::cwt::EngineCwtEncrypt;
@@ -160,11 +159,16 @@ impl EngineSecrets {
     }
 }
 
-impl NymSecrets for EngineSecrets {
+impl ProofSecrets for EngineHost {
+    fn issuer_trust_store(&self) -> Option<&TrustStore> {
+        self.issuers.0.as_ref()
+    }
+
     /// The seed the host gave. A credential without one is a fault: the engine asks a seed for
-    /// each chosen credential of the `zkp_req` format before phase 2 reads it.
+    /// each chosen credential whose catalogue requires one before phase 2 reads it.
     fn secret_seed(&self, credential: &CredentialId<'_>) -> Result<SecretSeed, Fault> {
-        self.0
+        self.secrets
+            .0
             .iter()
             .find(|(id, _)| id.as_str() == credential.as_str())
             .map(|(_, seed)| seed.clone())
@@ -182,7 +186,7 @@ impl NymSecrets for EngineSecrets {
 /// signals need sealing, and a Verifier that accepts a device MAC alone, fall back as the core
 /// rules).
 #[derive(Debug)]
-pub(crate) struct EngineHost {
+pub struct EngineHost {
     platform: EnginePlatform,
     decryption: Arc<EngineRequestDecryption>,
     cwt: EngineCwtEncrypt,
@@ -279,9 +283,9 @@ impl Has<dyn siros_paso::MetadataSignatures> for EngineHost {
     }
 }
 
-impl Has<dyn NymSecrets> for EngineHost {
-    fn module(&self) -> &(dyn NymSecrets + 'static) {
-        &self.secrets
+impl Has<dyn ProofSecrets> for EngineHost {
+    fn module(&self) -> &(dyn ProofSecrets + 'static) {
+        self
     }
 }
 

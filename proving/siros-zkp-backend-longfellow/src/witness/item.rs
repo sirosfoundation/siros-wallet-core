@@ -26,6 +26,13 @@ use p256::{AffinePoint, EncodedPoint, PublicKey};
 use runtime_algebra::gf2_128::Gf2_128Field;
 use runtime_algebra::p256::P256Field;
 
+use siros_zkp_catalogues::{
+    attestation::Opening,
+    layout::Attested,
+    prover::{ProofJob, ProverFailure},
+    rulebook::NymAuthRulebook,
+};
+
 use super::aes128::SboxTrace;
 use super::bits::{BitString, WidthError};
 use super::digits::{DigitDate, DigitTime, DATE_EXCESS, TIME_EXCESS};
@@ -185,6 +192,55 @@ pub struct ItemParts<'a> {
     pub device_signature: &'a [u8; 64],
 }
 
+impl<'a> ItemParts<'a> {
+    /// The two-item pseudonym relation requires both bsc and psc in every
+    /// backend (nym_auth 0.7 item layout, Section 2).
+    pub(crate) fn of_job(job: &'a ProofJob<NymAuthRulebook>) -> Result<Self, ProverFailure> {
+        let (Attested::Item(item), Opening::Bsc(birth_date)) = (job.attestation(), job.opening())
+        else {
+            return Err(ProverFailure::CredentialForm);
+        };
+        let issuer_signature = item
+            .issuer_signature()
+            .as_bytes()
+            .try_into()
+            .map_err(|_| ProverFailure::Failed)?;
+        let device_signature = job
+            .device_signature()
+            .as_bytes()
+            .try_into()
+            .map_err(|_| ProverFailure::Failed)?;
+        let device_y = item
+            .device_key()
+            .as_ec()
+            .and_then(|key| <&[u8; 32]>::try_from(key.y()).ok())
+            .ok_or(ProverFailure::CredentialForm)?;
+        let recorded = item.positions();
+        Ok(Self {
+            sig_structure: item.sig_structure(),
+            bsc_item: item.bsc_item(),
+            psc_item: item.psc_item().ok_or(ProverFailure::CredentialForm)?,
+            positions: Positions {
+                bsc_digest: recorded.bsc_digest(),
+                psc_digest: recorded.psc_digest().ok_or(ProverFailure::CredentialForm)?,
+                device_key_x: recorded.device_key_x(),
+                valid_from: recorded.valid_from(),
+                valid_until: recorded.valid_until(),
+                bsc_identifier: recorded.bsc_identifier(),
+                bsc_value: recorded.bsc_value(),
+                psc_identifier: recorded
+                    .psc_identifier()
+                    .ok_or(ProverFailure::CredentialForm)?,
+            },
+            secret_seed: job.secret_seed(),
+            birth_date: birth_date.as_bytes(),
+            device_y,
+            issuer_signature,
+            device_signature,
+        })
+    }
+}
+
 /// Shows nothing: the parts hold the opening and the positions.
 impl std::fmt::Debug for ItemParts<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -304,7 +360,18 @@ impl ItemWitness {
         statement: &V07Statement,
         parts: &ItemParts<'_>,
     ) -> Result<Self, WitnessError> {
-        let s = Message::new(parts.sig_structure, S_BLOCKS)
+        Self::preflight(statement, parts, S_BLOCKS)?;
+        Self::build(fields, statement, parts).map_err(WitnessError::Build)
+    }
+
+    /// Check the credential before generating a proof. The v2 item backend reuses the AES
+    /// output and the 680 S-box inverses directly, without constructing v1 witness vectors.
+    pub(crate) fn preflight(
+        statement: &V07Statement,
+        parts: &ItemParts<'_>,
+        signed_blocks: usize,
+    ) -> Result<([u8; 32], SboxTrace), WitnessError> {
+        let s = Message::new(parts.sig_structure, signed_blocks)
             .map_err(|_| WitnessError::CredentialForm)?;
         let bsc_item =
             Message::new(parts.bsc_item, ITEM_BLOCKS).map_err(|_| WitnessError::CredentialForm)?;
@@ -358,7 +425,7 @@ impl ItemWitness {
         if !verifies(&device_key, &statement.e2, parts.device_signature) {
             return Err(WitnessError::DeviceBinding);
         }
-        Self::build(fields, statement, parts).map_err(WitnessError::Build)
+        Ok((aes.pseudonym, sboxes))
     }
 
     /// The witness of `parts` by Section 7.1's formulas alone. It runs none of the prover's

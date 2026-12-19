@@ -603,7 +603,7 @@ fn the_item_vectors_present_through_the_wallet() {
                 panic!("{label}: the prover refused the job on the wire")
             };
             assert_eq!(
-                output.pseudonym.as_bytes().as_slice(),
+                output.pseudonym.as_ref().unwrap().as_bytes().as_slice(),
                 vector.pseudonym(),
                 "{label}"
             );

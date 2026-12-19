@@ -31,7 +31,7 @@ pub struct ProofJob {
     pub earliest: Option<String>,
     /// C, the latest birth date, `YYYY-MM-DD`; absent for the system's widest value.
     pub cutoff: Option<String>,
-    /// `verifier_input` of the `pseudonym` item, 32 bytes.
+    /// `verifier_input` of the `pseudonym` item, 32 bytes. Empty for an SSC age-only proof.
     pub verifier_input: Vec<u8>,
     /// The SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1).
     pub session_transcript: Vec<u8>,
@@ -123,6 +123,11 @@ pub enum ProofAnswer {
         /// Why.
         refusal: ProverRefusal,
     },
+    /// The SSC age-only proof, without a pseudonym.
+    ProvedAge {
+        /// `zk_proof`.
+        zk_proof: Vec<u8>,
+    },
 }
 
 /// Why the wire gave no job or took no answer.
@@ -191,7 +196,10 @@ pub fn decode_proof_job(job: Vec<u8>) -> Result<ProofJob, ProofWireError> {
         proof_time: statement.proof_time.to_string(),
         earliest: statement.earliest.map(|date| date.to_string()),
         cutoff: statement.cutoff.map(|date| date.to_string()),
-        verifier_input: statement.verifier_input.as_bytes().to_vec(),
+        verifier_input: statement
+            .verifier_input
+            .map(|input| input.as_bytes().to_vec())
+            .unwrap_or_default(),
         session_transcript: statement.session_transcript.as_bytes().to_vec(),
         challenge_digest: statement.challenge_digest.as_bytes().to_vec(),
         issuer_signed: decoded.issuer_signed().to_vec(),
@@ -220,9 +228,13 @@ pub fn encode_proof_answer(answer: ProofAnswer) -> Result<Vec<u8>, ProofWireErro
                 .map_err(|_| ProofWireError::PseudonymLength { length })?;
             wire::ProofAnswer::Proved(ProofOutput {
                 zk_proof: ZkProof::new(zk_proof),
-                pseudonym: PseudonymValue::new(pseudonym),
+                pseudonym: Some(PseudonymValue::new(pseudonym)),
             })
         }
+        ProofAnswer::ProvedAge { zk_proof } => wire::ProofAnswer::Proved(ProofOutput {
+            zk_proof: ZkProof::new(zk_proof),
+            pseudonym: None,
+        }),
         ProofAnswer::Refused { refusal } => wire::ProofAnswer::Refused(refusal.into()),
     };
     answer.encode().map_err(|e| ProofWireError::Encoding {

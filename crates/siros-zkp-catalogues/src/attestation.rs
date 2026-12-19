@@ -689,7 +689,7 @@ impl SeedLocation {
         Ok(match self {
             Self::DecoyDigest(commitment) => {
                 let decoy = DecoyMdoc::read(mdoc).map_err(|e| unreadable(Unreadable::Decoy(e)))?;
-                opens(&seed, commitment, decoy.bsc(), decoy.psc())
+                opens(&seed, commitment, decoy.bsc(), Some(decoy.psc()))
             }
             Self::Item(commitment) => {
                 let item = ItemMdoc::read(mdoc).map_err(|e| unreadable(Unreadable::Item(e)))?;
@@ -708,10 +708,15 @@ impl SeedLocation {
 }
 
 /// Whether `seed` opens `commitment`, of nym_auth 0.7's `bsc` and `psc`.
-fn opens(seed: &[u8; 16], commitment: SeedCommitment, bsc: &[u8; 32], psc: &[u8; 32]) -> bool {
+fn opens(
+    seed: &[u8; 16],
+    commitment: SeedCommitment,
+    bsc: &[u8; 32],
+    psc: Option<&[u8; 32]>,
+) -> bool {
     match commitment {
         SeedCommitment::Bsc => open_bsc(seed, bsc).is_ok(),
-        SeedCommitment::Psc => opens_psc(seed, psc),
+        SeedCommitment::Psc => psc.is_some_and(|value| opens_psc(seed, value)),
     }
 }
 

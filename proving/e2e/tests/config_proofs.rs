@@ -176,7 +176,7 @@ fn run(
     // The real prover proves the config-composed chain's job.
     let output = prover.prove(&config_job).unwrap();
     assert_eq!(
-        output.pseudonym.as_bytes(),
+        output.pseudonym.as_ref().unwrap().as_bytes(),
         &expected_pseudonym(&SEED, CLIENT_ID)
     );
     let presentation = config.assemble(&output).unwrap();

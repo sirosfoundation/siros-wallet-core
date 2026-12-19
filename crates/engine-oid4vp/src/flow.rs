@@ -48,7 +48,7 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::uri::ResponseUriAnswer;
 use siros_openid4vp::uri::{FetchAnswer, NoFetch, RedirectTarget, RequestObjectFetch, UriArrival};
 use siros_syntax::AllOf;
-use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::plugin::{SecretSeed, ZkpReq};
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::{FlowStartParams, FlowStartResult};
 
@@ -81,6 +81,8 @@ pub(crate) struct Setup<'s> {
     pub(crate) trust: &'s dyn TrustService,
     /// What the wallet does with an error over the DC API (§15.9.2).
     pub(crate) dc_api_errors: DcApiErrors,
+    /// Installed proof catalogues, including their host requirements.
+    pub(crate) zkp: &'s ZkpReq<EngineHost>,
 }
 
 /// A local flow error with its reason.
@@ -555,15 +557,16 @@ fn record_member(id: &str, position: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The credentials that the chosen records `ids` present under `format`, each once, in the
+/// The credentials whose selected proof catalogues need a seed, each once, in the
 /// records' order. A record names its query (`[query, credential, ...]`), and the query its
 /// format. One stored credential may register under several formats: the nym_auth rulebook,
 /// "Non-disclosure", lets an item-layout credential of another `docType` present its other data
 /// elements in its own format.
-fn presented_under(
+fn seed_credentials(
     authenticated: &Authenticated<'_>,
     ids: &[String],
     format: &FormatId<'_>,
+    zkp: &ZkpReq<EngineHost>,
 ) -> Result<Vec<String>, HandlerError> {
     let request = Request::authenticated(authenticated).map_err(flow_error)?;
     let mut named: Vec<String> = Vec::new();
@@ -575,7 +578,10 @@ fn presented_under(
             .iter()
             .find(|asked| asked.id().as_str() == query)
             .ok_or_else(|| flow_error("a record names no query of the request"))?;
-        if asked.format() == format && !named.contains(&credential) {
+        if asked.format() == format
+            && !named.contains(&credential)
+            && zkp.needs_seed(asked).map_err(flow_error)?
+        {
             named.push(credential);
         }
     }
@@ -857,7 +863,8 @@ pub(crate) async fn run(
     let proves = ctx.host().proves();
     let zkp_req = registry::zkp_req().map_err(flow_error)?;
     let purposes = registry::SignPurposes::new().map_err(flow_error)?;
-    let registry = registry::build(wallet.paso.is_some(), proves).map_err(flow_error)?;
+    let registry =
+        registry::build(wallet.paso.is_some(), proves.then_some(setup.zkp)).map_err(flow_error)?;
     let host = EngineHost::of(&shared, now(ctx)?, None, EngineSecrets::default());
 
     // 1. The arrival.
@@ -1008,10 +1015,11 @@ pub(crate) async fn run(
     )
     .await?;
 
-    // Check the nym_auth request policy even when proof generation is unavailable. Use a
+    // Check the catalogue request policy even when proof generation is unavailable. Use a
     // validation-only registry so the wallet never advertises an unsupported prover.
     if !proves && asks_format(&authenticated, &zkp_req) {
-        let checking = registry::build(wallet.paso.is_some(), true).map_err(flow_error)?;
+        let checking =
+            registry::build(wallet.paso.is_some(), Some(setup.zkp)).map_err(flow_error)?;
         return match request_rules(&authenticated, &checking, policy, &host)? {
             None => Err(flow_error("the host does not support request_proof")),
             Some(end) => phase_end(ctx, params, end, &registry).await,
@@ -1158,7 +1166,7 @@ pub(crate) async fn run(
             fetches.push((resource, Some(fetched)));
         }
         let mut seeds = Vec::new();
-        for credential in presented_under(&authenticated, &ids, &zkp_req)? {
+        for credential in seed_credentials(&authenticated, &ids, &zkp_req, setup.zkp)? {
             match secret_seed(ctx, &credential).await? {
                 Some(seed) => seeds.push((credential, seed)),
                 // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled

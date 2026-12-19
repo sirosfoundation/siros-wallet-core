@@ -1435,13 +1435,13 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 24486.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 25425.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 5387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146.toShort()) {
@@ -1519,7 +1519,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep() != 1186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 21699.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 10777.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_sign() != 1394.toShort()) {
@@ -3449,10 +3449,8 @@ data class EngineConfig (
      */
     var `maxConcurrentFlows`: kotlin.ULong, 
     /**
-     * The presentation consent check's mode (`warn`, `enforce`,
-     * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. The empty value is warn; any other value
-     * fails the construction, as the Go engine refuses it at startup.
+     * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+     * The presentation core always validates the selected consent options.
      */
     var `consentCheck`: kotlin.String
 ) {
@@ -4395,7 +4393,7 @@ data class ProofJob (
      */
     var `cutoff`: kotlin.String?, 
     /**
-     * `verifier_input` of the `pseudonym` item, 32 bytes.
+     * `verifier_input` of the `pseudonym` item, 32 bytes. Empty for an SSC age-only proof.
      */
     var `verifierInput`: kotlin.ByteArray, 
     /**
@@ -6172,6 +6170,17 @@ sealed class ProofAnswer {
         companion object
     }
     
+    /**
+     * The SSC age-only proof, without a pseudonym.
+     */
+    data class ProvedAge(
+        /**
+         * `zk_proof`.
+         */
+        val `zkProof`: kotlin.ByteArray) : ProofAnswer() {
+        companion object
+    }
+    
 
     
     companion object
@@ -6189,6 +6198,9 @@ public object FfiConverterTypeProofAnswer : FfiConverterRustBuffer<ProofAnswer>{
                 )
             2 -> ProofAnswer.Refused(
                 FfiConverterTypeProverRefusal.read(buf),
+                )
+            3 -> ProofAnswer.ProvedAge(
+                FfiConverterByteArray.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -6210,6 +6222,13 @@ public object FfiConverterTypeProofAnswer : FfiConverterRustBuffer<ProofAnswer>{
                 + FfiConverterTypeProverRefusal.allocationSize(value.`refusal`)
             )
         }
+        is ProofAnswer.ProvedAge -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterByteArray.allocationSize(value.`zkProof`)
+            )
+        }
     }
 
     override fun write(value: ProofAnswer, buf: ByteBuffer) {
@@ -6223,6 +6242,11 @@ public object FfiConverterTypeProofAnswer : FfiConverterRustBuffer<ProofAnswer>{
             is ProofAnswer.Refused -> {
                 buf.putInt(2)
                 FfiConverterTypeProverRefusal.write(value.`refusal`, buf)
+                Unit
+            }
+            is ProofAnswer.ProvedAge -> {
+                buf.putInt(3)
+                FfiConverterByteArray.write(value.`zkProof`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -7043,7 +7067,9 @@ public object FfiConverterTypeCircuitDownload: FfiConverterCallbackInterface<Cir
 
 
 /**
- * The app's copies of circuit artifacts, in its bundle or its storage, by file name.
+ * The SDK calls `read` with the digest-prefixed cache key first. On a miss it
+ * tries the original filename for a bundled or pre-existing file. Different
+ * systems can share a filename, so writes and evictions use only the cache key.
  */
 public interface CircuitFiles {
     
@@ -7058,7 +7084,8 @@ public interface CircuitFiles {
     fun `keep`(`name`: kotlin.String, `bytes`: kotlin.ByteArray)
     
     /**
-     * Removes the copy held under `name`: a copy that failed its pin.
+     * Removes the cached copy under `name` if present. Succeed if it is absent,
+     * including when a bundled file belongs to a different circuit.
      */
     fun `evict`(`name`: kotlin.String)
     
@@ -8183,7 +8210,7 @@ public object FfiConverterTypePdp: FfiConverterCallbackInterface<Pdp>()
 
 
 /**
- * The presentation core's asks: an optional second host, given to
+ * The four callbacks required for OpenID4VP, given to
  * [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
  * Each ask and each answer is JSON text in engine-ports' serde shape.
  * A host that gives this interface answers all four asks.
@@ -8402,10 +8429,8 @@ public object FfiConverterTypePresentationHost: FfiConverterCallbackInterface<Pr
  * The `zkp_req` format's asks: an optional third host, given to
  * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
  * beside the [`PresentationHost`]. Each ask and each answer is JSON text
- * in engine-ports' serde shape. An engine with it registers the `zkp_req`
- * format on the presentation core's path; an engine without it runs a
- * request with a `zkp_req` query on `main`'s path, through
- * [`Host::request_vp`].
+ * in engine-ports' serde shape. A proof request requires this interface.
+ * If it is absent, the request ends before consent or signing.
  */
 public interface ProofHost {
     
@@ -9115,9 +9140,9 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
         /**
          * The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
          *
-         * The app's `files` answer first, then its `download`. A held copy that fails the pin is
-         * evicted. A downloaded copy that matches is kept in `files`. The answer is the file's bytes,
-         * for the app's prover of that system.
+         * The SDK tries the cache, then a bundled file on a cache miss, then `download`.
+         * It evicts invalid cache entries, leaves bundled files untouched and caches
+         * verified downloads. It returns the verified bytes to the app's prover.
          *
          * # Errors
          *
@@ -9154,6 +9179,11 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * - `issuance` (optional): the asks of a key attestation, a holder
          * commitment and auxiliary data. `None` answers each `Unsupported`.
          *
+         * Use this constructor for issuance and notifications. For OpenID4VP choose
+         * [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+         * `oid4vp` without a presentation host returns `-31006` with the reason
+         * `request_wallet unavailable` before the engine contacts the verifier.
+         *
          * # Errors
          *
          * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
@@ -9174,7 +9204,7 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * Creates the engine as [`create_engine`] does, with `presentation`
          * answering the presentation core's asks: the wallet's credentials, the
          * core consent, the End-User's authentication and the act on a held
-         * error. An engine without it runs every presentation on `main`'s path.
+         * error. The core matches credentials and builds every presentation.
          *
          * # Errors
          *

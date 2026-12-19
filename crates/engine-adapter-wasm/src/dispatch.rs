@@ -98,6 +98,23 @@ impl Dispatcher {
         entropy: wmp_core::sessionservice::EntropyFn,
         outgoing: Option<std::sync::Arc<dyn wmp_core::transport::Transport>>,
     ) -> Result<Self, String> {
+        Self::new_with_proof_systems(ports, page_clock, entropy, outgoing, None)
+    }
+
+    pub(crate) fn new_with_proof_systems(
+        ports: Arc<engine_core::Ports>,
+        page_clock: PageClock,
+        entropy: wmp_core::sessionservice::EntropyFn,
+        outgoing: Option<Arc<dyn wmp_core::transport::Transport>>,
+        systems: Option<&[String]>,
+    ) -> Result<Self, String> {
+        let mut oid4vp = engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(engine_oid4vp::PdpTrust)));
+        if let Some(ids) = systems {
+            let zkp = engine_oid4vp::ZkpReq::from_system_ids(ids)
+                .map_err(|err| format!("invalid proofSystems: {err}"))?;
+            oid4vp = oid4vp.with_zkp(zkp);
+        }
+
         let store: Arc<dyn SessionStore> = Arc::new(wmp_core::session::MemorySessionStore::new());
         let clock: wmp_core::sessionservice::Clock = {
             let page_clock = page_clock.clone();
@@ -140,9 +157,7 @@ impl Dispatcher {
             .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
             .map_err(|err| format!("register the oid4vci family: {err}"))?;
         runtime
-            .register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
-                engine_oid4vp::PdpTrust,
-            )))))
+            .register(Arc::new(oid4vp))
             .map_err(|err| format!("register the oid4vp family: {err}"))?;
         runtime
             .register(Arc::new(

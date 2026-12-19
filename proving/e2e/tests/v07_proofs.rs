@@ -62,7 +62,7 @@ fn the_vectors_prove_and_verify() {
                 panic!("{label}: the prover refused the job on the wire")
             };
             assert_eq!(
-                output.pseudonym.as_bytes().as_slice(),
+                output.pseudonym.as_ref().unwrap().as_bytes().as_slice(),
                 vector.pseudonym(),
                 "{label}"
             );
@@ -107,7 +107,11 @@ fn the_vectors_prove_and_verify() {
                 .challenge_digest
                 .clone();
             assert_eq!(
-                verifier.verify(&elsewhere, &output.pseudonym, &output.zk_proof),
+                verifier.verify(
+                    &elsewhere,
+                    output.pseudonym.as_ref().unwrap(),
+                    &output.zk_proof
+                ),
                 Err(ProofFailure::Invalid),
                 "{label}"
             );

@@ -26,6 +26,10 @@ pub const DOCUMENT: &str = "zkp_req";
 /// Why a stored mdoc registers as no nym_auth credential.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum RegistrationError {
+    /// A credential id has at most one registration under a format (OpenID4VP §6).
+    #[error("multiple proof catalogues registered the same mdoc")]
+    #[explain(id = "registration.ambiguous")]
+    Ambiguous,
     /// The text is no stored mdoc (ISO/IEC 18013-5 §8.3.2.1.2.2).
     #[error("no stored mdoc")]
     #[explain(id = "registration.stored")]
@@ -38,11 +42,19 @@ pub enum RegistrationError {
 
 /// A nym_auth credential as the registration holds it: the view, and the IssuerSigned phase 1
 /// and phase 2 read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Registered {
     view: Vec<u8>,
     document: Vec<u8>,
     own_format: bool,
+    algorithm: &'static str,
+}
+
+/// Claim values and the original signed documents stay out of diagnostics (K1/R-G6).
+impl std::fmt::Debug for Registered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registered").finish_non_exhaustive()
+    }
 }
 
 impl Registered {
@@ -56,18 +68,37 @@ impl Registered {
     /// attestation.
     pub fn of(stored: &str) -> Result<Self, RegistrationError> {
         let mdoc = StoredMdoc::parse(stored).map_err(RegistrationError::Stored)?;
-        let Some(layout) = Layout::of(&mdoc) else {
-            return Err(RegistrationError::NoLayout);
-        };
+        Self::from_mdoc(&mdoc).ok_or(RegistrationError::NoLayout)
+    }
+
+    /// The proof view of an already parsed mdoc, when it has a nym_auth layout.
+    /// No claims or commitments cross into the picker (K1/R-G6).
+    #[must_use]
+    pub fn from_mdoc(mdoc: &StoredMdoc) -> Option<Self> {
+        let layout = Layout::of(mdoc)?;
         let own_format = layout == Layout::Item && *mdoc.doc_type() != MDOC_DOCTYPE;
+        Some(Self::mdoc(mdoc, own_format, "ES256"))
+    }
+
+    /// Register the mdoc under `zkp_req`, with its device signing algorithm.
+    /// The catalogue decides whether the mdoc can also present in its native format.
+    #[must_use]
+    pub fn mdoc(mdoc: &StoredMdoc, own_format: bool, algorithm: &'static str) -> Self {
         let view = Node::Object(known_object! {
             "type" => Some(json_text(mdoc.doc_type().as_str())),
         });
-        Ok(Self {
+        Self {
             view: view.json_compact().to_string().into_bytes(),
             document: URL_SAFE_NO_PAD.encode(mdoc.issuer_signed()).into_bytes(),
             own_format,
-        })
+            algorithm,
+        }
+    }
+
+    /// The signing algorithm to check against the device key at registration.
+    #[must_use]
+    pub fn algorithm(&self) -> &'static str {
+        self.algorithm
     }
 
     /// Whether the credential also registers in its own format, `mso_mdoc`: an item-layout

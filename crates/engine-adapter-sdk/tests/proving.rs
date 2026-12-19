@@ -78,7 +78,7 @@ fn the_vectors_job_and_answer_cross_the_exports_as_the_wire_holds_them() {
                     statement.issuer.certificate().der(),
                     statement.earliest.map(|date| date.to_string()),
                     statement.cutoff.map(|date| date.to_string()),
-                    statement.verifier_input.as_bytes().as_slice(),
+                    statement.verifier_input.unwrap().as_bytes().as_slice(),
                     statement.session_transcript.as_bytes(),
                     statement.challenge_digest.as_bytes(),
                     internal_birth,
@@ -102,7 +102,7 @@ fn the_vectors_job_and_answer_cross_the_exports_as_the_wire_holds_them() {
             assert_eq!(
                 encode_proof_answer(ProofAnswer::Proved {
                     zk_proof: output.zk_proof.as_bytes().to_vec(),
-                    pseudonym: output.pseudonym.as_bytes().to_vec(),
+                    pseudonym: output.pseudonym.unwrap().as_bytes().to_vec(),
                 }),
                 Ok(answer),
                 "{row}: the proof's answer, byte for byte"
@@ -176,4 +176,28 @@ fn refusals_cross_the_exports_as_the_wire_holds_them() {
         }),
         Err(ProofWireError::PseudonymLength { length: 31 })
     );
+}
+
+#[test]
+fn an_age_assertion_needs_no_verifier_input_or_pseudonym() {
+    let [vector, ..] = vectors();
+    let vector = vector.age_only();
+    let channel = Channel07::Redirect;
+    let job = prepared07(&vector, &vector.query(Some("16+")), channel)
+        .unwrap()
+        .job(&vector.device_signature(channel))
+        .unwrap()
+        .encode()
+        .unwrap();
+    let exported = decode_proof_job(job).unwrap();
+    assert!(exported.verifier_input.is_empty());
+    let bytes = encode_proof_answer(ProofAnswer::ProvedAge {
+        zk_proof: vec![1, 2, 3],
+    })
+    .unwrap();
+    let wire::ProofAnswer::Proved(output) = wire::ProofAnswer::decode(&bytes).unwrap() else {
+        panic!("no age proof")
+    };
+    assert_eq!(output.pseudonym, None);
+    assert_eq!(output.zk_proof.as_bytes(), &[1, 2, 3]);
 }

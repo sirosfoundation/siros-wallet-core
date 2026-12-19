@@ -14,7 +14,7 @@
 //!   "proof_time": tstr,                ; T, YYYY-MM-DDThh:mm:ssZ (system rulebooks, Section 3)
 //!   ? "earliest": tstr,                ; E, YYYY-MM-DD; absent for the system's widest value
 //!   ? "cutoff": tstr,                  ; C, YYYY-MM-DD; absent for the system's widest value
-//!   "verifier_input": bstr .size 32,   ; verifier_input of the pseudonym item
+//!   ? "verifier_input": bstr .size 32, ; present exactly for pseudonym proofs
 //!   "session_transcript": bstr,        ; the SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1)
 //!   "device_signature": bstr .size 64, ; the device key's ES256 signature, r ‖ s
 //! }
@@ -28,9 +28,10 @@
 //! An answer on the wire, a proof or the prover's refusal:
 //!
 //! ```text
-//! ProofAnswer = { "zk_proof": bstr, "pseudonym": bstr .size 32 } / { "refused": tstr }
+//! ProofAnswer = { "zk_proof": bstr, ? "pseudonym": bstr .size 32 } / { "refused": tstr }
 //! ```
 //!
+//! Age-only assertion jobs and answers omit `verifier_input` and `pseudonym`.
 //! `refused` is a [`ProverFailure`] code: `credential_form`, `prover_cancelled`,
 //! `prover_unavailable` or `prover_failed`.
 
@@ -220,10 +221,6 @@ impl ProofJob<NymAuthRulebook> {
             (text(SECRET_SEED), bytes(self.secret_seed())),
             (text(PROOF_TIME), text(&statement.proof_time.to_string())),
             (
-                text(VERIFIER_INPUT),
-                bytes(statement.verifier_input.as_bytes()),
-            ),
-            (
                 text(SESSION_TRANSCRIPT),
                 bytes(statement.session_transcript.as_bytes()),
             ),
@@ -232,6 +229,9 @@ impl ProofJob<NymAuthRulebook> {
                 bytes(self.device_signature().as_bytes()),
             ),
         ];
+        if let Some(input) = &statement.verifier_input {
+            entries.push((text(VERIFIER_INPUT), bytes(input.as_bytes())));
+        }
         if let Some(earliest) = statement.earliest {
             entries.push((text(EARLIEST), text(&earliest.to_string())));
         }
@@ -248,7 +248,7 @@ impl ProofJob<NymAuthRulebook> {
     ///
     /// [`JobUnread`]: the first member that does not read, or the first check that fails.
     pub fn decode(bytes: &[u8]) -> Result<Self, JobUnread> {
-        let item = cbor::decode(bytes)?;
+        let item = cbor::decode_definite(bytes, cbor::MAX_DEPTH)?;
         let mut taken = Taken::of(members(&item)?);
         let system = NymAuthSystem::from_id(&SystemId::new(taken.text(SYSTEM_ID)?))
             .ok_or(JobUnread::System)?;
@@ -261,7 +261,12 @@ impl ProofJob<NymAuthRulebook> {
         let proof_time = DateTime::parse(taken.text(PROOF_TIME)?).ok_or(JobUnread::Time)?;
         let earliest = date(taken.optional_text(EARLIEST)?)?;
         let cutoff = date(taken.optional_text(CUTOFF)?)?;
-        let verifier_input = VerifierInput::new(taken.array::<32>(VERIFIER_INPUT)?);
+        let verifier_input = if system.age_only() {
+            // A supplied verifier_input is then an unknown member, rejected by finish.
+            None
+        } else {
+            Some(VerifierInput::new(taken.array::<32>(VERIFIER_INPUT)?))
+        };
         let session_transcript =
             SessionTranscript::decode(taken.bytes(SESSION_TRANSCRIPT)?.to_vec())
                 .map_err(|_| JobUnread::Transcript)?;
@@ -274,7 +279,7 @@ impl ProofJob<NymAuthRulebook> {
             .map_err(|_| JobUnread::Mdoc)?;
         let tested = TestedAttestation::of(&mdoc, proof_time).map_err(JobUnread::Credential)?;
         let credential = tested.credential();
-        if !credential.attested().layout().systems().contains(&system) {
+        if !credential.attested().supports(system) {
             return Err(JobUnread::Layout);
         }
         let (seed, _) = OpenedSeed::open(credential, &secret_seed).map_err(|_| JobUnread::Seed)?;
@@ -357,16 +362,16 @@ impl ProofAnswer {
     pub fn encode(&self) -> Result<Vec<u8>, CborError> {
         let text = |value: &str| Value::Text(value.to_owned());
         let entries = match self {
-            Self::Proved(output) => vec![
-                (
+            Self::Proved(output) => {
+                let mut entries = vec![(
                     text(ZK_PROOF),
                     Value::Bytes(output.zk_proof.as_bytes().to_vec()),
-                ),
-                (
-                    text(PSEUDONYM),
-                    Value::Bytes(output.pseudonym.as_bytes().to_vec()),
-                ),
-            ],
+                )];
+                if let Some(pseudonym) = &output.pseudonym {
+                    entries.push((text(PSEUDONYM), Value::Bytes(pseudonym.as_bytes().to_vec())));
+                }
+                entries
+            }
             Self::Refused(failure) => vec![(text(REFUSED), text(failure.code()))],
         };
         cbor::encode_deterministic(&Value::Map(entries))
@@ -378,7 +383,8 @@ impl ProofAnswer {
     ///
     /// [`AnswerUnread`]: the bytes are no answer, or the refusal no code of [`ProverFailure`].
     pub fn decode(bytes: &[u8]) -> Result<Self, AnswerUnread> {
-        let item = cbor::decode(bytes).map_err(|_| AnswerUnread::NotMap)?;
+        let item =
+            cbor::decode_definite(bytes, cbor::MAX_DEPTH).map_err(|_| AnswerUnread::NotMap)?;
         let mut taken = Taken::of(members(&item).map_err(|_| AnswerUnread::NotMap)?);
         let answer = if let Some(code) = taken.optional(REFUSED) {
             let code = code.as_text().ok_or(AnswerUnread::Form)?;
@@ -388,11 +394,15 @@ impl ProofAnswer {
         } else {
             let zk_proof = taken.bytes(ZK_PROOF).map_err(|_| AnswerUnread::Form)?;
             let pseudonym = taken
-                .array::<32>(PSEUDONYM)
-                .map_err(|_| AnswerUnread::Form)?;
+                .optional(PSEUDONYM)
+                .map(|value| {
+                    let bytes = value.as_bytes().ok_or(AnswerUnread::Form)?;
+                    PseudonymValue::try_from(bytes.as_slice()).map_err(|_| AnswerUnread::Form)
+                })
+                .transpose()?;
             Self::Proved(ProofOutput {
                 zk_proof: ZkProof::new(zk_proof.to_vec()),
-                pseudonym: PseudonymValue::new(pseudonym),
+                pseudonym,
             })
         };
         taken.finish().map_err(|_| AnswerUnread::Form)?;

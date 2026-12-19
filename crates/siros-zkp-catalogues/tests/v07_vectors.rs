@@ -33,7 +33,7 @@ fn each_vector_reaches_the_prover_with_its_values() {
                 "{name} {channel:?}"
             );
             assert_eq!(
-                prepared.pseudonym().as_bytes().as_slice(),
+                prepared.pseudonym().unwrap().as_bytes().as_slice(),
                 vector.pseudonym(),
                 "{name} {channel:?}"
             );
@@ -94,4 +94,95 @@ fn a_tampered_opening_is_seed_mismatch() {
         ),
         "{errors:?}"
     );
+}
+
+/// The age-only profile has no return handle, verifier input or pseudonym.
+/// These fixtures were born on 2010-05-17 and use 2026-10-27 as the proof date.
+#[test]
+fn an_age_only_job_and_answer_omit_the_pseudonym_even_for_a_pid_without_psc() {
+    use serde_json::json;
+    use siros_zkp_catalogues::presenter::ProveError;
+    use siros_zkp_catalogues::testing::{v07::item_vectors, TestProver, TestVerifier};
+    use siros_zkp_catalogues::verifier_id::PseudonymValue;
+    use siros_zkp_catalogues::verify::{
+        verify, verify_for_issuer, Rejection, Tolerance, VerifyInput,
+    };
+    use siros_zkp_catalogues::wire::ProofAnswer;
+
+    let [fixed, ..] = vectors();
+    let [item, _, pid] = item_vectors();
+    for vector in [fixed, item, pid.without_psc()] {
+        let vector = vector.age_only();
+        let channel = Channel07::Redirect;
+        let query = vector.query(Some("16+"));
+        let metadata = vector.client_metadata();
+        let prepared = prepared07(&vector, &query, channel).unwrap();
+        assert!(prepared.pseudonym().is_none());
+        assert!(prepared.statement().verifier_input.is_none());
+        let job = prepared
+            .job(&vector.device_signature(channel))
+            .unwrap()
+            .encode()
+            .unwrap();
+        let answer = ProofAnswer::of(&job, &TestProver { fail: None })
+            .encode()
+            .unwrap();
+        let ProofAnswer::Proved(mut output) = ProofAnswer::decode(&answer).unwrap() else {
+            panic!("valid age assertion refused")
+        };
+        assert_eq!(output.pseudonym, None);
+        let presentation = prepared.assemble(&output).unwrap().encode().unwrap();
+        output.pseudonym = Some(PseudonymValue::new([1; 32]));
+        assert_eq!(
+            prepared.assemble(&output).unwrap_err(),
+            ProveError::PseudonymMismatch
+        );
+
+        let input = VerifyInput {
+            query: &query,
+            client_metadata: &metadata,
+            session: &vector.session(channel),
+            presentation: &presentation,
+            now: vector.proof_time(),
+            tolerance: Tolerance::seconds(0, 0),
+            trust_anchors: &[vector.trust_anchor()],
+        };
+        let verified = verify(&input, &TestVerifier).unwrap();
+        assert!(verified.results.is_empty());
+        assert_eq!(verified.system, vector.system());
+        let approved = verified.issuer.certificate().der();
+        let external = VerifyInput {
+            trust_anchors: &[],
+            ..input
+        };
+        assert_eq!(
+            verify_for_issuer(&external, &TestVerifier, approved).unwrap(),
+            verified
+        );
+        let mut wrong = approved.to_vec();
+        *wrong.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            verify_for_issuer(&external, &TestVerifier, &wrong),
+            Err(Rejection::IssuerKeySet(_))
+        ));
+        for changed in [
+            VerifyInput {
+                query: &vector.query(Some("17+")),
+                ..input
+            },
+            VerifyInput {
+                session: &vector.session(Channel07::DcApi),
+                ..input
+            },
+        ] {
+            assert!(matches!(
+                verify(&changed, &TestVerifier),
+                Err(Rejection::Proof(_))
+            ));
+        }
+        assert!(prepared07(&vector, &vector.query(Some("17+")), channel).is_err());
+        let mut with_return = query;
+        with_return["_req"][0]["return"] = json!("adult");
+        assert!(prepared07(&vector, &with_return, channel).is_err());
+    }
 }

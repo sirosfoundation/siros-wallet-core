@@ -3,6 +3,8 @@
 //! SessionTranscript as B.2.6 profiles it. The thumbprint is the one RFC 7638 implementation the
 //! wallet core and its engines call.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use siros_explain::Explain;
 use siros_openid4vp::cbor::{self, CborError, Content, Item, Value, Written, embedded};
@@ -14,12 +16,12 @@ use siros_openid4vp::request::AgreeableKey;
 use siros_openid4vp::session::{Session, SessionBinding};
 use siros_openid4vp::uri::ResponseUri;
 
-/// A JWK SHA-256 Thumbprint (RFC 7638) of a key. Only [`Thumbprint::of_jwk`] and
-/// [`Thumbprint::of`] make one, from the key.
+/// A JWK SHA-256 Thumbprint (RFC 7638) of a key. [`Thumbprint::of_jwk`] and [`Thumbprint::of`]
+/// make one from the key. [`Thumbprint::parse`] reads one that a party computed of a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Thumbprint([u8; 32]);
 
-/// Why a JWK has no RFC 7638 thumbprint.
+/// Why no RFC 7638 thumbprint comes of a JWK, or of a text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ThumbprintFault {
     /// The `kty` is none of the key types whose required members a thumbprint hashes.
@@ -42,6 +44,10 @@ pub enum ThumbprintFault {
     #[error("the JWK is no JSON: {0}")]
     #[explain(id = "thumbprint.json")]
     Json(#[source] JsonError),
+    /// The text is no base64url, without padding, of 32 bytes.
+    #[error("the thumbprint is no base64url, without padding, of 32 bytes (RFC 4648, Section 5)")]
+    #[explain(id = "thumbprint.encoding")]
+    Encoding,
 }
 
 impl ThumbprintFault {
@@ -52,6 +58,7 @@ impl ThumbprintFault {
             Self::KeyType { .. } => "thumbprint_key_type",
             Self::Member { .. } => "thumbprint_member",
             Self::Json(_) => "thumbprint_json",
+            Self::Encoding => "thumbprint_encoding",
         }
     }
 }
@@ -113,6 +120,21 @@ impl Thumbprint {
     /// [`ThumbprintFault::Json`] for a text that is no JSON, else as [`Thumbprint::of_jwk`].
     pub fn of_text(text: &str) -> Result<Self, ThumbprintFault> {
         Self::of_jwk(&Node::parse(text).map_err(ThumbprintFault::Json)?)
+    }
+
+    /// The thumbprint whose text is `text`: the base64url, without padding, of its 32 bytes
+    /// (RFC 4648, Section 5). An OpenID4VP host passes a thumbprint in this form.
+    ///
+    /// # Errors
+    ///
+    /// [`ThumbprintFault::Encoding`] for a text in another form, or of another length.
+    pub fn parse(text: &str) -> Result<Self, ThumbprintFault> {
+        URL_SAFE_NO_PAD
+            .decode(text)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or(ThumbprintFault::Encoding)
     }
 
     /// The thumbprint of a key the wallet can agree a key with.

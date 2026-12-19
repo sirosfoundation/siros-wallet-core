@@ -11,23 +11,16 @@
 
 use std::fmt;
 
-use crate::signature::verifies;
 use crate::signature::Signature;
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType};
+use siros_mdoc::stored::DocType;
 use siros_openid4vp::cbor::Value as Cbor;
-use siros_zkp_req::{
-    PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
-};
+use siros_zkp_req::{ReqSetIndex, ResultKey, ZkpPresentation};
 
-use crate::age::Unencodable;
-use crate::outcome::{CredentialCode, ZkpError};
-use crate::presenter::{ProveError, Session};
+use crate::presenter::{check_device, option_results, ProveError, Session};
 use crate::prover::{ProofJob, ProofOutput, Prover, Statement};
-use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 
 use super::answer::Answer;
-use super::grammar::Query;
 use super::systems::SystemSpec;
 use super::witness::{Opened, Usable};
 use super::Rulebook;
@@ -66,35 +59,27 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     pub fn in_session(answer: Answer<'_, R>, session: &Session) -> Result<Self, ProveError> {
         let (pair, attestation, seed) = answer.into_parts();
         let pseudonym_item = pair.pseudonym();
-        let session_transcript = session.transcript.clone();
-        let data_to_sign = device_signing_input(
-            &session_transcript,
-            &DocType::new(R::DOCTYPE),
-            &DeviceNameSpaces::empty(),
-        )
-        .map_err(|_| ProveError::Encoding)?;
-        let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
-            ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
-        })?;
         let verifier_input = R::verifier_input(pseudonym_item.pseudonym, &session.verifier_id);
-        let statement = Statement {
-            system: pair.spec().tag,
-            proof_backend: pair.backend().clone(),
-            issuer: attestation.tested().signer().clone(),
-            proof_time: attestation.tested().proof_time(),
-            earliest,
-            cutoff,
-            verifier_input,
-            session_transcript,
-            challenge_digest: data_to_sign.digest(),
-        };
+        let (statement, data_to_sign) = Statement::for_mdoc(
+            (pair.spec().tag, pair.backend()),
+            attestation.tested().signer(),
+            attestation.tested().proof_time(),
+            pair.bounds(),
+            Some(verifier_input),
+            session,
+            &DocType::new(R::DOCTYPE),
+        )?;
         let pseudonym = R::pseudonym_value(
             pseudonym_item.pseudonym,
             seed.secret_seed(),
             &verifier_input,
         );
         let option = pair.option();
-        let results = results(option.query(), option.option(), &pseudonym);
+        let results = option_results(
+            option.query().query(),
+            option.option(),
+            Some((pseudonym_item.index, &pseudonym)),
+        );
         Ok(Self {
             statement,
             spec: pair.spec(),
@@ -134,11 +119,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// `device_binding` for a signature that does not verify.
     pub fn job(&self, device_signature: &Signature) -> Result<ProofJob<R>, ProveError> {
         let device_key = &self.attestation.tested().parts().device_key;
-        if !verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
-            return Err(ProveError::Rejected(vec![ZkpError::Credential(
-                CredentialCode::DeviceBinding,
-            )]));
-        }
+        check_device(device_key, &self.data_to_sign, device_signature)?;
         Ok(R::job(
             self.attestation.tested().attestation(),
             self.seed.secret_seed(),
@@ -155,37 +136,14 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// [`ProveError::PseudonymMismatch`] when the prover's pseudonym is not the derivation's,
     /// and [`ProveError::ZkProofLength`] for a `zk_proof` the backend would refuse.
     pub fn assemble(&self, output: &ProofOutput) -> Result<ZkpPresentation, ProveError> {
-        if output.pseudonym != self.pseudonym {
-            return Err(ProveError::PseudonymMismatch);
-        }
-        if !self.spec.admits_zk_proof(&output.zk_proof) {
-            return Err(ProveError::ZkProofLength);
-        }
-        let envelope = ProofEnvelope {
-            inputs: vec![
-                (
-                    R::issuer_key_set(),
-                    Cbor::Array(vec![Cbor::Bytes(
-                        self.statement.issuer.certificate().der().to_vec(),
-                    )]),
-                ),
-                (
-                    R::proof_time_input(),
-                    Cbor::Tag(
-                        0,
-                        Box::new(Cbor::Text(self.statement.proof_time.to_string())),
-                    ),
-                ),
-            ],
-            zk_proof: output.zk_proof.clone(),
-        };
-        Ok(ZkpPresentation {
-            system_id: self.spec.id.clone(),
-            proof_backend: self.statement.proof_backend.clone(),
-            req_set: self.req_set,
-            proof: envelope.encode().map_err(|_| ProveError::Encoding)?,
-            results: self.results.clone(),
-        })
+        self.statement.presentation::<R>(
+            self.spec.id.clone(),
+            self.req_set,
+            &self.results,
+            Some(&self.pseudonym),
+            output,
+            |proof| self.spec.admits_zk_proof(proof),
+        )
     }
 
     /// The job, the prover and `assemble`, for a host that links a prover.
@@ -202,25 +160,4 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
         let output = prover.prove(&job)?;
         self.assemble(&output)
     }
-}
-
-/// `results`: the pseudonym under its handle, `true` under the handle of a function without
-/// a result (`zkp_req`, Section 3).
-fn results<R: Rulebook + ?Sized>(
-    query: &Query<R>,
-    option: &QueryOption,
-    pseudonym: &PseudonymValue,
-) -> Vec<(ResultKey, Cbor)> {
-    query
-        .option_items(option)
-        .filter_map(|(_, item)| {
-            let value = match item {
-                super::grammar::Item::Pseudonym { .. } => {
-                    Cbor::Bytes(pseudonym.as_bytes().to_vec())
-                }
-                super::grammar::Item::AgeCheck { .. } => Cbor::Bool(true),
-            };
-            item.ret().map(|handle| (ResultKey::from(handle), value))
-        })
-        .collect()
 }

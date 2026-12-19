@@ -14,6 +14,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use crate::verifier_id::sha256;
@@ -43,6 +44,13 @@ impl ArtifactPin {
             return Err(Unobtained::Pin);
         }
         Ok(())
+    }
+
+    /// A storage key that distinguishes different versions of the same filename.
+    /// The filename remains the distribution path on a versioned mirror.
+    #[must_use]
+    pub fn cache_key(&self) -> String {
+        format!("{}-{}", self.hex(), self.name)
     }
 
     /// The lowercase hex of [`Self::sha256`]: the suffix of a `urn:circuits:sha256:` system
@@ -126,7 +134,7 @@ pub struct EntryPin {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pinned {
     pin: &'static ArtifactPin,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
 }
 
 impl Pinned {
@@ -137,7 +145,10 @@ impl Pinned {
     /// [`Unobtained::Size`] or [`Unobtained::Pin`]: the bytes are not the pinned file.
     pub fn check(pin: &'static ArtifactPin, bytes: Vec<u8>) -> Result<Self, Unobtained> {
         pin.check(&bytes)?;
-        Ok(Self { pin, bytes })
+        Ok(Self {
+            pin,
+            bytes: Arc::new(bytes),
+        })
     }
 
     /// The pin the bytes match.
@@ -155,7 +166,7 @@ impl Pinned {
     /// The bytes, for a host that hands the checked file across a foreign interface.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        Arc::unwrap_or_clone(self.bytes)
     }
 }
 

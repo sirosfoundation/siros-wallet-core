@@ -1,3 +1,10 @@
+//! Longfellow backends for nym_auth.
+//!
+//! [`v07`] exposes the published v1 systems for fixed and item-layout credentials.
+//! The optional `v2` module exposes the experimental Longfellow v2 profiles.
+//! Each layout has a separate age-only system. All loaders accept a checked [`Pinned`]
+//! archive, whether distributed with the application or retrieved on demand.
+//!
 //! `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: zk-cred-longfellow behind the
 //! system rulebook's artifact pins (Section 8) and its statement encoding (Section 4).
 //!
@@ -25,12 +32,15 @@
 use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
 pub mod lfa2;
 pub mod v07;
+#[cfg(feature = "v2")]
+pub mod v2;
 pub mod witness;
 
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
+use siros_zkp_catalogues::providers::Provider;
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
@@ -145,17 +155,20 @@ impl Dates {
         })
     }
 
-    fn request<'a>(&'a self, statement: &'a Statement<NymAuthSystem>) -> NymAuthRequest<'a> {
-        NymAuthRequest {
+    fn request<'a>(
+        &'a self,
+        statement: &'a Statement<NymAuthSystem>,
+    ) -> Option<NymAuthRequest<'a>> {
+        Some(NymAuthRequest {
             issuer_key_x: statement.issuer.key().x(),
             issuer_key_y: statement.issuer.key().y(),
             time: &self.time,
             earliest: &self.earliest,
             cutoff: &self.cutoff,
             challenge_digest: statement.challenge_digest.as_bytes(),
-            verifier_input: statement.verifier_input.as_bytes(),
+            verifier_input: statement.verifier_input.as_ref()?.as_bytes(),
             transcript_seed: statement.session_transcript.as_bytes(),
-        }
+        })
     }
 }
 
@@ -168,27 +181,25 @@ impl Prover<NymAuthRulebook> for LongfellowProver {
             return Err(ProverFailure::Unavailable);
         }
         let dates = Dates::of(statement).ok_or(ProverFailure::Failed)?;
+        let public = dates.request(statement).ok_or(ProverFailure::Failed)?;
         let witness = NymAuthWitnessInput {
             issuer_signed: job.issuer_signed(),
             secret_seed: job.secret_seed(),
             device_signature: job.device_signature().as_bytes(),
         };
-        let proved = self
-            .0
-            .prove(&dates.request(statement), &witness)
-            .map_err(|e| match e {
-                NymAuthError::Credential(_) => ProverFailure::CredentialForm,
-                NymAuthError::InvalidInput(_)
-                | NymAuthError::Circuit(_)
-                | NymAuthError::UnsupportedCircuit(_)
-                | NymAuthError::Unsatisfied(_)
-                | NymAuthError::Prover(_)
-                | NymAuthError::ProofEncoding(_)
-                | NymAuthError::Verification(_) => ProverFailure::Failed,
-            })?;
+        let proved = self.0.prove(&public, &witness).map_err(|e| match e {
+            NymAuthError::Credential(_) => ProverFailure::CredentialForm,
+            NymAuthError::InvalidInput(_)
+            | NymAuthError::Circuit(_)
+            | NymAuthError::UnsupportedCircuit(_)
+            | NymAuthError::Unsatisfied(_)
+            | NymAuthError::Prover(_)
+            | NymAuthError::ProofEncoding(_)
+            | NymAuthError::Verification(_) => ProverFailure::Failed,
+        })?;
         Ok(ProofOutput {
             zk_proof: ZkProof::new(proved.proof),
-            pseudonym: PseudonymValue::new(proved.pseudonym),
+            pseudonym: Some(PseudonymValue::new(proved.pseudonym)),
         })
     }
 }
@@ -204,12 +215,9 @@ impl ProofVerifier<NymAuthSystem> for LongfellowVerifier {
             return Err(ProofFailure::Internal);
         }
         let dates = Dates::of(statement).ok_or(ProofFailure::Internal)?;
+        let public = dates.request(statement).ok_or(ProofFailure::Internal)?;
         self.0
-            .verify(
-                &dates.request(statement),
-                pseudonym.as_bytes(),
-                zk_proof.as_bytes(),
-            )
+            .verify(&public, pseudonym.as_bytes(), zk_proof.as_bytes())
             .map_err(|e| match e {
                 NymAuthError::ProofEncoding(_) => ProofFailure::Encoding,
                 NymAuthError::Verification(_) => ProofFailure::Invalid,
@@ -221,4 +229,62 @@ impl ProofVerifier<NymAuthSystem> for LongfellowVerifier {
                 | NymAuthError::Prover(_) => ProofFailure::Internal,
             })
     }
+}
+
+impl ArtifactError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Pin(_) => "artifact_pin",
+            Self::Decompress(_) => "artifact_decompress",
+            Self::Content(_) => "artifact_content",
+            Self::Circuits(_) => "artifact_refused",
+        }
+    }
+}
+
+impl v07::ArtifactError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Pin(_) => "artifact_pin",
+            Self::Decompress(_) => "artifact_decompress",
+            Self::Content(_) => "artifact_content",
+            Self::Archive(_) => "artifact_archive",
+            Self::Table(_) => "artifact_table",
+            Self::Circuit { .. } => "artifact_refused",
+        }
+    }
+}
+
+/// Longfellow readers in catalogue order. The host supplies the pinned files on demand.
+pub fn providers() -> impl Iterator<Item = Provider<NymAuthRulebook>> {
+    macro_rules! provider {
+        ($tag:ident, $prover:ty, $verifier:ty) => {{
+            let system = NymAuthSystem::$tag;
+            Provider {
+                system,
+                backends: system.backends(),
+                pin: &system.circuit_artifact().compressed,
+                prover: |file| Ok(Box::new(<$prover>::load(file).map_err(|e| e.code())?)),
+                verifier: |file| Ok(Box::new(<$verifier>::load(file).map_err(|e| e.code())?)),
+            }
+        }};
+    }
+    [
+        provider!(LongfellowV1, LongfellowProver, LongfellowVerifier),
+        provider!(LongfellowV07, v07::V07Prover, v07::V07Verifier),
+        provider!(LongfellowV07Item, v07::V07ItemProver, v07::V07ItemVerifier),
+        #[cfg(feature = "v2")]
+        provider!(LongfellowV2, v2::V07Prover, v2::V07Verifier),
+        #[cfg(feature = "v2")]
+        provider!(LongfellowV2Item, v2::V07ItemProver, v2::V07ItemVerifier),
+        #[cfg(feature = "v2")]
+        provider!(LongfellowV2Age, v2::V07AgeProver, v2::V07AgeVerifier),
+        #[cfg(feature = "v2")]
+        provider!(
+            LongfellowV2ItemAge,
+            v2::V07ItemAgeProver,
+            v2::V07ItemAgeVerifier
+        ),
+    ]
+    .into_iter()
 }

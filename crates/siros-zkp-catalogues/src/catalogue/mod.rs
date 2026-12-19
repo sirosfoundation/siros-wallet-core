@@ -207,9 +207,9 @@ impl AgeCheck {
 }
 
 /// The `fn_id` of `pseudonym`.
-const PSEUDONYM: &str = "pseudonym";
+pub(crate) const PSEUDONYM: &str = "pseudonym";
 /// The `fn_id` of `age_check`.
-const AGE_CHECK: &str = "age_check";
+pub(crate) const AGE_CHECK: &str = "age_check";
 
 /// Whether the function `fn_id` has a result (`zkp_req`, Section 3): `pseudonym` has a `bstr`,
 /// `age_check` none.
@@ -405,7 +405,7 @@ impl NymAuthQuery {
 
 /// The form a query asks for. nym_auth 0.7, "Credential Query": for `mso_mdoc`,
 /// `doctype_value` is `"eu.europa.ec.eudi.nym_auth.1"`, or any `docType` in the item layout.
-fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRule> {
+pub(crate) fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRule> {
     match credential_type {
         CredentialType::MsoMdoc { .. } => Ok(Some(Form::Mdoc)),
         CredentialType::Profiled {

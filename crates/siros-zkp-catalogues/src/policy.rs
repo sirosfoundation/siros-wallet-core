@@ -209,10 +209,7 @@ fn checked<'r, R: PolicyRequest, S: Seals + ?Sized>(
     seals: &S,
 ) -> Result<(&'r ClientId<'r>, bool), RequestRefusal> {
     let policy = RequestRefusal::Policy;
-    let client = request
-        .client()
-        .filter(|client| client.prefixed().map(|(prefix, _)| prefix) != Some(REDIRECT_URI))
-        .ok_or(policy(PolicyRule::Unsigned))?;
+    let client = signed_client(request.client())?;
     if request.dc_api_request() == Some(DcApiProtocol::Multisigned) {
         return Err(policy(PolicyRule::Multisigned));
     }
@@ -228,6 +225,20 @@ fn checked<'r, R: PolicyRequest, S: Seals + ?Sized>(
     }
     let carried = carries_registration(request.verifier_info()).map_err(policy)?;
     Ok((client, carried))
+}
+
+/// The Client Identifier of a signed request. `None` stands for an unsigned DC API request, and
+/// a `redirect_uri:` Client Identifier names an unsigned request.
+///
+/// # Errors
+///
+/// [`PolicyRule::Unsigned`]: the request is unsigned.
+fn signed_client<'a, 'c>(
+    client: Option<&'a ClientId<'c>>,
+) -> Result<&'a ClientId<'c>, RequestRefusal> {
+    client
+        .filter(|client| client.prefixed().map(|(prefix, _)| prefix) != Some(REDIRECT_URI))
+        .ok_or(RequestRefusal::Policy(PolicyRule::Unsigned))
 }
 
 /// Whether `verifier_info` carries a registration certificate.
@@ -279,7 +290,38 @@ pub fn admitted<R: PolicyRequest, S: Seals + ?Sized>(
     seals: &S,
 ) -> Result<VerifierId, RequestRefusal> {
     let (client, carried) = checked(request, seals)?;
-    let stated = Stated::of(request.facts(), carried).map_err(RequestRefusal::VerifierId)?;
+    named(client, form, carried, request.facts())
+}
+
+/// The `verifier_id` in the form `form` of the Verifier whose Client Identifier is `client`, by
+/// the rules of [`admitted`]. `verifier_info` is the request's, and `facts` are what the trust
+/// decision states about the Verifier.
+///
+/// # Errors
+///
+/// [`RequestRefusal`]: a `redirect_uri:` Client Identifier names an unsigned request,
+/// `verifier_info` breaks OpenID4VP 1.0, Section 5.1, or the Verifier breaks a `verifier_id`
+/// rule.
+pub fn stated_verifier_id(
+    client: &ClientId<'_>,
+    form: VerifierIdForm,
+    verifier_info: Option<&Node<'_>>,
+    facts: Option<&Object<'static>>,
+) -> Result<VerifierId, RequestRefusal> {
+    let client = signed_client(Some(client))?;
+    let carried = carries_registration(verifier_info).map_err(RequestRefusal::Policy)?;
+    named(client, form, carried, facts)
+}
+
+/// The `verifier_id` rules of [`admitted`], for a request that carries a registration
+/// certificate when `carried`.
+fn named(
+    client: &ClientId<'_>,
+    form: VerifierIdForm,
+    carried: bool,
+    facts: Option<&Object<'static>>,
+) -> Result<VerifierId, RequestRefusal> {
+    let stated = Stated::of(facts, carried).map_err(RequestRefusal::VerifierId)?;
     match form {
         VerifierIdForm::X509SanDns => VerifierId::x509_san_dns(client, stated.intermediary()),
         VerifierIdForm::Semantic => stated

@@ -92,6 +92,7 @@ Each releases the engine's WebAssembly memory.
 | --- | --- | --- | --- |
 | `fetch` | `(request) => Promise<EngineHttpResponse>` | yes | Performs each HTTP request of the engine. |
 | `host` | `WalletHost` or `"mini"` | yes | Answers the questions for the user and the keys. `"mini"` selects the demo host. |
+| `proofSystems` | `string[]` | no | Enabled `zkp_req` system IDs. Defaults to the four original systems. Use the same nonempty, unique list as the [proving module](../how-to/present-with-zero-knowledge-proofs.md#4-choose-systems-and-circuits). Both `seed` and `prove` callbacks must be present to advertise them. |
 | `pdp` | `TrustPdp` | yes | Decides trust: `evaluate`, and the optional `resolve`. |
 | `kv` | `FlowStash` | no | Stores the flow stash and the WMP session records. Without it, the engine's memory holds them, and they end with the page. |
 | `onNotification` | `(message: string) => void` | no | Receives each notification, as JSON-RPC text. Without it, the engine drops the notifications. |

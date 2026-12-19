@@ -74,7 +74,11 @@ fn the_honest_credentials_give_the_reference_statement() {
             "{name}"
         );
         assert_eq!(item.bsc_item(), unhex(text(witness, "/bsc_item")), "{name}");
-        assert_eq!(item.psc_item(), unhex(text(witness, "/psc_item")), "{name}");
+        assert_eq!(
+            item.psc_item().unwrap(),
+            unhex(text(witness, "/psc_item")),
+            "{name}"
+        );
         assert_eq!(
             item.doc_type(),
             text(instance, "/public/doc_type"),
@@ -83,13 +87,13 @@ fn the_honest_credentials_give_the_reference_statement() {
         let p = item.positions();
         let recorded = [
             ("bsc_digest", p.bsc_digest()),
-            ("psc_digest", p.psc_digest()),
+            ("psc_digest", p.psc_digest().unwrap()),
             ("device_key_x", p.device_key_x()),
             ("validFrom", p.valid_from()),
             ("validUntil", p.valid_until()),
             ("bsc_identifier", p.bsc_identifier()),
             ("bsc_value", p.bsc_value()),
-            ("psc_identifier", p.psc_identifier()),
+            ("psc_identifier", p.psc_identifier().unwrap()),
         ];
         for (position, at) in recorded {
             assert_eq!(

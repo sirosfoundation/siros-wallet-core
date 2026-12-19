@@ -153,6 +153,32 @@ impl Vector {
         self.system
     }
 
+    /// Offer the same signed credential to the experimental Longfellow v2 prover.
+    #[must_use]
+    pub fn v2(mut self) -> Self {
+        self.system = match self.system {
+            NymAuthSystem::LongfellowV07 => NymAuthSystem::LongfellowV2,
+            NymAuthSystem::LongfellowV07Item => NymAuthSystem::LongfellowV2Item,
+            other => other,
+        };
+        self
+    }
+
+    /// Offer only the v2 age circuit for this layout.
+    #[must_use]
+    pub fn age_only(mut self) -> Self {
+        self.system = match self.system {
+            NymAuthSystem::LongfellowV07 | NymAuthSystem::LongfellowV2 => {
+                NymAuthSystem::LongfellowV2Age
+            }
+            NymAuthSystem::LongfellowV07Item | NymAuthSystem::LongfellowV2Item => {
+                NymAuthSystem::LongfellowV2ItemAge
+            }
+            other => other,
+        };
+        self
+    }
+
     /// The credential's `docType`: `doc_type`, or the nym_auth `docType` of the decoy-digest
     /// layout, whose vectors name none.
     pub fn doc_type(&self) -> &str {
@@ -161,18 +187,23 @@ impl Vector {
 
     /// The query for the vector's `docType`: `pseudonym` with `known-offender-matching-ssc` and
     /// `prf` `aes-128`, returned as `nym`, and `age_check` with `range` when given.
+    /// On [`Self::age_only`] this asks only the age assertion (default `16+`).
     pub fn query(&self, range: Option<&str>) -> Value {
         let mut query = query07(range);
+        if self.system.age_only() {
+            query["_req"] =
+                json!([{"fn_id": "age_check", "params": {"range": range.unwrap_or("16+")}}]);
+        }
         query["meta"]["doctype_value"] = json!(self.doc_type());
         query
     }
 
-    /// `client_metadata` listing the vector's system on `longfellow-libzk-v1`.
+    /// `client_metadata` listing the vector's system and its selected backend.
     pub fn client_metadata(&self) -> Value {
         json!({
             "jwks": {"keys": [encryption_jwk()]},
             "vp_formats_supported": {"zkp_req": {
-                "proof_backend_values": ["longfellow-libzk-v1"],
+                "proof_backend_values": self.system.backends().iter().map(|b| b.as_str()).collect::<Vec<_>>(),
                 "system_id_values": [self.system.id().as_str()]
             }}
         })
@@ -304,4 +335,90 @@ pub fn prepared07(
     let nym = nym_query(query);
     let answer = answer07(vector, query, &nym, &vector.secret_seed())?;
     Prepared::in_session(answer, &vector.session(channel)).map_err(Presenting::Prove)
+}
+
+impl Vector {
+    /// Reissue an item-layout vector using its public test key, omitting both `psc` and
+    /// its MSO digest. The device and sessions are unchanged (ISO 18013-5 §9.1.3).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the fixture is not one of [`item_vectors`].
+    #[must_use]
+    pub fn without_psc(mut self) -> Self {
+        use super::{encoded, sha256, text, uint, Cbor};
+        use crate::layout::V07_NAMESPACE;
+        use p256::ecdsa::{signature::Signer, SigningKey};
+        use siros_mdoc::stored::StoredMdoc;
+        use siros_openid4vp::cbor;
+
+        fn member<'a>(map: &'a mut Cbor, name: &str) -> &'a mut Cbor {
+            map.as_map_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some(name))
+                .map(|(_, value)| value)
+                .unwrap()
+        }
+        fn hex(bytes: &[u8]) -> Value {
+            Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        }
+
+        let mdoc = StoredMdoc::parse(&self.data()).unwrap();
+        let psc = mdoc
+            .name_spaces()
+            .iter()
+            .filter(|space| *space.name() == V07_NAMESPACE)
+            .flat_map(|space| space.items())
+            .find(|item| *item.identifier() == "psc")
+            .unwrap();
+        let mut signed = encoded(mdoc.issuer_signed().to_vec());
+        let items = member(member(&mut signed, "nameSpaces"), V07_NAMESPACE);
+        let removed = encoded(psc.bytes().to_vec());
+        items
+            .as_array_mut()
+            .unwrap()
+            .retain(|value| *value != removed);
+
+        let mut mso = encoded(self.hex("/mso"));
+        let digests = member(member(&mut mso, "valueDigests"), V07_NAMESPACE);
+        digests
+            .as_map_mut()
+            .unwrap()
+            .retain(|(key, _)| *key != uint(psc.digest_id().value()));
+        let mso = cbor::encode(&mso).unwrap();
+        let auth = member(&mut signed, "issuerAuth").as_array_mut().unwrap();
+        auth[2] =
+            Cbor::Bytes(cbor::encode(&Cbor::Tag(24, Box::new(Cbor::Bytes(mso.clone())))).unwrap());
+        let input = cbor::encode(&Cbor::Array(vec![
+            text("Signature1"),
+            auth[0].clone(),
+            Cbor::Bytes(Vec::new()),
+            auth[2].clone(),
+        ]))
+        .unwrap();
+        let key = SigningKey::from_slice(&self.hex("/keys/document_signer/d")).unwrap();
+        let signature: p256::ecdsa::Signature = key.sign(&input);
+        auth[3] = Cbor::Bytes(signature.to_bytes().to_vec());
+
+        self.json["issuer_signed_cbor"] = hex(&cbor::encode(&signed).unwrap());
+        self.json["mso"] = hex(&mso);
+        self.json["mso_length"] = json!(mso.len());
+        let auth = &mut self.json["issuer_auth"];
+        auth["sig_structure"] = hex(&input);
+        auth["sig_structure_length"] = json!(input.len());
+        auth["e"] = hex(&sha256(&input));
+        auth["signature_r_s"] = hex(&signature.to_bytes());
+        let removed = hex(psc.bytes());
+        self.json["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item["item_bytes_tag24"] != removed);
+        self.json["commitments"]
+            .as_object_mut()
+            .unwrap()
+            .remove("psc");
+        self.json["holder_openings"]["private_seed"] = Value::Null;
+        self
+    }
 }

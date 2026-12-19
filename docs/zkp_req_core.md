@@ -9,7 +9,7 @@ They implement the draft of the nym_auth rulebook repository at commit `e65861c`
 commit `f65ebd8`: `systems/longfellow-nym_auth-0.7-item.md`. The BBS-CD system is outside this
 version.
 
-The attestation's layout selects the system (nym_auth 0.7, "Systems"):
+The four default systems support these layouts (nym_auth 0.7, "Systems").
 
 | Layout | Attestation | Systems |
 | :-- | :-- | :-- |
@@ -17,10 +17,9 @@ The attestation's layout selects the system (nym_auth 0.7, "Systems"):
 | decoy-digest | `bsc` and `psc` as the MSO's digests under `eu.nym_auth.v1`, in the compact profile | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` |
 | item | `bsc` and `psc` items of `eu.nym_auth.v1`, in a credential of any `docType` | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` |
 
-A `zkp_req` query for `mso_mdoc` is a nym_auth query for any `doctype_value`: the nym_auth
-`docType`, or the `docType` of a credential in the item layout (nym_auth 0.7, "Credential
-Query"). The device signature binds the query's `doctype_value`, and only the item system proves
-over a `docType` other than nym_auth's.
+The nym_auth catalogue handles the dedicated nym_auth mdoc and requests for its
+functions on other mdocs. The device signature binds the query's `doctype_value`.
+Other document types use item-layout circuits (nym_auth 0.7, "Credential Query").
 
 `siros-zkp-req` holds no prover. The zk-cred repositories hold the provers and the witness
 builders; `proving/siros-zkp-backend-longfellow` and `proving/siros-zkp-backend-vega` put them
@@ -37,7 +36,7 @@ google/longfellow-zk's runtime with the backend's own witness programs.
 | `siros-dc-matcher-ffi` | Module `zkp_req`: the session, the `vp_token` and the verifier for Kotlin and Swift (UniFFI), around a host's proof verifier. | 1.88 |
 | `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. nym_auth 0.7's decoy-digest system: `v07::V07Prover` and `v07::V07Verifier`; its item-layout system: `v07::V07ItemProver` and `v07::V07ItemVerifier`. Both run over google/longfellow-zk's runtime, with the crate's own witness programs, the module `witness`. | 1.95 |
 | `siros-zkp-backend-vega` | `urn:circuits:vega:nym_auth:v1` on `vega-v1`: `VegaNymAuth` over zk-cred-vega. | 1.95 |
-| `siros-zkp-req-wasm` | The browser's provers over both backends and the `vp_token` (`wasm-bindgen`). | 1.95 |
+| `siros-zkp-req-wasm` | Web wallet bindings, worker, browser circuit sources and optional bundled archives. | 1.95 |
 
 The last three and the real-proof tests in `proving/e2e` form the `proving/` workspace.
 Their dependencies need Rust 1.95, above the root workspace's floor. The matcher plans with the
@@ -47,10 +46,72 @@ The matcher decides which credentials can serve a query. Signing and proving fol
 consent. Every `zkp_req` rule has one owner: the matcher, the wallet's plan, the FFI and the
 browser module call the same functions.
 
-## Flow
+## Native Rust API
 
-`testing::prepared` runs the Holder's side in the tests. The wallet answers `zkp_req` queries
-once the zkp_req plan's format plug-in lands (`docs/wallet-core-design.md`, Appendix A).
+Use [`siros_zkp_catalogues::Zkp`](../crates/siros-zkp-catalogues/src/zkp.rs)
+with feature `request`. Link only the native backends the application needs.
+The host supplies an authenticated `standalone::Request`, a borrowed
+`standalone::Credential`, its clock and a device signer.
+
+```rust
+use siros_zkp_catalogues::Zkp;
+
+let mut zkp = Zkp::new(
+    siros_zkp_backend_longfellow::providers()
+        .chain(siros_zkp_backend_vega::providers()),
+)?;
+
+let system = zkp.can_prove(&request, credential, now)?;
+if let Some(pin) = zkp.circuit(system)? {
+    zkp.load_circuit(system, read_archive(pin.cache_key())?)?;
+}
+let presentation = zkp.prove(&request, credential, now, sign)?;
+let verified = zkp.verify(&request, &presentation, now, tolerance, &anchors)?;
+```
+
+`can_prove` checks the selected option, issuer, credential, opening and assertions
+without loading a circuit or signing. Keep local refusals such as
+`age_out_of_range` in the wallet. Proving repeats the checks at the supplied time.
+The verifier uses its own original request, clock and anchors. It can call
+`request.check(&presentation)` to select the circuit before `zkp.verify_checked`.
+Only the latter establishes the proof.
+
+The [native round trip](../proving/e2e/tests/rust_api.rs) runs without a browser
+or Wasm dependency. The separate [web wallet crate](../proving/siros-zkp-req-wasm/src/backends.rs)
+selects the shipped providers and archives. Its async adapter uses `prepare` and
+`finish` around the browser's signing callback.
+
+## Installing catalogues and backends
+
+1. `siros-zkp-req` owns the protocol. Implement `WalletCatalogue<H>` in
+   `siros-zkp-catalogues` for a new credential capability. Register it with
+   `ZkpReq::from_catalogue` or `register` and give the registry to
+   `Oid4vpFlow::with_zkp`. The same installation controls metadata, matching and
+   presentation. Ambiguous ownership and duplicate system IDs fail closed.
+2. A catalogue declares the systems and proof backends it supports. For a new
+   circuit, add its system, applicability rules and artifact pin to its catalogue.
+   Register the matching prover and verifier readers together as a `Provider<R>`.
+   `Providers<R>` dispatches both operations using the selected system and backend.
+   Bundled and externally loaded archives use the same pin checks.
+3. Use `Zkp::with_systems` to restrict the registered providers to specific IDs.
+   The [browser API](browser/how-to/present-with-zero-knowledge-proofs.md)
+   passes the wallet's configured IDs to this same constructor.
+   The [independent catalogue test](../crates/engine-oid4vp/tests/catalogues.rs)
+   shows how to plug another capability into both wallet phases.
+
+For the experimental Longfellow v2 build, set
+`ZKP_V2_KIT=/path/to/nym-auth-v2 make check-zkp`. Python 3.11+ stages the pinned
+kit under the ignored `proving-v2/`, linking the same Rust sources with the kit's
+local runtime. The resulting `target/zkp-v2/` also supports four opt-in systems
+(`NymAuthSystem::V2`). The fixed and item layouts each have a pseudonym circuit
+and an age-only circuit. The latter takes a single `age_check` assertion without
+a return handle, verifier input or pseudonym. The seed remains required.
+
+The default build has no dependency on that kit. Select v2 IDs explicitly at
+both ends. The wallet advertises only the configured IDs. The browser package
+accepts compiled system IDs and loads circuit data separately.
+
+## Flow
 
 ```
 Wallet (the plan)                                   host                  prover (a backend)
@@ -66,17 +127,15 @@ Answer::new(pair, usable, secret_seed)
 Prepared::new(answer, &NymAuthRequest)
   → data_to_sign                                 →  sign(kid, "ES256", data)
 job(device_signature) → ProofJob                 ─────────────────────────→  prove(job)
-assemble(ProofOutput)                            ←─────────────────────────  zk_proof, pseudonym
+assemble(ProofOutput)                            ←─────────────────────────  zk_proof, optional pseudonym
   → ZkpPresentation, vp_token
 
 Verifier: verify(query, client_metadata, session, presentation, now, tolerance,
                  trust_anchors, ProofVerifier<NymAuthSystem>) → system, results
 ```
 
-`Answer::new` refuses an attestation usable for another query and panics on one tested at
-another date, a bug of the caller; `job` verifies the device signature under the MSO's device
-key, and `assemble` accepts only the catalogue's pseudonym and a `zk_proof` of the backend's
-length.
+`job` verifies the device signature under the MSO's device key. The presenter
+checks the selected system's proof and pseudonym requirements before assembly.
 
 ## The prover interface
 
@@ -94,7 +153,9 @@ pub trait Prover<R: Rulebook + ?Sized> {
     fn prove(&self, job: &ProofJob<R>) -> Result<ProofOutput, ProverFailure>;
 }
 pub trait ProofVerifier<S> {
-    fn verify(&self, statement: &Statement<S>, pseudonym: &[u8; 32], zk_proof: &[u8])
+    fn verify(&self, statement: &Statement<S>, pseudonym: &PseudonymValue, zk_proof: &ZkProof)
+        -> Result<(), ProofFailure>;
+    fn verify_age(&self, statement: &Statement<S>, zk_proof: &ZkProof)
         -> Result<(), ProofFailure>;
 }
 ```
@@ -121,8 +182,8 @@ tag. The Wallet and the Verifier build it independently; equal statements are th
 | `challenge_digest` | e2 | signature slots 3–258 | values 5, 6 |
 
 **Output: `ProofOutput`.** `zk_proof` in the backend's format (Vega: exactly 96,079 bytes) and
-the 32-byte pseudonym the proof establishes. The presenter writes `Proof.inputs`
-(`issuer_key_set`, `proof_time`) from the statement; the prover returns only these two values.
+the 32-byte pseudonym when requested. Age-only systems omit the pseudonym.
+The presenter writes `Proof.inputs` (`issuer_key_set`, `proof_time`) from the statement.
 
 **Failures.** `ProverFailure`: `CredentialForm` (the system's `credential_form` code: the
 credential lies outside the form of Section 2), `Cancelled`, `Unavailable`, `Failed`.

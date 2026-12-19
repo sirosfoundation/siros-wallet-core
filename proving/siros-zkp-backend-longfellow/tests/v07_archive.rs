@@ -203,3 +203,45 @@ fn a_flipped_entry_is_refused() {
         );
     }
 }
+
+/// The v2 kit reuses v1's filenames for the two pseudonym archives. The
+/// compiled system pin, never a filename or a shared layout, decides the loader.
+#[cfg(feature = "v2")]
+#[test]
+fn v2_loaders_reject_v1_and_other_v2_profiles() {
+    use siros_zkp_backend_longfellow::v2;
+    use siros_zkp_catalogues::system::NymAuthSystem::{
+        LongfellowV07, LongfellowV07Item, LongfellowV2, LongfellowV2Age, LongfellowV2Item,
+        LongfellowV2ItemAge,
+    };
+
+    for (profile, directory) in [
+        (LongfellowV07, "longfellow-v07"),
+        (LongfellowV07Item, "longfellow-v07-item"),
+        (LongfellowV2, "longfellow-v2"),
+        (LongfellowV2Item, "longfellow-v2-item"),
+        (LongfellowV2Age, "longfellow-v2-age"),
+        (LongfellowV2ItemAge, "longfellow-v2-item-age"),
+    ] {
+        let pin = &profile.circuit_artifact().compressed;
+        let archive = Pinned::check(pin, artifact(&format!("{directory}/{}", pin.name))).unwrap();
+        for (requested, refusal) in [
+            (LongfellowV2, v2::V07Prover::load(&archive).err()),
+            (LongfellowV2Item, v2::V07ItemProver::load(&archive).err()),
+            (LongfellowV2Age, v2::V07AgeProver::load(&archive).err()),
+            (
+                LongfellowV2ItemAge,
+                v2::V07ItemAgeProver::load(&archive).err(),
+            ),
+        ] {
+            if requested == profile {
+                assert!(refusal.is_none(), "{requested:?}");
+            } else {
+                assert!(
+                    matches!(refusal, Some(v2::ArtifactError::Pin(_))),
+                    "{requested:?} loaded {profile:?}"
+                );
+            }
+        }
+    }
+}

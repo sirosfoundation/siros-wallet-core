@@ -192,6 +192,20 @@ pub async fn try_request(
     Run,
     Result<wmp_core::methods::FlowStartResult, wmp_core::handler::HandlerError>,
 ) {
+    try_with_catalogues(log, host, vector, request, None).await
+}
+
+/// Run the host's configured proof catalogues, or the default published profile.
+pub async fn try_with_catalogues(
+    log: Arc<Log>,
+    host: WalletHost,
+    vector: &Vector,
+    request: String,
+    zkp: Option<siros_zkp_catalogues::plugin::ZkpReq<engine_oid4vp::EngineHost>>,
+) -> (
+    Run,
+    Result<wmp_core::methods::FlowStartResult, wmp_core::handler::HandlerError>,
+) {
     let sink = Arc::new(Sink::default());
     let http = Arc::new(Http::new(
         Arc::clone(&log),
@@ -212,9 +226,12 @@ pub async fn try_request(
         engine_ports::RegistrationPolicyMode::Notify,
         vector.proof_time().unix(),
     );
-    let result = flow(Arc::new(Trust::permitting(Arc::clone(&log))))
-        .start_flow(&ctx, &start(json!(link(SAN))))
-        .await;
+    let handler = flow(Arc::new(Trust::permitting(Arc::clone(&log))));
+    let handler = match zkp {
+        Some(zkp) => handler.with_zkp(zkp),
+        None => handler,
+    };
+    let result = handler.start_flow(&ctx, &start(json!(link(SAN)))).await;
     (
         Run {
             log,

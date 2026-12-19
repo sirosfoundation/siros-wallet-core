@@ -68,7 +68,7 @@ use siros_openid4vp::wallet::{DerCertificate, Holder};
 use siros_syntax::Keyed;
 use siros_trust::{ChainError, IssuerChain, IssuerFacts, StoreType, TrustStore};
 use siros_wallet_state::WalletState;
-use siros_zkp_catalogues::plugin as nym_auth;
+use siros_zkp_catalogues::plugin as zkp;
 
 /// The Credential Format Identifiers of OpenID4VP 1.0 B.3, B.2 and `zkp_req` §2.
 const SD_JWT_VC: &str = "dc+sd-jwt";
@@ -278,7 +278,7 @@ pub enum ProjectionError {
         credential: String,
         /// The plug-in's refusal.
         #[source]
-        cause: nym_auth::RegistrationError,
+        cause: zkp::RegistrationError,
     },
     /// A certificate of the issuer chain does not parse (RFC 5280).
     #[error("credential {credential}: {cause}")]
@@ -346,6 +346,7 @@ pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projec
             let format = format.as_str();
             let key = entry.key_id().is_some();
             Registration::of(registered(
+                default_proof_view,
                 &id,
                 format,
                 entry.data().as_str(),
@@ -391,7 +392,36 @@ pub fn register(
     resolved: &Resolved<'_>,
     provisioned: Provisioned<'_>,
 ) -> Option<Registration> {
+    register_with(credential, resolved, provisioned, default_proof_view)
+}
+
+/// Register a stored credential using the same installed catalogues as the
+/// presentation handler. A conflicting registration leaves the credential unusable.
+pub fn register_with_zkp<H>(
+    credential: &StoreCredential,
+    resolved: &Resolved<'_>,
+    provisioned: Provisioned<'_>,
+    catalogues: &zkp::ZkpReq<H>,
+) -> Option<Registration> {
+    register_with(credential, resolved, provisioned, |mdoc| {
+        catalogues.register_mdoc(mdoc)
+    })
+}
+
+type ProofView = Result<Option<zkp::Registered>, zkp::RegistrationError>;
+
+fn default_proof_view(mdoc: &StoredMdoc) -> ProofView {
+    Ok(zkp::Registered::from_mdoc(mdoc))
+}
+
+fn register_with(
+    credential: &StoreCredential,
+    resolved: &Resolved<'_>,
+    provisioned: Provisioned<'_>,
+    proof_view: impl FnOnce(&StoredMdoc) -> ProofView,
+) -> Option<Registration> {
     Registration::of(registered(
+        proof_view,
         &credential.store_id,
         &credential.format,
         &credential.data,
@@ -404,6 +434,7 @@ pub fn register(
 /// The credential `id` as its format's plug-in registers it, `None` for a format the core holds
 /// no plug-in for. `key`: the host holds the key the credential binds.
 fn registered(
+    proof_view: impl FnOnce(&StoredMdoc) -> ProofView,
     id: &str,
     format: &str,
     data: &str,
@@ -413,7 +444,7 @@ fn registered(
 ) -> Result<Option<Forms>, ProjectionError> {
     let registration = match format {
         SD_JWT_VC | "vc+sd-jwt" => sd_jwt(id, data, resolved)?,
-        MSO_MDOC => mdoc(id, data, resolved)?,
+        MSO_MDOC => mdoc(id, data, resolved, proof_view)?,
         ZKP_REQ => {
             return Err(ProjectionError::StoredAsZkpReq {
                 credential: id.to_owned(),
@@ -618,7 +649,12 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
 /// VC's Type Metadata and `extends` belong to no mdoc. The `zkp_req` view holds the docType
 /// alone, so the display metadata registers with the `mso_mdoc` form, and a credential of the
 /// nym_auth `docType` takes none.
-fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, ProjectionError> {
+fn mdoc(
+    id: &str,
+    data: &str,
+    resolved: &Resolved<'_>,
+    proof_view: impl FnOnce(&StoredMdoc) -> ProofView,
+) -> Result<Parts, ProjectionError> {
     let misplaced = |member: &'static str| ProjectionError::Resolved {
         credential: id.to_owned(),
         member,
@@ -640,12 +676,12 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
         Some(validity.valid_until().seconds() as f64),
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
-    let (form, zkp_req) = match nym_auth::Registered::of(data) {
-        Ok(nym) if nym.registers_in_own_format() => (
+    let (form, zkp_req) = match proof_view(&stored) {
+        Ok(Some(proof)) if proof.registers_in_own_format() => (
             own_mdoc(id, data, resolved, &stored)?,
-            Some(nym_form(&nym, &stored)),
+            Some(proof_form(&proof, &stored)),
         ),
-        Ok(nym) => {
+        Ok(Some(proof)) => {
             let displayed = [
                 ("issuer_display", resolved.issuer_display),
                 ("configuration", resolved.configuration),
@@ -655,14 +691,12 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
                 return Err(ProjectionError::Resolved {
                     credential: id.to_owned(),
                     member,
-                    cause: "display metadata, given for a nym_auth credential".to_owned(),
+                    cause: "display metadata, given for a proof-only credential".to_owned(),
                 });
             }
-            (nym_form(&nym, &stored), None)
+            (proof_form(&proof, &stored), None)
         }
-        Err(nym_auth::RegistrationError::NoLayout) => {
-            (own_mdoc(id, data, resolved, &stored)?, None)
-        }
+        Ok(None) => (own_mdoc(id, data, resolved, &stored)?, None),
         Err(cause) => {
             return Err(ProjectionError::NymAuth {
                 credential: id.to_owned(),
@@ -775,15 +809,14 @@ fn own_mdoc(
     })
 }
 
-/// The `zkp_req` plug-in's registration of a nym_auth credential. Its presentation asks an ES256
-/// signature of the MSO's device key (nym_auth rulebook, "Device binding").
-fn nym_form(nym: &nym_auth::Registered, stored: &StoredMdoc) -> Form {
+/// The catalogue selects the algorithm for the registered mdoc's device key.
+fn proof_form(proof: &zkp::Registered, stored: &StoredMdoc) -> Form {
     Form {
         format: ZKP_REQ,
-        view: nym.view().as_bytes().to_vec(),
-        documents: vec![(nym_auth::DOCUMENT, nym.document().as_bytes().to_vec())],
+        view: proof.view().as_bytes().to_vec(),
+        documents: vec![(zkp::DOCUMENT, proof.document().as_bytes().to_vec())],
         signs: Some(Signs {
-            alg: "ES256".to_owned(),
+            alg: proof.algorithm().to_owned(),
             key: HolderKey::Cose(stored.mso().device_key().encoded().to_vec()),
         }),
     }

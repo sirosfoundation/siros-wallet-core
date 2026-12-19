@@ -34,7 +34,8 @@
 )]
 #![cfg_attr(
     feature = "request",
-    doc = "| [`wire`] | A prover's job and its answer, as bytes a prover in another process reads | System rulebooks, Sections 3, 5, 7 |"
+    doc = "| [`Zkp`], [`standalone`] | Native credential checks, proving and verification using registered providers | `zkp_req`, Sections 1, 3, 4 |
+| [`wire`] | A prover's job and its answer, as bytes a prover in another process reads | System rulebooks, Sections 3, 5, 7 |"
 )]
 #![cfg_attr(
     feature = "request",
@@ -81,6 +82,7 @@ siros_explain::scope!("zkp");
 
 pub mod age;
 pub mod artifact;
+pub mod capability;
 pub mod catalogue;
 pub mod curve;
 pub mod date;
@@ -107,6 +109,8 @@ pub mod plugin;
 pub mod presenter;
 #[cfg(feature = "credential")]
 pub mod prover;
+#[cfg(feature = "credential")]
+pub mod providers;
 #[cfg(feature = "request")]
 pub mod registry;
 #[cfg(feature = "request")]
@@ -115,10 +119,16 @@ pub mod request;
 pub mod request_object;
 #[cfg(feature = "credential")]
 pub mod rulebook;
+#[cfg(feature = "request")]
+pub mod standalone;
 #[cfg(feature = "credential")]
 pub mod verify;
 #[cfg(feature = "request")]
 pub mod wire;
+#[cfg(feature = "request")]
+mod zkp;
+#[cfg(feature = "request")]
+pub use zkp::Zkp;
 
 #[cfg(feature = "test-fixtures")]
 pub mod testing;

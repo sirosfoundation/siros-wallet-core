@@ -43,6 +43,8 @@ pub use arrive::StartError;
 pub use decryption::EngineRequestDecryption;
 pub use dispatch::Oid4vpFlow;
 pub use haip::EngineHaip;
+pub use host::EngineHost;
 pub use registry::BuildError;
+pub use siros_zkp_catalogues::plugin::ZkpReq;
 pub use trust::{PdpTrust, TrustAnswer, TrustService};
 pub use wallet::WalletError;

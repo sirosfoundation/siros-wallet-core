@@ -1,7 +1,7 @@
 [package]
 name = "siros-zkp-req-wasm"
 version = "0.11.0"
-description = "The zkp_req parts of the browser presenter: the Longfellow and Vega provers and the vp_token"
+description = "Web wallet bindings and optional circuit bundle for the native zkp_req holder and verifier"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,10 @@ rust-version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[features]
+# Embed checked circuit archives. Omit for a package with a host loader.
+bundled = []
 
 [dependencies]
 siros-openid4vp = { workspace = true, features = ["resolve"] }

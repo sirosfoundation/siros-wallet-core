@@ -4,9 +4,11 @@
 
 use std::sync::Arc;
 
+use crate::host::EngineHost;
 use engine_core::runtime::{FlowContext, FlowHandler};
 use engine_ports::{HostError, WalletParams};
 use siros_openid4vp::recourse::DcApiErrors;
+use siros_zkp_catalogues::plugin::ZkpReq;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::{
     FlowActionParams, FlowActionResult, FlowCancelParams, FlowCompleteParams, FlowErrorParams,
@@ -21,6 +23,7 @@ use crate::wallet::WalletData;
 pub struct Oid4vpFlow {
     trust: Option<Arc<dyn TrustService>>,
     dc_api_errors: DcApiErrors,
+    zkp: Option<ZkpReq<EngineHost>>,
 }
 
 impl Oid4vpFlow {
@@ -32,6 +35,18 @@ impl Oid4vpFlow {
         Self {
             trust,
             dc_api_errors: DcApiErrors::Respond,
+            zkp: None,
+        }
+    }
+
+    /// Install the wallet's catalogue configuration for request validation,
+    /// capability advertisement, consent and proof selection. Pass the same
+    /// configuration to [`engine_host_match::register_with_zkp`] at registration.
+    #[must_use]
+    pub fn with_zkp(self, zkp: ZkpReq<EngineHost>) -> Self {
+        Self {
+            zkp: Some(zkp),
+            ..self
         }
     }
 
@@ -74,10 +89,19 @@ impl FlowHandler for Oid4vpFlow {
                 HostError::Unsupported => flow_error("request_wallet unavailable"),
                 other => flow_error(other),
             })?;
-        let wallet = WalletData::of(answer, flow::now(ctx)?).map_err(flow_error)?;
+        let now = flow::now(ctx)?;
+        let wallet = WalletData::of(answer, now).map_err(flow_error)?;
+        let zkp = self
+            .zkp
+            .clone()
+            .map_or_else(ZkpReq::new, Ok)
+            .map_err(flow_error)?
+            .at(now)
+            .map_err(flow_error)?;
         let setup = Setup {
             trust,
             dc_api_errors: self.dc_api_errors,
+            zkp: &zkp,
         };
         flow::run(ctx, params, &setup, wallet).await
     }

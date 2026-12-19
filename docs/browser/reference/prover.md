@@ -5,6 +5,10 @@ of wasm-bindgen's `web` target, built from `proving/siros-zkp-req-wasm` in this 
 proves on one thread. The circuit artifacts come from the public nym_auth rulebook, which pins
 each one by its size and SHA-256.
 
+The [standalone package](../how-to/present-with-zero-knowledge-proofs.md) wraps these
+bindings with `createZkp`, a module worker, optional circuit loading, and the same Rust
+verifier as native callers. This reference covers the lower-level bindings.
+
 Bytes cross the module boundary as `Uint8Array`.
 
 ## Exports
@@ -13,7 +17,10 @@ Bytes cross the module boundary as `Uint8Array`.
 | --- | --- | --- |
 | `init` | default export, async function | Fetches and compiles the WebAssembly binary. |
 | `obtainProver` | async function | Obtains a system's circuit artifact, and loads its prover. |
-| `ZkpProvers` | class | Holds the loaded provers, and answers the engine's `prove` ask. |
+| `availablePlugins`, `defaultPlugins` | functions | List compiled and default system IDs. |
+| `circuitFile`, `circuitSize`, `hasBundle` | functions | Describe the expected archive and whether the package embeds it. |
+| `ZkpProvers` | class | Holds shared prover and verifier archives through `loadCircuit` and answers engine proof jobs. |
+| `PreparedProof`, `PendingVerification` | classes | Prepare the approved query or inspect the presentation before loading the required system. Only successful verification returns trusted results. |
 | `jobSystem` | function | Names the system that a job of the engine's `prove` ask is for. |
 | `SystemProver` | class | One system's loaded prover. |
 | `ZkpPresenter` | class | The presentation steps, for [a page that builds the `zkp_req` presentation itself](../explanation.md#choose-how-your-wallet-uses-the-package). |
@@ -269,6 +276,9 @@ It throws with `kind` `host` and one of these codes:
 - `answer_not_serialized` for an answer that does not serialize.
 
 ## `credentialUsable(credential)`
+
+For a specific query, use [`canProve(request, credential)`](../how-to/present-with-zero-knowledge-proofs.md#3-prove-or-verify-without-the-engine).
+It also checks the selected option's assertions and the credential opening.
 
 ```ts
 declare function credentialUsable(credential: string): { usable: boolean; code: string };

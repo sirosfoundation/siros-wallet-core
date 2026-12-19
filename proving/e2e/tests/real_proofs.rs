@@ -83,7 +83,7 @@ fn prove(backend: &Backend<'_>, range: &str) -> Proved {
     let output = backend.prover.prove(&job).unwrap();
     assert_eq!(
         output.pseudonym,
-        PseudonymValue::new(expected_pseudonym(&SEED, CLIENT_ID))
+        Some(PseudonymValue::new(expected_pseudonym(&SEED, CLIENT_ID)))
     );
     Proved {
         presentation: prepared.assemble(&output).unwrap().encode().unwrap(),

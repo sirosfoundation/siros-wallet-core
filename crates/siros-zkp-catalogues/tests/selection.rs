@@ -29,7 +29,7 @@ enum Expected {
 
 #[test]
 fn the_layout_selects_the_system() {
-    // The Verifier lists every system; the v1 systems first.
+    // The Verifier lists the four original systems, v1 first.
     let formats = ZkpFormats::from_client_metadata(&json!({
         "jwks": {"keys": [encryption_jwk()]},
         "vp_formats_supported": {"zkp_req": {
@@ -149,7 +149,78 @@ fn the_default_shape_composes_the_decoy_layout_natively() {
     .unwrap();
     assert!(matches!(prepared, Prepared::Native(_)));
     assert_eq!(
-        prepared.pseudonym().as_bytes().as_slice(),
+        prepared.pseudonym().unwrap().as_bytes().as_slice(),
         vector.pseudonym()
     );
+}
+
+/// zkp_req §§1.3, 2.1. The chosen option is fixed before a circuit is chosen.
+/// A holder who approved the second option need never supply a pseudonym.
+#[test]
+fn holder_choice_beats_the_order_of_offered_circuits() {
+    use siros_zkp_catalogues::registry::{Presentation, Shape};
+    use siros_zkp_catalogues::testing::{read_query, v07::item_vectors};
+    use siros_zkp_req::ZkpReqQuery;
+
+    let [fixed, ..] = vectors();
+    let [_, _, pid] = item_vectors();
+    for (vector, age) in [
+        (fixed.v2(), NymAuthSystem::LongfellowV2Age),
+        (pid.v2(), NymAuthSystem::LongfellowV2ItemAge),
+    ] {
+        let mut query = vector.query(Some("16+"));
+        query["_req_sets"] = json!([[0, 1], [1]]);
+        let query = read_query(&query, |q| ZkpReqQuery::parse(q).unwrap()).unwrap();
+        let mdoc = StoredMdoc::parse(&vector.data()).unwrap();
+        let read = Presentation::read(Shape::DEFAULT, &mdoc, query).unwrap();
+        for systems in [[vector.system(), age], [age, vector.system()]] {
+            let metadata = json!({"vp_formats_supported": {"zkp_req": {
+                "system_id_values": systems.map(|system| system.id().as_str().to_owned()),
+                "proof_backend_values": [
+                    "longfellow-libzk-v2-compact-experimental",
+                    "longfellow-libzk-v2-experimental"
+                ]
+            }}});
+            let offered = ZkpFormats::from_client_metadata(&metadata).unwrap();
+            assert_eq!(read.select(&offered, Some(0)).unwrap(), vector.system());
+            assert_eq!(read.select(&offered, Some(1)).unwrap(), age);
+            assert!(read.select(&offered, Some(2)).is_err());
+            // A verifier offering a circuit cannot add it to the wallet.
+            assert!(read
+                .select_in(&offered, Some(1), &NymAuthSystem::STABLE)
+                .is_err());
+            assert!(read
+                .select_in(&offered, Some(1), &[vector.system()])
+                .is_err());
+            assert!(read.select_in(&offered, Some(0), &[age]).is_err());
+            assert_eq!(read.select_in(&offered, Some(1), &[age]).unwrap(), age);
+        }
+        let no_age = ZkpFormats::from_client_metadata(&vector.client_metadata()).unwrap();
+        assert!(read.select(&no_age, Some(1)).is_err());
+    }
+}
+
+/// Both v1 implementations require a pseudonym. Selecting them must respect
+/// the holder's choice even when the verifier also offered a usable option.
+#[test]
+fn v1_cannot_answer_an_age_only_choice() {
+    use siros_zkp_catalogues::registry::{Presentation, Refusal, Shape};
+    use siros_zkp_catalogues::testing::{client_metadata, query, read_query};
+    use siros_zkp_req::ZkpReqQuery;
+
+    let issuer = Issuer::root(0x11, "Test Document Signer");
+    let mdoc = StoredMdoc::parse(&issue(&issuer, &Spec::default())).unwrap();
+    let mut request = query(Some("18+"), true);
+    request["_req_sets"] = json!([[0, 1], [1]]);
+    let query = read_query(&request, |q| ZkpReqQuery::parse(q).unwrap()).unwrap();
+    let offered = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
+    for shape in [Shape::Config, Shape::Native] {
+        let read = Presentation::read(shape, &mdoc, query.clone()).unwrap();
+        for system in [NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1] {
+            let select = |option| read.select_in(&offered, option, &[system]);
+            assert_eq!(select(None).unwrap(), system);
+            assert_eq!(select(Some(0)).unwrap(), system);
+            assert!(matches!(select(Some(1)), Err(Refusal::NoUsablePair)));
+        }
+    }
 }

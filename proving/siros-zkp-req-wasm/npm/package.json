@@ -1,0 +1,9 @@
+{
+  "name": "@sirosfoundation/zkp-req",
+  "version": "0.11.0",
+  "private": true,
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": "./index.js",
+  "license": "BSD-2-Clause"
+}

@@ -46,7 +46,7 @@ const _: () = assert!(COUNTED - ELEMENT_IDENTIFIER.len() + 1 == STARTS);
 /// u_0 … u_175, then w_0 … w_175, for the buffer `buffer` of I_b, its length `len` = L_b and the
 /// offset `q_b` of `'elementIdentifier'` (Section 7.1, group H14):
 ///
-/// - ρ(t) has the bits of 𝔅_b[t] at x^0 … x^7, and x^8 when t ≥ L_b;
+/// - ρ(t) has the bits of `𝔅_b[t]` at x^0 … x^7, and x^8 when t ≥ L_b;
 /// - Δ_1(d) = Σ (ρ(d + k) + λ_k)·x^(9k) for k = 0 … 13;
 /// - Δ_2(d) = Σ (ρ(d + 14 + k) + λ_(14+k))·x^(9k) for k = 0 … 2;
 /// - v(d) = x^(q_b − 16·⌊d/16⌋) + x^(d mod 16), a negative power being the inverse of the

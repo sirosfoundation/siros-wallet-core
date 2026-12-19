@@ -51,31 +51,32 @@ fn files(directory: &Path) -> CircuitFiles {
 #[test]
 fn a_flipped_file_is_evicted_and_the_pinned_file_obtained() {
     let pin = &NymAuthSystem::LongfellowV07.circuit_artifact().compressed;
+    let key = format!("{SHA256}-{NAME}");
     let file = fetched();
     let mut flipped = file.clone();
     flipped[BYTES / 2] ^= 0x01;
     let stored = empty("circuit_files_stored");
     let mirror = empty("circuit_files_mirror");
 
-    fs::write(stored.join(NAME), &flipped).unwrap();
+    fs::write(stored.join(&key), &flipped).unwrap();
     let alone = Sources::new(Some(files(&stored)), Vec::<CircuitFiles>::new());
     assert_eq!(alone.obtain_now(pin), Err(Unobtained::Pin));
-    assert!(!stored.join(NAME).exists(), "the flipped copy is evicted");
+    assert!(!stored.join(&key).exists(), "the flipped copy is evicted");
 
-    fs::write(stored.join(NAME), &file[..BYTES - 1]).unwrap();
+    fs::write(stored.join(&key), &file[..BYTES - 1]).unwrap();
     assert_eq!(
         alone.obtain_now(pin),
         Err(Unobtained::Size { len: BYTES - 1 })
     );
-    assert!(!stored.join(NAME).exists(), "the short copy is evicted");
+    assert!(!stored.join(&key).exists(), "the short copy is evicted");
 
-    fs::write(stored.join(NAME), &flipped).unwrap();
+    fs::write(stored.join(&key), &flipped).unwrap();
     fs::write(mirror.join(NAME), &file).unwrap();
     let both = Sources::new(Some(files(&stored)), vec![files(&mirror)]);
     let pinned = both.obtain_now(pin).unwrap();
     assert_eq!(pinned.bytes().len(), BYTES);
     assert_eq!(hex(&Sha256::digest(pinned.bytes())), SHA256);
-    let kept = fs::read(stored.join(NAME)).unwrap();
+    let kept = fs::read(stored.join(&key)).unwrap();
     assert_eq!(
         hex(&Sha256::digest(&kept)),
         SHA256,
@@ -88,4 +89,18 @@ fn a_flipped_file_is_evicted_and_the_pinned_file_obtained() {
         SHA256,
         "the kept copy reads back"
     );
+}
+
+/// A bundled artifact can keep its distribution name even when a host adds
+/// a system using the same name with a different pin (zkp_req §4.3).
+#[test]
+fn a_new_circuit_never_evicts_the_previous_bundle() {
+    let dir = empty("circuit_files_bundle");
+    let file = fetched();
+    fs::write(dir.join(NAME), &file).unwrap();
+    let source = Sources::new(Some(files(&dir)), Vec::<CircuitFiles>::new());
+    let v2 = &NymAuthSystem::LongfellowV2.circuit_artifact().compressed;
+    assert_eq!(source.obtain_now(v2), Err(Unobtained::Size { len: BYTES }));
+    let v1 = &NymAuthSystem::LongfellowV07.circuit_artifact().compressed;
+    assert_eq!(source.obtain_now(v1).unwrap().bytes(), file);
 }

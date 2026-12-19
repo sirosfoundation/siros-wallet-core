@@ -19,7 +19,7 @@ use siros_trust::{AdmittedIssuer, IssuerChain, TrustStore, Unadmitted};
 
 use super::query::{stored, Answering};
 use super::text::Unproved;
-use super::{caused, fault, NymHost, NymSecrets};
+use super::{caused, fault, ProofHost, ProofSecrets};
 use crate::date::DateTime;
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::presenter::{self, ProveError};
@@ -67,7 +67,7 @@ impl<'a> NymOption<'a> {
     /// clock (system rulebooks, Section 7, step 1). Its steps, in order:
     /// 1. the system the credential's layout selects;
     /// 2. the admission of its Document Signer for the query (N3);
-    /// 3. the seed from [`NymSecrets`], the session's transcript and `verifier_id`;
+    /// 3. the seed from [`ProofSecrets`], the session's transcript and `verifier_id`;
     /// 4. the chain: the credential's tests, the pair, the seed's opening, the assertions.
     ///
     /// `Err` holds the first step that fails.
@@ -75,7 +75,7 @@ impl<'a> NymOption<'a> {
     /// # Errors
     ///
     /// The credential no longer reads, or a module or the core's session broke its contract.
-    fn prepared<H: NymHost>(
+    fn prepared<H: ProofHost>(
         &self,
         session: &Session<'_>,
         host: &H,
@@ -84,7 +84,7 @@ impl<'a> NymOption<'a> {
         let credential = self.credential.credential();
         let read = self.answering.read();
         let mdoc = stored(credential)?;
-        let system = read.system(&mdoc).map_err(|unpaired| {
+        let system = read.system(&mdoc, self.option).map_err(|unpaired| {
             caused(
                 detail!(
                     "{id}: no system pairs with a credential phase 1 matched",
@@ -94,11 +94,12 @@ impl<'a> NymOption<'a> {
             )
         })?;
         let now = proof_time(host.get::<dyn host::Platform>().now())?;
-        let issuer = match admitted(read.query(), &mdoc, now)? {
+        let wallet = host.get::<dyn ProofSecrets>();
+        let issuer = match admitted(read.query(), &mdoc, wallet.issuer_trust_store(), now)? {
             Ok(issuer) => issuer,
             Err(unadmitted) => return Ok(Err(Unprepared::Unadmitted(unadmitted))),
         };
-        let seed = host.get::<dyn NymSecrets>().secret_seed(&credential.id)?;
+        let seed = wallet.secret_seed(&credential.id)?;
         let transcript = SessionTranscript::of(&Handover::of(session)?)
             .map_err(|e| caused(detail!("the session's SessionTranscript"), e))?;
         let session = presenter::Session {
@@ -129,7 +130,7 @@ impl<'a> NymOption<'a> {
     ///
     /// A fault: the core gave members or a route in the clear, or a step `revalidate` passed
     /// fails.
-    fn statement<H: NymHost>(
+    fn statement<H: ProofHost>(
         &self,
         members: &Members,
         session: &Session<'_>,
@@ -165,7 +166,7 @@ impl<'a> NymOption<'a> {
 }
 
 /// The proof time T: the platform's clock in whole seconds (system rulebooks, Section 3).
-fn proof_time(now: Timestamp) -> Result<DateTime, Fault> {
+pub(super) fn proof_time(now: Timestamp) -> Result<DateTime, Fault> {
     i64::try_from(now.0)
         .ok()
         .and_then(DateTime::from_unix)
@@ -178,9 +179,8 @@ fn proof_time(now: Timestamp) -> Result<DateTime, Fault> {
 }
 
 /// The admission of the credential's Document Signer for the query (N3). The query's
-/// `trusted_authorities` read the facts of the credential's `x5chain` at `now`. The trust store
-/// is empty, as `main`'s presenter has it. An `aki` authority admits by the chain alone. A store
-/// authority admits nothing here.
+/// `trusted_authorities` read the facts of the credential's `x5chain` at `now` against the
+/// wallet's current issuer trust store. An `aki` authority admits by the chain alone.
 ///
 /// # Errors
 ///
@@ -188,6 +188,7 @@ fn proof_time(now: Timestamp) -> Result<DateTime, Fault> {
 fn admitted(
     query: &Query<'_>,
     mdoc: &StoredMdoc,
+    store: Option<&TrustStore>,
     now: DateTime,
 ) -> Result<Result<AdmittedIssuer, Unadmitted>, Fault> {
     let x5chain = mdoc.issuer_auth().x5chain();
@@ -196,11 +197,19 @@ fn admitted(
         x5chain.certificates().skip(1).map(DerCertificate::as_bytes),
     )
     .map_err(|e| caused(detail!("the credential's x5chain"), e))?;
-    let store = TrustStore::parse("[]").map_err(|e| caused(detail!("the empty trust store"), e))?;
     let time = u64::try_from(now.unix())
         .map(Timestamp)
         .map_err(|e| caused(detail!("a proof time before 1970"), e))?;
-    Ok(AdmittedIssuer::resolve(query, Some(&chain), &store, time))
+    let empty;
+    let store = match store {
+        Some(store) => store,
+        None => {
+            empty =
+                TrustStore::parse("[]").map_err(|e| caused(detail!("the empty trust store"), e))?;
+            &empty
+        }
+    };
+    Ok(AdmittedIssuer::resolve(query, Some(&chain), store, time))
 }
 
 /// The step of [`AnsweredOption::present`] that the keystore's signature resumes (design
@@ -244,34 +253,25 @@ fn proved(prepared: &registry::Prepared, answer: &[u8]) -> Result<Presentation, 
     Ok(Presentation::cbor(item))
 }
 
-/// The error of a failed proof. A prover that made no proof or refused the credential gives
-/// `access_denied` (`zkp_req`, Section 5). A module or the chain that broke its contract gives a
-/// fault.
+/// The error of a failed proof: the Verifier's error ([`ProveError::error_code`]) for a proof
+/// that failed, or a fault for a module or the chain that broke its contract.
 fn unproved(error: ProveError) -> PresentError {
-    let device_binding = ZkpError::Credential(CredentialCode::DeviceBinding);
-    match error {
-        ProveError::Rejected(ref errors) if errors.contains(&device_binding) => caused(
-            detail!("the keystore's signature does not verify under the credential's device key"),
-            error,
-        )
-        .into(),
-        ProveError::Prover(_) | ProveError::Rejected(_) => PresentError::Failed {
+    if error.error_code().is_some() {
+        return PresentError::Failed {
             reason: Box::new(Unproved(error)),
-        },
-        ProveError::OtherQuery
-        | ProveError::ProofDate
-        | ProveError::NotUsable(_)
-        | ProveError::PseudonymMismatch
-        | ProveError::ZkProofLength
-        | ProveError::Encoding => caused(
-            detail!("the prover or the prepared statement broke its contract"),
-            error,
-        )
-        .into(),
+        };
     }
+    let device_binding = ZkpError::Credential(CredentialCode::DeviceBinding);
+    let detail = match &error {
+        ProveError::Rejected(errors) if errors.contains(&device_binding) => {
+            detail!("the keystore's signature does not verify under the credential's device key")
+        }
+        _ => detail!("the prover or the prepared statement broke its contract"),
+    };
+    caused(detail, error).into()
 }
 
-impl<H: NymHost> AnsweredOption<H> for NymOption<'_> {
+impl<H: ProofHost> AnsweredOption<H> for NymOption<'_> {
     fn option(&self) -> OptionIndex {
         self.option
     }

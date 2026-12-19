@@ -2195,10 +2195,8 @@ public struct EngineConfig {
      */
     public var maxConcurrentFlows: UInt64
     /**
-     * The presentation consent check's mode (`warn`, `enforce`,
-     * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. The empty value is warn; any other value
-     * fails the construction, as the Go engine refuses it at startup.
+     * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+     * The presentation core always validates the selected consent options.
      */
     public var consentCheck: String
 
@@ -2216,10 +2214,8 @@ public struct EngineConfig {
          * capability.
          */maxConcurrentFlows: UInt64, 
         /**
-         * The presentation consent check's mode (`warn`, `enforce`,
-         * `off`): how a match answer that does not fit the DCQL query it
-         * was sent is treated. The empty value is warn; any other value
-         * fails the construction, as the Go engine refuses it at startup.
+         * Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+         * The presentation core always validates the selected consent options.
          */consentCheck: String) {
         self.maxMessageSize = maxMessageSize
         self.defaultSessionTtlSecs = defaultSessionTtlSecs
@@ -4045,7 +4041,7 @@ public struct ProofJob {
      */
     public var cutoff: String?
     /**
-     * `verifier_input` of the `pseudonym` item, 32 bytes.
+     * `verifier_input` of the `pseudonym` item, 32 bytes. Empty for an SSC age-only proof.
      */
     public var verifierInput: Data
     /**
@@ -4096,7 +4092,7 @@ public struct ProofJob {
          * C, the latest birth date, `YYYY-MM-DD`; absent for the system's widest value.
          */cutoff: String?, 
         /**
-         * `verifier_input` of the `pseudonym` item, 32 bytes.
+         * `verifier_input` of the `pseudonym` item, 32 bytes. Empty for an SSC age-only proof.
          */verifierInput: Data, 
         /**
          * The SessionTranscript's CBOR (ISO/IEC 18013-5, 9.1.5.1).
@@ -7228,6 +7224,14 @@ public enum ProofAnswer {
          * Why.
          */refusal: ProverRefusal
     )
+    /**
+     * The SSC age-only proof, without a pseudonym.
+     */
+    case provedAge(
+        /**
+         * `zk_proof`.
+         */zkProof: Data
+    )
 }
 
 
@@ -7247,6 +7251,9 @@ public struct FfiConverterTypeProofAnswer: FfiConverterRustBuffer {
         case 2: return .refused(refusal: try FfiConverterTypeProverRefusal.read(from: &buf)
         )
         
+        case 3: return .provedAge(zkProof: try FfiConverterData.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -7264,6 +7271,11 @@ public struct FfiConverterTypeProofAnswer: FfiConverterRustBuffer {
         case let .refused(refusal):
             writeInt(&buf, Int32(2))
             FfiConverterTypeProverRefusal.write(refusal, into: &buf)
+            
+        
+        case let .provedAge(zkProof):
+            writeInt(&buf, Int32(3))
+            FfiConverterData.write(zkProof, into: &buf)
             
         }
     }
@@ -8171,7 +8183,9 @@ extension FfiConverterCallbackInterfaceCircuitDownload : FfiConverter {
 
 
 /**
- * The app's copies of circuit artifacts, in its bundle or its storage, by file name.
+ * The SDK calls `read` with the digest-prefixed cache key first. On a miss it
+ * tries the original filename for a bundled or pre-existing file. Different
+ * systems can share a filename, so writes and evictions use only the cache key.
  */
 public protocol CircuitFiles : AnyObject {
     
@@ -8186,7 +8200,8 @@ public protocol CircuitFiles : AnyObject {
     func keep(name: String, bytes: Data) throws 
     
     /**
-     * Removes the copy held under `name`: a copy that failed its pin.
+     * Removes the cached copy under `name` if present. Succeed if it is absent,
+     * including when a bundled file belongs to a different circuit.
      */
     func evict(name: String) throws 
     
@@ -9636,7 +9651,7 @@ extension FfiConverterCallbackInterfacePdp : FfiConverter {
 
 
 /**
- * The presentation core's asks: an optional second host, given to
+ * The four callbacks required for OpenID4VP, given to
  * [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
  * Each ask and each answer is JSON text in engine-ports' serde shape.
  * A host that gives this interface answers all four asks.
@@ -9914,10 +9929,8 @@ extension FfiConverterCallbackInterfacePresentationHost : FfiConverter {
  * The `zkp_req` format's asks: an optional third host, given to
  * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
  * beside the [`PresentationHost`]. Each ask and each answer is JSON text
- * in engine-ports' serde shape. An engine with it registers the `zkp_req`
- * format on the presentation core's path; an engine without it runs a
- * request with a `zkp_req` query on `main`'s path, through
- * [`Host::request_vp`].
+ * in engine-ports' serde shape. A proof request requires this interface.
+ * If it is absent, the request ends before consent or signing.
  */
 public protocol ProofHost : AnyObject {
     
@@ -10667,9 +10680,9 @@ public func uniffiForeignFutureHandleCountEngineAdapterSdk() -> Int {
 /**
  * The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
  *
- * The app's `files` answer first, then its `download`. A held copy that fails the pin is
- * evicted. A downloaded copy that matches is kept in `files`. The answer is the file's bytes,
- * for the app's prover of that system.
+ * The SDK tries the cache, then a bundled file on a cache miss, then `download`.
+ * It evicts invalid cache entries, leaves bundled files untouched and caches
+ * verified downloads. It returns the verified bytes to the app's prover.
  *
  * # Errors
  *
@@ -10705,6 +10718,11 @@ public func circuitArtifact(systemId: String, files: CircuitFiles?, download: Ci
  * - `issuance` (optional): the asks of a key attestation, a holder
  * commitment and auxiliary data. `None` answers each `Unsupported`.
  *
+ * Use this constructor for issuance and notifications. For OpenID4VP choose
+ * [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+ * `oid4vp` without a presentation host returns `-31006` with the reason
+ * `request_wallet unavailable` before the engine contacts the verifier.
+ *
  * # Errors
  *
  * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
@@ -10726,7 +10744,7 @@ public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp
  * Creates the engine as [`create_engine`] does, with `presentation`
  * answering the presentation core's asks: the wallet's credentials, the
  * core consent, the End-User's authentication and the act on a held
- * error. An engine without it runs every presentation on `main`'s path.
+ * error. The core matches credentials and builds every presentation.
  *
  * # Errors
  *
@@ -10874,13 +10892,13 @@ private var initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987) {
+    if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 24486) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 25425) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 5387) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146) {
@@ -10958,7 +10976,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep() != 1186) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 21699) {
+    if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 10777) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_sign() != 1394) {

@@ -10,32 +10,20 @@
 //! the fault types — is the reference's, so both paths refuse with the same values.
 
 use crate::date::DateTime;
-use serde_json::value::RawValue;
 use serde_json::Value;
-use siros_explain::Explain;
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType};
-use siros_openid4vp::cbor::Value as Cbor;
-use siros_openid4vp::host::Timestamp;
-use siros_openid4vp::request::{DcqlRule, Query as CredentialQuery};
-use siros_trust::IssuerChain;
-use siros_zkp_req::{
-    answered_option, InputName, ProofEnvelope, QueryOption, ZkProof, ZkpFormats, ZkpPresentation,
-    ZkpReqQuery,
-};
+use siros_mdoc::stored::DocType;
+use siros_zkp_req::{answered_option, QueryOption, ZkpPresentation};
 
-use crate::age::{Bounds, Unencodable};
-use crate::attestation::DocumentSigner;
-use crate::outcome::InvalidRequest;
-use crate::prover::{ProofVerifier, Statement};
+use crate::age::Bounds;
+use crate::prover::ProofVerifier;
 use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 use crate::verify::{
-    IssuerKeySetError, OwnQueryFault, ProofEncodingFault, ProofTimeError, Rejection, ResultsFault,
-    Verified, VerifyInput,
+    admit_signer, read_offer, CheckedProof, OwnQueryFault, Rejection, Verified, VerifyInput,
 };
 
 use super::features::Feature;
-use super::grammar::{PseudonymItem, Query, Read};
+use super::grammar::{Query, Read};
 use super::systems::{supports, SystemRef, SystemSpec};
 use super::Rulebook;
 
@@ -47,12 +35,9 @@ pub struct Checked<R: Rulebook + ?Sized> {
     pub(crate) query: Query<R>,
     pub(crate) option: QueryOption,
     pub(crate) spec: &'static SystemSpec<R::System>,
-    pub(crate) presentation: ZkpPresentation,
-    pub(crate) signer: DocumentSigner,
-    pub(crate) proof_time: DateTime,
+    proof: CheckedProof<R::System>,
     pub(crate) bounds: Bounds,
     pub(crate) pseudonym: PseudonymValue,
-    pub(crate) zk_proof: ZkProof,
 }
 
 impl<R: Rulebook + ?Sized> core::fmt::Debug for Checked<R> {
@@ -61,8 +46,7 @@ impl<R: Rulebook + ?Sized> core::fmt::Debug for Checked<R> {
             .field("query", &self.query)
             .field("option", &self.option)
             .field("spec", &self.spec)
-            .field("signer", &self.signer)
-            .field("proof_time", &self.proof_time)
+            .field("proof_time", &self.proof.proof_time)
             .field("bounds", &self.bounds)
             .finish_non_exhaustive()
     }
@@ -78,7 +62,13 @@ pub fn check_presentation<R: Rulebook + ?Sized>(
     client_metadata: &Value,
     presentation: &[u8],
 ) -> Result<Checked<R>, Rejection> {
-    let (query, formats) = own_query::<R>(query, client_metadata)?;
+    let (query, formats) = read_offer(query, client_metadata)?;
+    let query = match Query::<R>::read(query)
+        .map_err(|e| Rejection::Request(OwnQueryFault::Invalid(e.into())))?
+    {
+        Read::Query(query) => *query,
+        Read::OtherType => return Err(Rejection::Request(OwnQueryFault::OtherType)),
+    };
     let presentation = ZkpPresentation::decode(presentation).map_err(Rejection::Presentation)?;
     let (option, system) = answered_option(
         query.query(),
@@ -88,33 +78,30 @@ pub fn check_presentation<R: Rulebook + ?Sized>(
         |item| Feature::has_result(R::FEATURES, item.fn_id().as_str()),
     )
     .map_err(Rejection::Structure)?;
+    if !siros_zkp_req::System::proves_over(&system, query.query().credential_type()) {
+        return Err(Rejection::Request(OwnQueryFault::OtherType));
+    }
     let option = option.clone();
     let spec = system.spec();
-    let envelope = ProofEnvelope::decode(&presentation.proof)
-        .map_err(|e| encoding(ProofEncodingFault::Envelope(e)))?;
-    if !spec.admits_zk_proof(&envelope.zk_proof) {
-        return Err(encoding(ProofEncodingFault::ZkProofLength));
-    }
-    if envelope.inputs.len() != 2 {
-        return Err(encoding(ProofEncodingFault::Inputs));
-    }
-    let signer = issuer_certificate(input_of(&envelope, &R::issuer_key_set())?)?;
-    let proof_time = proof_time(input_of(&envelope, &R::proof_time_input())?)?;
-    let bounds = own_bounds::<R>(&query, &option, spec, proof_time)?;
+    let proof = CheckedProof::read(
+        spec.tag,
+        presentation,
+        &R::issuer_key_set(),
+        &R::proof_time_input(),
+        |zk| spec.admits_zk_proof(zk),
+    )?;
+    let bounds = own_bounds::<R>(&query, &option, spec, proof.proof_time)?;
     let pseudonym_item = query
         .option_pseudonym(&option)
         .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let pseudonym = pseudonym_result(pseudonym_item, &presentation)?;
+    let pseudonym = proof.pseudonym(pseudonym_item.ret)?;
     Ok(Checked {
         query,
         option,
         spec,
-        presentation,
-        signer,
-        proof_time,
+        proof,
         bounds,
         pseudonym,
-        zk_proof: envelope.zk_proof,
     })
 }
 
@@ -131,125 +118,22 @@ pub fn verify<R: Rulebook + ?Sized>(
     verifier: &dyn ProofVerifier<R::System>,
 ) -> Result<Verified<R::System>, Rejection> {
     let checked = check_presentation::<R>(input.query, input.client_metadata, input.presentation)?;
-    if !input.tolerance.admits(input.now, checked.proof_time) {
-        return Err(Rejection::ProofTime(ProofTimeError::Tolerance));
-    }
-    let chain = IssuerChain::new(checked.signer.certificate().clone(), Vec::new());
-    let now = u64::try_from(input.now.unix())
-        .map(Timestamp)
-        .map_err(|_| Rejection::Clock)?;
-    chain
-        .validate_path(input.trust_anchors, now)
-        .map(drop)
-        .map_err(|refusal| Rejection::IssuerKeySet(IssuerKeySetError::Untrusted(refusal)))?;
-    let (earliest, cutoff) = checked
-        .bounds
-        .dates()
-        .map_err(|Unencodable| Rejection::Unsupported(Unsupported::AgeBounds))?;
-    let pseudonym_item = checked
+    checked.proof.admit(input.now, input.tolerance, |signer| {
+        admit_signer(signer, input.now, input.trust_anchors)
+    })?;
+    let item = checked
         .query
         .option_pseudonym(&checked.option)
         .ok_or(Rejection::Unsupported(Unsupported::NoPseudonym))?;
-    let session_transcript = input.session.transcript.clone();
-    let challenge_digest = device_signing_input(
-        &session_transcript,
-        &DocType::new(R::DOCTYPE),
-        &DeviceNameSpaces::empty(),
+    let binding = R::verifier_input(item.pseudonym, &input.session.verifier_id);
+    checked.proof.verify(
+        input.session,
+        DocType::new(R::DOCTYPE),
+        checked.bounds,
+        checked.option.req_set(),
+        Some((binding, checked.pseudonym)),
+        verifier,
     )
-    .map_err(|_| Rejection::Transcript)?
-    .digest();
-    let statement = Statement {
-        system: checked.spec.tag,
-        proof_backend: checked.presentation.proof_backend.clone(),
-        issuer: checked.signer.clone(),
-        proof_time: checked.proof_time,
-        earliest,
-        cutoff,
-        verifier_input: R::verifier_input(pseudonym_item.pseudonym, &input.session.verifier_id),
-        session_transcript,
-        challenge_digest,
-    };
-    verifier
-        .verify(&statement, &checked.pseudonym, &checked.zk_proof)
-        .map_err(Rejection::Proof)?;
-    Ok(Verified {
-        system: checked.spec.tag,
-        proof_backend: checked.presentation.proof_backend,
-        req_set: checked.option.req_set(),
-        results: checked.presentation.results,
-        issuer: checked.signer,
-        proof_time: checked.proof_time,
-    })
-}
-
-fn encoding(fault: ProofEncodingFault) -> Rejection {
-    Rejection::ProofEncoding(fault)
-}
-
-/// The Verifier's own query and the formats it offered.
-fn own_query<R: Rulebook + ?Sized>(
-    query: &Value,
-    client_metadata: &Value,
-) -> Result<(Query<R>, ZkpFormats), Rejection> {
-    let invalid = |rule: InvalidRequest| Rejection::Request(OwnQueryFault::Invalid(rule));
-    let refused = |id| Rejection::Request(OwnQueryFault::Dcql(id));
-    let dcql = RawValue::from_string(serde_json::json!({ "credentials": [query] }).to_string())
-        .map_err(|e| refused(DcqlRule::QueryNotObject(e.into()).id()))?;
-    let queries =
-        CredentialQuery::read_all(&dcql).map_err(|refusal| refused(refusal.rule().id()))?;
-    let query = queries
-        .first()
-        .ok_or_else(|| refused(DcqlRule::Credentials.id()))?;
-    let parsed = ZkpReqQuery::parse(query).map_err(|r| invalid(r.into()))?;
-    let formats =
-        ZkpFormats::from_client_metadata(client_metadata).map_err(|r| invalid(r.into()))?;
-    let query = match Query::<R>::read(parsed).map_err(|r| invalid(r.into()))? {
-        Read::Query(query) => *query,
-        Read::OtherType => return Err(Rejection::Request(OwnQueryFault::OtherType)),
-    };
-    Ok((query, formats))
-}
-
-/// The input `name` of `Proof.inputs`.
-fn input_of<'e>(envelope: &'e ProofEnvelope, name: &InputName) -> Result<&'e Cbor, Rejection> {
-    envelope
-        .inputs
-        .iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v)
-        .ok_or_else(|| encoding(ProofEncodingFault::InputMissing(name.clone())))
-}
-
-/// `issuer_key_set`: `[ bstr ]`, exactly one DER certificate with a P-256 key.
-fn issuer_certificate(value: &Cbor) -> Result<DocumentSigner, Rejection> {
-    let Cbor::Array(set) = value else {
-        return Err(encoding(ProofEncodingFault::IssuerKeySet));
-    };
-    let ders = set
-        .iter()
-        .map(|c| match c {
-            Cbor::Bytes(der) => Ok(der),
-            _ => Err(encoding(ProofEncodingFault::IssuerKeySet)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let [der] = ders.as_slice() else {
-        return Err(Rejection::IssuerKeySet(IssuerKeySetError::Count(
-            ders.len(),
-        )));
-    };
-    DocumentSigner::parse(der)
-        .map_err(|e| Rejection::IssuerKeySet(IssuerKeySetError::Certificate(e)))
-}
-
-/// `proof_time`: `tdate`, exactly 20 characters `YYYY-MM-DDThh:mm:ssZ`.
-fn proof_time(value: &Cbor) -> Result<DateTime, Rejection> {
-    let Cbor::Tag(0, text) = value else {
-        return Err(encoding(ProofEncodingFault::ProofTime));
-    };
-    let Cbor::Text(text) = text.as_ref() else {
-        return Err(encoding(ProofEncodingFault::ProofTime));
-    };
-    DateTime::parse(text).ok_or(Rejection::ProofTime(ProofTimeError::Malformed))
 }
 
 /// E and C of the Verifier's own option at the proof date, which the system must support.
@@ -267,22 +151,4 @@ fn own_bounds<R: Rulebook + ?Sized>(
     )
     .map_err(Rejection::Unsupported)?;
     Ok(bounds)
-}
-
-/// The pseudonym of `results`: a 32-byte `bstr` under the `pseudonym` item's handle.
-fn pseudonym_result(
-    item: PseudonymItem<'_>,
-    presentation: &ZkpPresentation,
-) -> Result<PseudonymValue, Rejection> {
-    let value = presentation
-        .results
-        .iter()
-        .find(|(k, _)| k.as_str() == item.ret.as_str())
-        .map(|(_, v)| v)
-        .ok_or(Rejection::Results(ResultsFault::Absent))?;
-    let Cbor::Bytes(bytes) = value else {
-        return Err(Rejection::Results(ResultsFault::NotBytes));
-    };
-    PseudonymValue::try_from(bytes.as_slice())
-        .map_err(|e| Rejection::Results(ResultsFault::Length(e)))
 }

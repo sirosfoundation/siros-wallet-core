@@ -521,16 +521,21 @@ fn the_readdit_values_agree() {
         let reference_name = match system {
             NymAuthSystem::LongfellowV1 => "longfellow",
             NymAuthSystem::VegaV1 => "vega",
-            NymAuthSystem::LongfellowV07 | NymAuthSystem::LongfellowV07Item => {
+            NymAuthSystem::LongfellowV07
+            | NymAuthSystem::LongfellowV07Item
+            | NymAuthSystem::LongfellowV2
+            | NymAuthSystem::LongfellowV2Item
+            | NymAuthSystem::LongfellowV2Age
+            | NymAuthSystem::LongfellowV2ItemAge => {
                 panic!("the config shape reads the v1 items alone")
             }
         };
         let output = ProofOutput {
             zk_proof: siros_zkp_req::ZkProof::new(vec![7; system.zk_proof_len().unwrap_or(64)]),
-            pseudonym: PseudonymValue::try_from(
-                hex(&facts[reference_name]["pseudonym"]).as_slice(),
-            )
-            .unwrap(),
+            pseudonym: Some(
+                PseudonymValue::try_from(hex(&facts[reference_name]["pseudonym"]).as_slice())
+                    .unwrap(),
+            ),
         };
         config.assemble(&output).unwrap();
     }
@@ -729,7 +734,7 @@ fn the_refusal_rules_agree() {
     );
     let wrong_pseudonym = ProofOutput {
         zk_proof: siros_zkp_req::ZkProof::new(vec![0; 64]),
-        pseudonym: PseudonymValue::new([0xaa; 32]),
+        pseudonym: Some(PseudonymValue::new([0xaa; 32])),
     };
     assert_eq!(
         config.assemble(&wrong_pseudonym).unwrap_err(),
@@ -742,7 +747,7 @@ fn the_refusal_rules_agree() {
     let config = config_prepared(NymAuthSystem::VegaV1, &query, &data, &SEED);
     let bad_length = ProofOutput {
         zk_proof: siros_zkp_req::ZkProof::new(vec![0; 64]),
-        pseudonym: PseudonymValue::new(expected_pseudonym(&SEED, CLIENT_ID)),
+        pseudonym: Some(PseudonymValue::new(expected_pseudonym(&SEED, CLIENT_ID))),
     };
     assert_eq!(
         config.assemble(&bad_length).unwrap_err(),

@@ -197,7 +197,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
                 "{system:?}"
             );
             assert_eq!(
-                config.pseudonym().as_bytes(),
+                config.pseudonym().unwrap().as_bytes(),
                 &expected_pseudonym(&SEED, CLIENT_ID),
                 "{system:?}"
             );

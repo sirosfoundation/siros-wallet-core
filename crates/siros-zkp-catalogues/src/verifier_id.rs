@@ -164,13 +164,26 @@ impl VerifierId {
 }
 
 /// The form of `verifier_id` the Verifier's trust framework fixes (nym_auth catalogue,
-/// "Verifier identity").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// "Verifier identity"). The default is `x509_san_dns`, the form `main`'s presenter takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VerifierIdForm {
     /// `semantic`: `"semantic_id:"` and the end Relying Party's semantic identifier.
     Semantic,
     /// `x509_san_dns`: the Client Identifier.
+    #[default]
     X509SanDns,
+}
+
+impl VerifierIdForm {
+    /// The form the catalogue names `name`: `semantic` or `x509_san_dns`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "semantic" => Some(Self::Semantic),
+            X509_SAN_DNS => Some(Self::X509SanDns),
+            _ => None,
+        }
+    }
 }
 
 /// Declares 32 bytes with one role in the `pseudonym` function.

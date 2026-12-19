@@ -5,3 +5,5 @@ Cargo.lock.orig
 /mutants.out*
 __pycache__/
 /proving/artifacts/
+
+/proving-v2/

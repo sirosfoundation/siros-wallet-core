@@ -1,49 +1,35 @@
-//! The `zkp_req` format plug-in of the core's flows: a nym_auth credential answers a `zkp_req`
-//! Credential Query (`zkp_req`, Sections 1 to 6).
+//! Wallet integration for the `zkp_req` protocol (Sections 1 to 6).
 //!
-//! Phase 1 reads the query and matches the wallet's nym_auth credentials:
-//! - [`ZkpReq`]'s `query` refuses a query that breaks `zkp_req`, the function catalogue or
-//!   nym_auth's policy, each as `invalid_request` (`zkp_req`, Section 5).
-//! - The query's options are its `_req_sets`, each holding its `_req` indexes as the core's items.
-//! - A credential's layout selects the system that proves over it, the first the Verifier lists
-//!   (nym_auth 0.7, "Systems"). An option answers when that system pairs with it (Section 1.3).
-//! - The card shows one row per `_req` item.
+//! Register catalogue plug-ins on [`ZkpReq`]. Both phases dispatch the protocol's
+//! parsed query to exactly one catalogue. Unsupported credential types match
+//! nothing. A refusal never retries through a different catalogue.
 //!
-//! Phase 2 reads the query again with the authenticated Verifier, whose `verifier_id` it derives
-//! (nym_auth rulebook, "Verifier identity"). It revalidates each credential at the platform's
-//! clock, then presents a `ZkpPresentation` of the proof the host's prover makes (Sections 4,
-//! 6.1).
-//!
-//! [`Registered`] holds a nym_auth credential under the format `zkp_req`, its IssuerSigned in the
-//! [`DOCUMENT`] the plug-in reads. No `mso_mdoc` query matches a credential of that format
-//! (nym_auth rulebook, "Non-disclosure").
-//!
-//! Its host modules (design doc, decision 13):
-//! - the core's `Platform`;
-//! - [`NymSecrets`], the store of the seeds the issuers delivered.
-//!
-//! The device key's signature and the proof are effects of phase 2 (design decision D2). The
-//! presentation asks for the signature (`SignAsk`). Once the keystore answers, it asks the
-//! host's prover for the proof (`FormatAsk`): the input is the prover's job on the wire, and the
-//! answer is the prover's on the wire ([`crate::wire`]). A host that links a
-//! `Prover<NymAuthRulebook>` answers with [`crate::wire::ProofAnswer::of`].
-
+//! [`NymAuth`] is the default. It registers mdoc proof views, checks request
+//! policy and prepares the device signature, prover job and presentation.
+//! Signing and proving remain host effects (design decision D2).
+//! The host can link the prover locally or use [`crate::wire`] across a worker.
+mod nym_auth;
 mod option;
 mod query;
 mod registration;
 mod text;
 
+use crate::capability::Capability;
+pub use nym_auth::NymAuth;
+use siros_mdoc::stored::StoredMdoc;
+use siros_zkp_req::{read_request, SystemId, ZkpFormats, ZkpReqQuery};
 use std::borrow::Cow;
 use std::error::Error;
+use std::sync::Arc;
 
 use siros_explain::Explain;
 use siros_openid4vp::detail;
-use siros_openid4vp::host::{AnsweredContext, AnsweredQuery, FormatHost, Has, Platform};
+use siros_openid4vp::host::{AnsweredContext, AnsweredQuery, FormatHost, Has, Platform, Timestamp};
 use siros_openid4vp::ids::{CredentialId, CredentialType, FormatId, FormatName, InvalidId};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::known_object;
 use siros_openid4vp::plugins::{
-    Detail, Fault, Format, FormatQuery, Member, Statements, ViewAdditions, ViewTypes,
+    Detail, Fault, Format, FormatQuery, Member, Options, Statements, ViewAdditions, ViewTypes,
 };
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::Query;
@@ -53,20 +39,20 @@ use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_syntax::AllOf;
 
-use crate::attestation::SecretSeed;
-use crate::system::NymAuthSystem;
+pub use crate::attestation::SecretSeed;
+use crate::date::Date;
 use crate::verifier_id::VerifierIdForm;
 
 pub use option::Unprepared;
 pub use registration::{Registered, RegistrationError, DOCUMENT};
 pub use text::{CardText, QueryRule, Unpaired, Unproved};
 
-use query::Read;
+use query::{refused, OtherQuery};
 
 /// The Credential Format Identifier (`zkp_req`, Introduction).
 const NAME: FormatName = siros_syntax::checked!(FormatName, "zkp_req");
 
-/// The wallet's store of each nym_auth credential's `secret_seed`, which its issuer delivered
+/// The wallet's issuer trust store and each nym_auth credential's `secret_seed`, delivered
 /// (nym_auth 0.7, "Issuance of the seeds").
 ///
 /// # Implementing
@@ -74,7 +60,13 @@ const NAME: FormatName = siros_syntax::checked!(FormatName, "zkp_req");
 /// The app implements it over its keystore. Phase 2 asks for the seed once to revalidate and once
 /// to present: the Wallet opens the commitment again for each use (privatedata, Section 5A.2).
 /// `testing::TestSecrets` is the double.
-pub trait NymSecrets {
+pub trait ProofSecrets {
+    /// The issuer trust store used to register credentials, refreshed before presentation.
+    /// Without a store only the chain itself can supply authority values (`aki`).
+    fn issuer_trust_store(&self) -> Option<&siros_trust::TrustStore> {
+        None
+    }
+
     /// The seed delivered with the credential.
     ///
     /// # Errors
@@ -84,31 +76,264 @@ pub trait NymSecrets {
 }
 
 /// The modules the plug-in's phase 2 calls: the core's `Platform` for the proof time, and the
-/// host's [`NymSecrets`].
-pub trait NymHost: Has<dyn Platform> + Has<dyn NymSecrets> {}
+/// host's [`ProofSecrets`].
+pub trait ProofHost: Has<dyn Platform> + Has<dyn ProofSecrets> {}
 
-impl<H> NymHost for H where H: Has<dyn Platform> + Has<dyn NymSecrets> {}
+impl<H> ProofHost for H where H: Has<dyn Platform> + Has<dyn ProofSecrets> {}
 
-/// The `zkp_req` format plug-in. Its `verifier_id` takes the one form the Verifiers' trust
-/// framework fixes (nym_auth rulebook, "Verifier identity").
-#[derive(Debug, Clone)]
-pub struct ZkpReq {
-    id: FormatId<'static>,
-    form: VerifierIdForm,
+/// Compatibility names for hosts implementing the original seed provider.
+pub use ProofHost as NymHost;
+/// Compatibility name for the original seed provider.
+pub use ProofSecrets as NymSecrets;
+
+/// Inputs read once by the protocol and shared by catalogue implementations.
+pub struct ParsedQuery<'q> {
+    /// The original Credential Query (for trust and source-format rules).
+    pub query: &'q Query<'q>,
+    /// Its typed `_req`, `_req_sets` and credential constraints.
+    pub parsed: ZkpReqQuery,
+    /// The verifier's advertised systems and backends.
+    pub formats: ZkpFormats,
+    /// The protocol's item positions in the wallet core.
+    pub options: Options,
+    /// The optional planning date. Revalidate at the actual proof time.
+    pub planning_date: Option<Date>,
+    /// The verifier identity policy configured by the wallet.
+    pub verifier_id_form: VerifierIdForm,
 }
 
-impl ZkpReq {
-    /// The plug-in, its `verifier_id` in the `x509_san_dns` form: the authenticated Client
-    /// Identifier, as `main`'s presenter takes it.
+/// A rulebook and its installed systems. A catalogue only requires the host
+/// modules it actually uses. The same catalogue handles matching and presentation.
+pub trait WalletCatalogue<H>: Send + Sync {
+    /// The systems this installation supports (zkp_req §1.2).
+    fn capabilities(&self) -> Vec<Capability>;
+
+    /// Ownership by credential type and requested functions, before validation.
+    /// Malformed parameters belong to the owning catalogue for refusal.
+    fn claims(&self, query: &ZkpReqQuery) -> bool;
+
+    /// Read the catalogue and its request policy for matching.
+    ///
+    /// # Errors
+    /// The request breaks a catalogue rule.
+    fn query<'q>(
+        &'q self,
+        input: ParsedQuery<'q>,
+        context: QueryContext<'q>,
+    ) -> Result<Box<dyn FormatQuery + 'q>, AllOf<Refusal>>;
+
+    /// Reapply the same rules using the authenticated verifier.
+    ///
+    /// # Errors
+    /// The request breaks a catalogue rule or verifier policy.
+    fn answer<'q>(
+        &'q self,
+        input: ParsedQuery<'q>,
+        context: AnsweredContext<'q>,
+    ) -> Result<Box<dyn AnsweredQuery<H> + 'q>, AllOf<Refusal>>;
+
+    /// Whether this catalogue needs an issuer-provisioned seed after consent.
+    fn needs_seed(&self) -> bool {
+        false
+    }
+
+    /// The proof view of an mdoc recognized by this catalogue.
+    fn register_mdoc(&self, _mdoc: &StoredMdoc) -> Option<Registered> {
+        None
+    }
+
+    /// Card labels resolved before any request.
+    fn statements(&self) -> Vec<Box<dyn siros_i18n::Message>> {
+        Vec::new()
+    }
+}
+
+/// Why a catalogue cannot be registered.
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogueError {
+    /// The format identifier is invalid.
+    #[error(transparent)]
+    Id(#[from] InvalidId),
+    /// A catalogue must provide a system, and each system an identifier and backend.
+    #[error("a proof catalogue has no usable system or backend")]
+    Empty,
+    /// The built-in catalogues do not implement this system.
+    #[error("unknown proof system {}", .0.as_str())]
+    Unknown(SystemId),
+    /// Two registrations name the same system.
+    #[error("duplicate proof system {}", .0.as_str())]
+    Duplicate(SystemId),
+}
+
+/// One wallet format for a nonempty collection of installed catalogues.
+pub struct ZkpReq<H> {
+    id: FormatId<'static>,
+    form: VerifierIdForm,
+    planning_date: Option<Date>,
+    catalogues: Vec<Arc<dyn WalletCatalogue<H>>>,
+    capabilities: Vec<Capability>,
+}
+
+impl<H> Clone for ZkpReq<H> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            form: self.form,
+            planning_date: self.planning_date,
+            catalogues: self.catalogues.clone(),
+            capabilities: self.capabilities.clone(),
+        }
+    }
+}
+
+impl<H: ProofHost> ZkpReq<H> {
+    /// The published wallet profile. Experimental systems require explicit opt-in.
+    ///
+    /// # Errors
+    /// The format identifier fails to parse.
+    pub fn new() -> Result<Self, InvalidId> {
+        let default = NymAuth::default();
+        Ok(Self {
+            id: format_id()?,
+            form: VerifierIdForm::X509SanDns,
+            planning_date: None,
+            capabilities: <NymAuth as WalletCatalogue<H>>::capabilities(&default),
+            catalogues: vec![Arc::new(default)],
+        })
+    }
+}
+
+/// The format identifier without constructing any catalogue.
+///
+/// # Errors
+/// The format identifier fails to parse.
+pub fn format_id() -> Result<FormatId<'static>, InvalidId> {
+    FormatId::parse(NAME.as_str())
+}
+
+impl<H> ZkpReq<H> {
+    /// A wallet with exactly one configured catalogue.
+    ///
+    /// # Errors
+    /// See [`Self::register`].
+    pub fn from_catalogue(
+        catalogue: impl WalletCatalogue<H> + 'static,
+    ) -> Result<Self, CatalogueError> {
+        let mut result = Self {
+            id: format_id()?,
+            form: VerifierIdForm::X509SanDns,
+            planning_date: None,
+            capabilities: Vec::new(),
+            catalogues: Vec::new(),
+        };
+        result.register(catalogue)?;
+        Ok(result)
+    }
+
+    /// Register another catalogue. The operation is atomic.
+    ///
+    /// # Errors
+    /// Reject empty or duplicate system registrations, including within a single plug-in.
+    pub fn register(
+        &mut self,
+        catalogue: impl WalletCatalogue<H> + 'static,
+    ) -> Result<(), CatalogueError> {
+        let capabilities = catalogue.capabilities();
+        if capabilities.is_empty() {
+            return Err(CatalogueError::Empty);
+        }
+        let mut registered = self.capabilities.clone();
+        for capability in capabilities {
+            if capability.system.as_str().is_empty()
+                || capability.backends.is_empty()
+                || capability.backends.iter().any(|b| b.as_str().is_empty())
+            {
+                return Err(CatalogueError::Empty);
+            }
+            if registered
+                .iter()
+                .any(|other| other.system == capability.system)
+            {
+                return Err(CatalogueError::Duplicate(capability.system));
+            }
+            registered.push(capability);
+        }
+        self.capabilities = registered;
+        self.catalogues.push(Arc::new(catalogue));
+        Ok(())
+    }
+
+    /// The systems available for both matching and presentation.
+    #[must_use]
+    pub fn capabilities(&self) -> &[Capability] {
+        &self.capabilities
+    }
+
+    /// Register a proof view using the same installed catalogues as presentation.
+    ///
+    /// # Errors
+    /// More than one catalogue claims this credential under the same format.
+    pub fn register_mdoc(
+        &self,
+        mdoc: &StoredMdoc,
+    ) -> Result<Option<Registered>, RegistrationError> {
+        let mut registrations = self.catalogues.iter().filter_map(|c| c.register_mdoc(mdoc));
+        let first = registrations.next();
+        if registrations.next().is_some() {
+            return Err(RegistrationError::Ambiguous);
+        }
+        Ok(first)
+    }
+
+    fn owner(&self, query: &ZkpReqQuery) -> Result<Option<&dyn WalletCatalogue<H>>, QueryRule> {
+        let mut owners = self.catalogues.iter().filter(|c| c.claims(query));
+        let first = owners.next();
+        if owners.next().is_some() {
+            return Err(QueryRule::Ambiguous);
+        }
+        Ok(first.map(Arc::as_ref))
+    }
+
+    /// The selected catalogue's seed requirement. Ask only after consent.
+    ///
+    /// # Errors
+    /// A malformed or ambiguous query cannot authorize a seed request.
+    pub fn needs_seed(&self, query: &Query<'_>) -> Result<bool, QueryRule> {
+        let parsed = ZkpReqQuery::parse(query).map_err(QueryRule::ZkpReq)?;
+        Ok(self
+            .owner(&parsed)?
+            .is_some_and(WalletCatalogue::needs_seed))
+    }
+
+    fn read<'q>(
+        &self,
+        query: &'q Query<'q>,
+        context: &QueryContext<'q>,
+    ) -> Result<ParsedQuery<'q>, AllOf<Refusal>> {
+        let (parsed, formats) = read_request(query, context.supported())
+            .map_err(|rule| refused(QueryRule::ZkpReq(rule)))?;
+        let options = query::options(&parsed).ok_or_else(|| refused(QueryRule::Items))?;
+        Ok(ParsedQuery {
+            query,
+            parsed,
+            formats,
+            options,
+            planning_date: self.planning_date,
+            verifier_id_form: self.form,
+        })
+    }
+
+    /// Match only options whose age bounds a system can encode on the date of `now`.
+    /// Without a planning clock the plug-in defers these bounds to phase 2. In either
+    /// case phase 2 rechecks them at the actual proof time.
     ///
     /// # Errors
     ///
-    /// The identifier `zkp_req` is no Credential Format Identifier, which `checked!` refuses
-    /// when the crate builds.
-    pub fn new() -> Result<Self, InvalidId> {
+    /// [`Fault`] if the clock is outside the proof calendar.
+    pub fn at(self, now: Timestamp) -> Result<Self, Fault> {
         Ok(Self {
-            id: FormatId::parse(NAME.as_str())?,
-            form: VerifierIdForm::X509SanDns,
+            planning_date: Some(option::proof_time(now)?.date()),
+            ..self
         })
     }
 
@@ -151,7 +376,7 @@ fn json_text(value: &str) -> Node<'static> {
     Node::String(Cow::Owned(value.to_owned()))
 }
 
-impl Format for ZkpReq {
+impl<H: 'static> Format for ZkpReq<H> {
     fn id(&self) -> FormatId<'_> {
         self.id.borrowed()
     }
@@ -166,28 +391,33 @@ impl Format for ZkpReq {
         query: &'q Query<'q>,
         context: QueryContext<'q>,
     ) -> Result<Box<dyn FormatQuery + 'q>, AllOf<Refusal>> {
-        Ok(match Read::of(query, &context)? {
-            Read::NymAuth(read) => read,
-            Read::OtherType(other) => Box::new(other),
-        })
+        let input = self.read(query, &context)?;
+        match self.owner(&input.parsed).map_err(refused)? {
+            Some(catalogue) => catalogue.query(input, context),
+            None => Ok(Box::new(OtherQuery {
+                options: input.options,
+            })),
+        }
     }
 
     /// The proof backends and the systems of this crate, each once in its order (`zkp_req`,
     /// Section 1.2): `proof_backend_values` and `system_id_values`.
     fn wallet_formats(&self) -> Result<Node<'static>, Fault> {
         let mut backends: Vec<Node<'static>> = Vec::new();
-        for backend in NymAuthSystem::ALL
+        for backend in self
+            .capabilities
             .iter()
-            .flat_map(|system| system.backends())
+            .flat_map(|capability| capability.backends)
         {
             let backend = json_text(backend.as_str());
             if !backends.contains(&backend) {
                 backends.push(backend);
             }
         }
-        let systems = NymAuthSystem::ALL
+        let systems = self
+            .capabilities
             .iter()
-            .map(|system| json_text(system.id().as_str()))
+            .map(|capability| json_text(capability.system.as_str()))
             .collect();
         Ok(Node::Object(known_object! {
             "proof_backend_values" => Some(Node::Array(backends)),
@@ -219,35 +449,33 @@ impl Format for ZkpReq {
     }
 }
 
-/// Phase 2 over a host of the plug-in's modules.
-impl<H: NymHost> FormatHost<H> for ZkpReq {
-    /// The query read with phase 1's rules, then nym_auth's `verifier_id` of the authenticated
-    /// Verifier in the plug-in's form. A `verifier_id` that comes from no authenticated source
-    /// refuses the query (nym_auth rulebook, "Verifier identity").
+impl<H: 'static> FormatHost<H> for ZkpReq<H> {
     fn answer<'q>(
         &'q self,
         query: &'q Query<'q>,
         context: AnsweredContext<'q>,
     ) -> Result<Box<dyn AnsweredQuery<H> + 'q>, AllOf<Refusal>> {
-        Ok(match Read::of(query, context.context())? {
-            Read::NymAuth(read) => Box::new((*read).answering(&context, self.form)?),
-            Read::OtherType(other) => Box::new(other),
-        })
+        let input = self.read(query, context.context())?;
+        match self.owner(&input.parsed).map_err(refused)? {
+            Some(catalogue) => catalogue.answer(input, context),
+            None => Ok(Box::new(OtherQuery {
+                options: input.options,
+            })),
+        }
     }
 }
 
-/// The card's statements that no request names: its title and the `pseudonym` row's. An
-/// `age_check` row's value reads the request's bounds.
-impl Statements for ZkpReq {
+impl<H: 'static> Statements for ZkpReq<H> {
     fn statements(
         &self,
         _credential: &Credential<'_>,
         _env: &Env,
         _schemas: siros_i18n::Schemas<'_>,
     ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
-        Ok(CardText::FIXED
-            .into_iter()
-            .map(|text| Box::new(text) as Box<dyn siros_i18n::Message>)
+        Ok(self
+            .catalogues
+            .iter()
+            .flat_map(|c| c.statements())
             .collect())
     }
 }

@@ -9,6 +9,9 @@ export interface WasmEngineConfig {
   fetch(request: EngineHttpRequest): Promise<EngineHttpResponse>;
   /** The wallet's callbacks, or `"mini"` for the built-in conformance host. */
   host: WalletHost | "mini";
+  /** Built-in zkp_req system IDs available to the prover. Omit for the original four systems.
+   * Supply a nonempty list of unique, supported IDs to restrict or opt into additional systems. */
+  proofSystems?: string[];
   /** The trust decisions. */
   pdp: TrustPdp;
   /** The flow stash. Without it the stash is in-memory. */

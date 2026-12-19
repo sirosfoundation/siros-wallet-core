@@ -17,13 +17,18 @@ use super::names::NameSpace;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ItemPositions {
     bsc_digest: usize,
-    psc_digest: usize,
+    psc: Option<PscPositions>,
     device_key_x: usize,
     valid_from: usize,
     valid_until: usize,
     bsc_identifier: usize,
     bsc_value: usize,
-    psc_identifier: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PscPositions {
+    digest: usize,
+    identifier: usize,
 }
 
 impl ItemPositions {
@@ -33,10 +38,10 @@ impl ItemPositions {
         self.bsc_digest
     }
 
-    /// p_dp: the digest of I_p, 32 bytes, in S.
+    /// p_dp: the digest of I_p, 32 bytes, in S, if the credential carries I_p.
     #[must_use]
-    pub fn psc_digest(&self) -> usize {
-        self.psc_digest
+    pub fn psc_digest(&self) -> Option<usize> {
+        self.psc.map(|p| p.digest)
     }
 
     /// p_x: the device key's x, 32 bytes, in S.
@@ -69,10 +74,10 @@ impl ItemPositions {
         self.bsc_value
     }
 
-    /// p_ip: `'psc'`, the identifier of I_p, in I_p.
+    /// p_ip: `'psc'`, the identifier of I_p, in I_p, if present.
     #[must_use]
-    pub fn psc_identifier(&self) -> usize {
-        self.psc_identifier
+    pub fn psc_identifier(&self) -> Option<usize> {
+        self.psc.map(|p| p.identifier)
     }
 }
 
@@ -110,10 +115,10 @@ pub enum PositionFault {
 }
 
 impl StoredMdoc {
-    /// The positions of Section 4.1 for the `bsc` and `psc` items of `namespace`, recorded in the
-    /// bytes the issuer signed. It checks two rules of Section 2: every data item of the MSO and
-    /// of both items has definite length and the shortest head (issuer rule 1), and the device
-    /// key holds exactly the labels 1, -1, -2 and -3.
+    /// The positions of Section 4.1 for `bsc` and, when present, `psc` in the issuer's bytes.
+    /// The experimental age-only circuit uses just `bsc`. Section 2 requires definite lengths
+    /// and shortest heads in the MSO and each supplied item (issuer rule 1), and exactly the
+    /// device key labels 1, -1, -2 and -3.
     ///
     /// # Errors
     ///
@@ -122,7 +127,7 @@ impl StoredMdoc {
         &self,
         namespace: &NameSpace,
         bsc: &IssuerSignedItem,
-        psc: &IssuerSignedItem,
+        psc: Option<&IssuerSignedItem>,
     ) -> Result<ItemPositions, PositionFault> {
         let s = self.issuer_auth().sig_structure().as_bytes();
         let mso = mso(s).ok_or(PositionFault::SigStructure)?;
@@ -160,16 +165,21 @@ impl StoredMdoc {
                 .ok_or(PositionFault::SigStructure)
         };
         let (bsc_identifier, bsc_value) = item_positions(bsc.bytes(), "bsc")?;
-        let (psc_identifier, _) = item_positions(psc.bytes(), "psc")?;
+        let psc = match psc {
+            Some(item) => Some(PscPositions {
+                digest: digest(item)?,
+                identifier: item_positions(item.bytes(), "psc")?.0,
+            }),
+            None => None,
+        };
         Ok(ItemPositions {
             bsc_digest: digest(bsc)?,
-            psc_digest: digest(psc)?,
+            psc,
             device_key_x: device,
             valid_from: validity("validFrom")?,
             valid_until: validity("validUntil")?,
             bsc_identifier,
             bsc_value,
-            psc_identifier,
         })
     }
 }

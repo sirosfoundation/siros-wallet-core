@@ -285,3 +285,10 @@ kotlin-smoke: bindings check-bindings
 		crates/engine-adapter-sdk/bindings-test/src/main/kotlin/EngineSmoke.kt
 	java -classpath "target/kotlin-smoke:$(COROUTINES_JAR):$(JNA_JAR):$(STDLIB_JAR)" \
 		-Djna.library.path=target/debug MainKt
+
+# Standalone zkp_req ES module. ZKP_BUNDLE=0 uses a host circuit loader.
+.PHONY: zkp check-zkp
+zkp:
+	bash proving/scripts/package.sh
+check-zkp:
+	bash proving/scripts/package.sh --test

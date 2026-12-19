@@ -94,6 +94,8 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   A callback rejects with an object whose `declined` member is `true` for the End-User's
 ///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
 ///   the ask. A page registers each held credential for `wallet` with `registerCredential`.
+/// - `proofSystems` (optional): the built-in `zkp_req` system IDs that the host can prove.
+///   Omission keeps the original four systems. Empty, duplicate or unknown IDs fail construction.
 /// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`, and the optional
 ///   `resolve({uri, resource_type}) -> Promise<{metadata}>`: the DID document of a
 ///   DID-identified Verifier, as the trust proxy's `/v1/resolve` answers it. Without `resolve`, a
@@ -279,8 +281,18 @@ impl WasmEngine {
             std::sync::Arc::new(OutgoingTransport::new(sink))
                 as std::sync::Arc<dyn wmp_core::transport::Transport>
         });
-        let dispatcher = Dispatcher::new(ports, page_clock, entropy, outgoing)
-            .map_err(|err| JsValue::from_str(&err))?;
+        let systems = present(&config, "proofSystems")?
+            .map(serde_wasm_bindgen::from_value::<Vec<String>>)
+            .transpose()
+            .map_err(|err| JsValue::from_str(&format!("invalid proofSystems: {err}")))?;
+        let dispatcher = Dispatcher::new_with_proof_systems(
+            ports,
+            page_clock,
+            entropy,
+            outgoing,
+            systems.as_deref(),
+        )
+        .map_err(|err| JsValue::from_str(&err))?;
 
         Ok(WasmEngine {
             dispatcher,

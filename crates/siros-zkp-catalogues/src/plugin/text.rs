@@ -83,6 +83,14 @@ impl CardText {
 /// 5).
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum QueryRule {
+    /// Multiple registered catalogues claim a query. No policy may shadow another.
+    #[error("multiple catalogues claim the same zkp_req query")]
+    #[explain(id = "rules.ambiguous")]
+    Ambiguous,
+    /// A catalogue cannot interpret a query it claimed.
+    #[error("catalogue does not accept this credential type")]
+    #[explain(id = "rules.unclaimed")]
+    Unclaimed,
     /// A rule of `zkp_req` over the query or the Verifier's `vp_formats_supported` (Sections 1.1
     /// to 2.1).
     #[error("the query breaks zkp_req's rule {}", .0.code())]
@@ -127,12 +135,17 @@ pub enum Unpaired {
     #[error("the Verifier lists no system that reads the credential's layout")]
     #[explain(id = "unpaired.not_listed")]
     NotListed,
+    /// The credential's system pairs with no option of the query: the system does not support
+    /// the option's functions or parameter values.
+    #[error("the credential's system supports no option of the query")]
+    #[explain(id = "unpaired.no_usable_pair")]
+    NoUsablePair,
 }
 
 impl Exclusion for Unpaired {
     fn clause(&self) -> Clause {
         match self {
-            Self::OtherType => Clause::cited("zkp_req §1.3"),
+            Self::OtherType | Self::NoUsablePair => Clause::cited("zkp_req §1.3"),
             Self::NoLayout | Self::NotListed => Clause::cited("nym_auth 0.7 Systems"),
         }
     }

@@ -21,14 +21,15 @@ use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::Credential;
 use siros_syntax::AllOf;
 use siros_zkp_req::cwt::DirectPostCwt;
-use siros_zkp_req::{read_request, ZkpFormats, ZkpReqQuery};
+use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
 
 use super::option::NymOption;
 use super::registration::DOCUMENT;
 use super::text::{CardText, QueryRule, Unpaired};
-use super::{caused, fault, NymHost};
+use super::{caused, fault, ParsedQuery, ProofHost};
 use crate::age::AgeRange;
 use crate::catalogue::{self, AgeCheck, Catalogued, NymAuthQuery};
+use crate::date::Date;
 use crate::layout::{Layout, Selection};
 use crate::pair::NymAuthOption;
 use crate::policy::{admitted, signed_and_encrypted, Seals, Verified};
@@ -53,51 +54,38 @@ impl Seals for SealedModes {
     }
 }
 
-/// A `zkp_req` query, read.
-pub(super) enum Read<'q> {
-    /// A query for a nym_auth attestation.
-    NymAuth(Box<NymQuery<'q>>),
-    /// A query for another credential type.
-    OtherType(OtherQuery),
-}
-
-impl<'q> Read<'q> {
-    /// The query read by `zkp_req`'s rules (Sections 1.1 to 2.1) under `context`, then by the
-    /// function catalogue's. A nym_auth query then meets nym_auth's policy over the request's
-    /// envelope (nym_auth rulebook, "Binding", "Response confidentiality"):
-    /// - the request is signed;
-    /// - its Response Mode is a sealed one of its channel;
-    /// - its `verifier_info` is well formed.
-    ///
-    /// Each rule broken refuses the query (`zkp_req`, Section 5: `invalid_request`).
-    pub(super) fn of(
-        query: &'q Query<'q>,
-        context: &QueryContext<'q>,
-    ) -> Result<Self, AllOf<Refusal>> {
-        let (parsed, formats) = read_request(query, context.supported())
-            .map_err(|rule| refused(QueryRule::ZkpReq(rule)))?;
-        let options = options(&parsed).ok_or_else(|| refused(QueryRule::Items))?;
-        let nym = match NymAuthQuery::from_query(parsed)
-            .map_err(|rule| refused(QueryRule::Catalogue(rule)))?
-        {
-            Catalogued::NymAuth(nym) => nym,
-            Catalogued::OtherType(_) => return Ok(Self::OtherType(OtherQuery { options })),
-        };
-        signed_and_encrypted(context.request().envelope(), &SealedModes)
-            .map_err(|refusal| refused(QueryRule::Policy(refusal)))?;
-        let nym = NymQuery::new(query, nym, formats).ok_or_else(|| refused(QueryRule::Items))?;
-        Ok(Self::NymAuth(Box::new(nym)))
-    }
+/// Check the nym_auth function catalogue and request policy before matching.
+pub(super) fn read<'q>(
+    input: ParsedQuery<'q>,
+    context: &QueryContext<'q>,
+    systems: &'q [NymAuthSystem],
+) -> Result<NymQuery<'q>, AllOf<Refusal>> {
+    let nym = match NymAuthQuery::from_query(input.parsed)
+        .map_err(|rule| refused(QueryRule::Catalogue(rule)))?
+    {
+        Catalogued::NymAuth(nym) => nym,
+        Catalogued::OtherType(_) => return Err(refused(QueryRule::Unclaimed)),
+    };
+    signed_and_encrypted(context.request().envelope(), &SealedModes)
+        .map_err(|refusal| refused(QueryRule::Policy(refusal)))?;
+    Ok(NymQuery {
+        query: input.query,
+        nym,
+        formats: input.formats,
+        options: input.options,
+        planning_date: input.planning_date,
+        systems,
+    })
 }
 
 /// The refusal of one rule.
-fn refused(rule: QueryRule) -> AllOf<Refusal> {
+pub(super) fn refused(rule: QueryRule) -> AllOf<Refusal> {
     AllOf::one(Refusal::new(rule))
 }
 
 /// The options of `_req_sets`, each holding its `_req` indexes as the core's items; `None` for an
 /// index the core does not number.
-fn options(query: &ZkpReqQuery) -> Option<Options> {
+pub(super) fn options(query: &ZkpReqQuery) -> Option<Options> {
     query
         .options()
         .iter()
@@ -134,28 +122,18 @@ pub(super) fn stored(credential: &Credential<'_>) -> Result<StoredMdoc, Fault> {
 }
 
 /// A nym_auth query, its options and the Verifier's systems. The core's options are the nym_auth
-/// query's own, which only [`NymQuery::new`] reads.
+/// query's own, which [`read`] reads.
 pub(super) struct NymQuery<'q> {
     query: &'q Query<'q>,
     nym: NymAuthQuery,
     formats: ZkpFormats,
     options: Options,
+    planning_date: Option<Date>,
+    systems: &'q [NymAuthSystem],
 }
 
 impl<'q> NymQuery<'q> {
-    /// The nym_auth query `nym` of the Credential Query `query`, its options the core's items of
-    /// `nym`'s own `_req_sets`; `None` for an index the core does not number.
-    fn new(query: &'q Query<'q>, nym: NymAuthQuery, formats: ZkpFormats) -> Option<Self> {
-        let options = options(nym.query())?;
-        Some(Self {
-            query,
-            nym,
-            formats,
-            options,
-        })
-    }
-
-    /// Each option with its index and the nym_auth option it is: [`NymQuery::new`] reads the
+    /// Each option with its index and the nym_auth option it is: [`read`] reads the
     /// core's options from the nym_auth query's, one for one, in order.
     fn paired(&self) -> impl Iterator<Item = (OptionIndex, NymAuthOption<'_>)> {
         self.options
@@ -196,30 +174,82 @@ impl<'q> NymQuery<'q> {
         &self.formats
     }
 
-    /// The system that proves over the credential for the Verifier (`zkp_req`, Section 1.3). It
-    /// is the first listed system that reads the credential's layout on a listed proof backend.
-    /// nym_auth 0.7, "Systems": "A Wallet Unit selects a system whose rulebook names the version
-    /// of its attestation".
-    pub(super) fn system(&self, mdoc: &StoredMdoc) -> Result<NymAuthSystem, Unpaired> {
-        Layout::of(mdoc)
-            .ok_or(Unpaired::NoLayout)?
-            .select(&self.formats)
-            .map_err(|selection| match selection {
-                Selection::NotListed => Unpaired::NotListed,
+    /// Every answerable option and its first usable circuit in the verifier's order.
+    /// The holder's chosen option determines which of the nym and age-only circuits runs.
+    fn candidates(&self, mdoc: &StoredMdoc) -> Result<Vec<(OptionIndex, NymAuthSystem)>, Unpaired> {
+        let layout = Layout::of(mdoc).ok_or(Unpaired::NoLayout)?;
+        layout
+            .select_in(&self.formats, self.systems)
+            .map_err(|Selection::NotListed| Unpaired::NotListed)?;
+        let pairs = self
+            .paired()
+            .filter_map(|(index, option)| {
+                let system = layout
+                    .for_option_in(
+                        mdoc,
+                        &self.formats,
+                        option,
+                        self.planning_date,
+                        self.systems,
+                    )
+                    .ok()?;
+                Some((index, system))
             })
+            .collect::<Vec<_>>();
+        if pairs.is_empty() {
+            return Err(Unpaired::NoUsablePair);
+        }
+        Ok(pairs)
     }
 
-    /// The system of [`NymQuery::system`] for a credential that `admits` admitted.
-    fn admitted_system(&self, credential: &Credential<'_>) -> Result<NymAuthSystem, Fault> {
-        self.system(&stored(credential)?).map_err(|unpaired| {
-            caused(
-                detail!(
-                    "{id}: no system pairs with a credential the query admits",
-                    id = credential.id.to_string()
-                ),
-                unpaired,
-            )
-        })
+    pub(super) fn system(
+        &self,
+        mdoc: &StoredMdoc,
+        option: OptionIndex,
+    ) -> Result<NymAuthSystem, Unpaired> {
+        self.candidates(mdoc)?
+            .into_iter()
+            .find_map(|(index, system)| (index == option).then_some(system))
+            .ok_or(Unpaired::NoUsablePair)
+    }
+
+    fn paired_options(&self, mdoc: &StoredMdoc) -> Result<Vec<OptionIndex>, Unpaired> {
+        Ok(self
+            .candidates(mdoc)?
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect())
+    }
+
+    /// The selected circuit's ID is part of the card digest. Resolve it from
+    /// exactly the items shown for the holder's selected option.
+    fn admitted_system(
+        &self,
+        credential: &Credential<'_>,
+        shown: Shown<'_>,
+    ) -> Result<NymAuthSystem, Fault> {
+        let mdoc = stored(credential)?;
+        let selected = self.paired().find(|(_, option)| {
+            let items = option.option().items();
+            items.len() == shown.everyone.len() + shown.chosen.len()
+                && shown
+                    .everyone
+                    .iter()
+                    .chain(shown.chosen)
+                    .all(|item| items.iter().any(|index| index.value() == item.get()))
+        });
+        selected
+            .ok_or(Unpaired::NoUsablePair)
+            .and_then(|(index, _)| self.system(&mdoc, index))
+            .map_err(|unpaired| {
+                caused(
+                    detail!(
+                        "{id}: no system pairs with a credential the query admits",
+                        id = credential.id.to_string()
+                    ),
+                    unpaired,
+                )
+            })
     }
 }
 
@@ -228,20 +258,21 @@ impl FormatQuery for NymQuery<'_> {
         &self.options
     }
 
-    /// The credential's layout selects a system the Verifier lists ([`NymQuery::system`]). The
-    /// proof binds the session, and reads no Verifier key.
+    /// The credential's layout selects a system the Verifier lists, and that system pairs with an
+    /// option ([`NymQuery::paired_options`]). The proof binds the session, and reads no Verifier
+    /// key.
     fn admits(
         &self,
         credential: &Credential<'_>,
         _keys: &[AgreeableKey<'_>],
     ) -> Result<(), NoCandidate> {
-        match self.system(&stored(credential)?) {
+        match self.paired_options(&stored(credential)?) {
             Ok(_) => Ok(()),
             Err(unpaired) => Err(Exclude::new(unpaired).into()),
         }
     }
 
-    /// The options the credential's system pairs with before the proof date (`zkp_req`, Section
+    /// The options the credential's system pairs with at planning time (`zkp_req`, Section
     /// 1.3). Phase 2 checks E and C, the credential's tests and the assertions at the platform's
     /// clock. The `_req` items carry no transaction member, which `carries` reads.
     fn answerable(
@@ -250,12 +281,16 @@ impl FormatQuery for NymQuery<'_> {
         _env: &Env,
         _provided: &[Member],
     ) -> Result<Vec<OptionIndex>, Fault> {
-        let system = self.admitted_system(credential)?;
-        Ok(self
-            .paired()
-            .filter(|(_, option)| option.pairs_with(&self.formats, system).is_ok())
-            .map(|(index, _)| index)
-            .collect())
+        self.paired_options(&stored(credential)?)
+            .map_err(|unpaired| {
+                caused(
+                    detail!(
+                        "{id}: no option pairs with a credential the query admits",
+                        id = credential.id.to_string()
+                    ),
+                    unpaired,
+                )
+            })
     }
 
     /// A `ZkpPresentation` carries no transaction member (`zkp_req`, Section 4).
@@ -285,7 +320,7 @@ impl FormatQuery for NymQuery<'_> {
         env: &Env,
         context: &Context,
     ) -> Result<DrawnCard, Fault> {
-        let system = self.admitted_system(credential)?;
+        let system = self.admitted_system(credential, shown)?;
         let items = shown
             .everyone
             .iter()
@@ -439,7 +474,7 @@ impl FormatQuery for Answering<'_> {
     }
 }
 
-impl<H: NymHost> AnsweredQuery<H> for Answering<'_> {
+impl<H: ProofHost> AnsweredQuery<H> for Answering<'_> {
     fn choose<'a>(
         &'a self,
         credential: Usable<'a>,
@@ -462,7 +497,7 @@ impl<H: NymHost> AnsweredQuery<H> for Answering<'_> {
 /// with it (`zkp_req`, Section 1.3), so every credential is excluded. The Verifier receives
 /// `vp_formats_not_supported` when no alternative of the request remains (Section 5).
 pub(super) struct OtherQuery {
-    options: Options,
+    pub(super) options: Options,
 }
 
 impl OtherQuery {

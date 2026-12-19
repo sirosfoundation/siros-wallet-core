@@ -38,7 +38,7 @@ pub enum BuildError {
 ///
 /// [`BuildError`]: the plug-in's identifier.
 pub(crate) fn zkp_req() -> Result<FormatId<'static>, BuildError> {
-    Ok(ZkpReq::new()?.id().into_owned())
+    Ok(siros_zkp_catalogues::plugin::format_id()?)
 }
 
 /// What the signature of each format the core path registers is, by the format's identifier.
@@ -91,14 +91,16 @@ impl SignPurposes {
 ///   `redirect_uri` for an unsigned request by URI (§5.9.3);
 /// - TS12's profile, the scheme of `owf_payment_initiation` (decision O8), and PaSO's when `paso`
 ///   holds;
-/// - siros-zkp-catalogues' `zkp_req` format when `proves` holds: the host answers its seed and
-///   proof asks (`Host::proves`). Its `verifier_id` takes the `x509_san_dns` form, as `main`'s
-///   presenter takes it.
+/// - siros-zkp-catalogues' `zkp_req` format when the host can prove. Its installed catalogues
+///   alone determine which systems the wallet advertises and accepts.
 ///
 /// # Errors
 ///
 /// [`BuildError`]: a registration the registry refuses.
-pub(crate) fn build(paso: bool, proves: bool) -> Result<Registry<EngineHost>, BuildError> {
+pub(crate) fn build(
+    paso: bool,
+    zkp: Option<&ZkpReq<EngineHost>>,
+) -> Result<Registry<EngineHost>, BuildError> {
     let mut builder = Registry::<EngineHost>::builder();
     builder.hash(Sha2::Sha256);
     builder.response_type(VpToken);
@@ -124,8 +126,8 @@ pub(crate) fn build(paso: bool, proves: bool) -> Result<Registry<EngineHost>, Bu
     if paso {
         PasoProfile::default().register(&mut builder)?;
     }
-    if proves {
-        builder.format(ZkpReq::new()?);
+    if let Some(zkp) = zkp {
+        builder.format(zkp.clone());
     }
     Ok(builder.build()?)
 }

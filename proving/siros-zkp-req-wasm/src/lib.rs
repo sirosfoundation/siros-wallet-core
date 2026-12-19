@@ -1,13 +1,11 @@
-//! The `zkp_req` parts of the browser presenter, with the Longfellow and Vega provers, built
-//! with `wasm-pack build --target web` and run in a Web Worker. It proves on one thread.
+//! Browser bindings for the shared Rust holder and verifier. `make zkp` packages the
+//! `createZkp` ES module with a single-threaded module worker, types and optional archives.
+//! [`PreparedProof`] and [`PendingVerification`] expose the selected system before loading it.
 //!
 //! `reviewZkpReqRequest` reads a request before the host holds a credential.
 //! `obtainProver` obtains a system's circuit artifact from the page's Cache Storage and mirrors,
-//! and loads its prover (`circuits`). `ZkpProvers` holds the loaded systems: the v1 Longfellow
-//! and Vega systems, and nym_auth 0.7's decoy-digest and item-layout systems. Its byte loaders
-//! take an artifact the host fetched itself. Rust code proves through it as a
-//! `Prover<NymAuthRulebook>` — the
-//! generic prover interface (G4) instantiated at the default nym_auth rulebook. Its `answer`
+//! and loads its prover (`circuits`). [`ZkpProvers`] wraps [`Zkp`] with the web wallet's
+//! provider set and optional bundled circuits. Its `answer`
 //! answers the engine's `prove` ask: a job on siros-zkp-catalogues' wire in, the answer on the
 //! wire out. `jobSystem` names the system of such a job, so a page loads its prover first.
 //! `vpTokenJson` writes the `vp_token` of the presentations `ZkpPresenter.assemble` writes. A
@@ -36,15 +34,17 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::ids::QueryId;
-use siros_zkp_backend_longfellow::v07::{self, V07ItemProver, V07Prover};
-use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
-use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
 use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure};
+use siros_zkp_catalogues::providers::Provider;
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
-use siros_zkp_catalogues::wire::ProofAnswer;
+use siros_zkp_catalogues::Zkp;
 use siros_zkp_req::ErrorCode;
+
+mod backends;
+mod standalone;
+pub use standalone::{PendingVerification, PreparedProof};
 
 pub mod circuits;
 pub mod presenter;
@@ -53,7 +53,7 @@ pub use circuits::obtain_prover;
 pub use presenter::ZkpPresenter;
 
 /// The proof job [`ZkpPresenter::job`] returns: opaque to JavaScript, the
-/// value [`ZkpProvers::prove`] takes.
+/// value [`ZkpProvers::prove_job`] takes.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub struct JsProofJob(pub(crate) ProofJob<NymAuthRulebook>);
 
@@ -65,10 +65,13 @@ pub struct JsProofOutput(pub(crate) ProofOutput);
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 impl JsProofOutput {
-    /// The `pseudonym` as raw bytes (32).
+    /// The pseudonym, absent for an assertion-only answer.
     #[wasm_bindgen(js_name = "pseudonym")]
-    pub fn pseudonym(&self) -> Vec<u8> {
-        self.0.pseudonym.as_bytes().to_vec()
+    pub fn pseudonym(&self) -> Option<Vec<u8>> {
+        self.0
+            .pseudonym
+            .as_ref()
+            .map(|value| value.as_bytes().to_vec())
     }
 
     /// The proof as raw bytes (the `zk_proof` bstr).
@@ -158,112 +161,125 @@ pub fn review_zkp_req_request(
         .map_err(|_| host("answer_not_serialized"))
 }
 
-/// The bytes the page gave for `system`'s artifact, once they match its pin.
-fn pinned(system: NymAuthSystem, bytes: &[u8]) -> Result<Pinned, JsValue> {
-    Pinned::check(&system.circuit_artifact().compressed, bytes.to_vec()).map_err(|e| host(e.code()))
+/// System identifiers available in this build. The host may enable a subset.
+#[wasm_bindgen(js_name = availablePlugins)]
+pub fn available_plugins() -> Vec<String> {
+    backends::plugins()
+        .map(|entry| entry.system.id().to_string())
+        .collect()
 }
 
-/// The code of a 0.7 loader's refusal.
-fn v07_code(e: v07::ArtifactError) -> &'static str {
-    match e {
-        v07::ArtifactError::Pin(_) => "artifact_pin",
-        v07::ArtifactError::Decompress(_) => "artifact_decompress",
-        v07::ArtifactError::Content(_) => "artifact_content",
-        v07::ArtifactError::Archive(_) => "artifact_archive",
-        v07::ArtifactError::Table(_) => "artifact_table",
-        v07::ArtifactError::Circuit { .. } => "artifact_refused",
-    }
+/// The systems enabled by default, excluding experimental profiles.
+#[wasm_bindgen(js_name = defaultPlugins)]
+pub fn default_plugins() -> Vec<String> {
+    backends::plugins()
+        .filter(|entry| NymAuthSystem::STABLE.contains(&entry.system))
+        .map(|entry| entry.system.id().to_string())
+        .collect()
 }
 
-/// The prover of one system, held on the heap: the provers differ in size.
-enum Loaded {
-    LongfellowV1(Box<LongfellowProver>),
-    VegaV1(Box<VegaNymAuth>),
-    LongfellowV07(Box<V07Prover>),
-    LongfellowV07Item(Box<V07ItemProver>),
+/// Whether the package provides the archives itself.
+#[wasm_bindgen(js_name = hasBundle)]
+pub fn has_bundle() -> bool {
+    cfg!(feature = "bundled")
 }
 
-/// A system's prover, loaded from its pinned artifact: the value [`ZkpProvers::add`] takes.
+fn plugin(id: &str) -> Result<Provider<NymAuthRulebook>, JsValue> {
+    backends::plugins()
+        .find(|p| p.system.id().as_str() == id)
+        .ok_or_else(|| host("unknown_system"))
+}
+
+/// The distribution filename for an enabled system.
+///
+/// # Errors
+/// The system is absent from this build.
+#[wasm_bindgen(js_name = circuitFile)]
+pub fn circuit_file(id: &str) -> Result<String, JsValue> {
+    Ok(plugin(id)?.pin.name.to_owned())
+}
+
+/// Expected byte count before copying host data into Wasm.
+///
+/// # Errors
+/// The system is absent from this build.
+#[wasm_bindgen(js_name = circuitSize)]
+pub fn circuit_size(id: &str) -> Result<usize, JsValue> {
+    Ok(plugin(id)?.pin.len)
+}
+
+/// A system's checked archive obtained from the browser's circuit sources.
 #[wasm_bindgen]
-pub struct SystemProver(Loaded);
-
-impl SystemProver {
-    /// The prover of `system`, loaded from `pinned`.
-    ///
-    /// # Errors
-    ///
-    /// Throws `{kind: "host"}` with the loader's code: `artifact_pin` for another system's file,
-    /// `artifact_decompress`, `artifact_content`, `artifact_archive`, `artifact_table`, or
-    /// `artifact_refused`.
-    fn load(system: NymAuthSystem, pinned: &Pinned) -> Result<Self, JsValue> {
-        let loaded = match system {
-            NymAuthSystem::LongfellowV1 => LongfellowProver::load(pinned)
-                .map(|prover| Loaded::LongfellowV1(Box::new(prover)))
-                .map_err(|e| match e {
-                    longfellow::ArtifactError::Pin(_) => "artifact_pin",
-                    longfellow::ArtifactError::Decompress(_) => "artifact_decompress",
-                    longfellow::ArtifactError::Content(_) => "artifact_content",
-                    longfellow::ArtifactError::Circuits(_) => "artifact_refused",
-                }),
-            NymAuthSystem::VegaV1 => VegaNymAuth::load(pinned)
-                .map(|keys| Loaded::VegaV1(Box::new(keys)))
-                .map_err(|e| match e {
-                    vega::ArtifactError::Pin(_) => "artifact_pin",
-                    vega::ArtifactError::Decompress(_) => "artifact_decompress",
-                    vega::ArtifactError::Content(_) => "artifact_content",
-                    vega::ArtifactError::Shapes(_) => "artifact_refused",
-                }),
-            NymAuthSystem::LongfellowV07 => V07Prover::load(pinned)
-                .map(|prover| Loaded::LongfellowV07(Box::new(prover)))
-                .map_err(v07_code),
-            NymAuthSystem::LongfellowV07Item => V07ItemProver::load(pinned)
-                .map(|prover| Loaded::LongfellowV07Item(Box::new(prover)))
-                .map_err(v07_code),
-        };
-        loaded.map(Self).map_err(host)
-    }
+pub struct SystemProver {
+    system: NymAuthSystem,
+    file: Pinned,
 }
 
 #[wasm_bindgen]
 impl SystemProver {
     /// The system identifier.
     pub fn system(&self) -> String {
-        let system = match self.0 {
-            Loaded::LongfellowV1(_) => NymAuthSystem::LongfellowV1,
-            Loaded::VegaV1(_) => NymAuthSystem::VegaV1,
-            Loaded::LongfellowV07(_) => NymAuthSystem::LongfellowV07,
-            Loaded::LongfellowV07Item(_) => NymAuthSystem::LongfellowV07Item,
-        };
-        system.id().as_str().to_owned()
+        self.system.id().to_string()
     }
 }
 
-/// The provers of the systems whose artifacts the host loaded.
+/// A web wallet instance of the native Rust holder and verifier.
 #[wasm_bindgen]
-#[derive(Default)]
-pub struct ZkpProvers {
-    longfellow: Option<LongfellowProver>,
-    vega: Option<VegaNymAuth>,
-    v07: Option<V07Prover>,
-    v07_item: Option<V07ItemProver>,
-}
+pub struct ZkpProvers(Zkp);
 
 #[wasm_bindgen]
 impl ZkpProvers {
-    /// No system yet.
+    /// Register the default systems. Circuits are read only when needed.
+    ///
+    /// # Errors
+    /// The compiled provider set is inconsistent.
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new() -> Result<Self, JsValue> {
+        Self::with_plugins(default_plugins())
     }
 
-    /// Holds `prover` for its system, in place of any prover of that system.
-    pub fn add(&mut self, prover: SystemProver) {
-        match prover.0 {
-            Loaded::LongfellowV1(prover) => self.longfellow = Some(*prover),
-            Loaded::VegaV1(prover) => self.vega = Some(*prover),
-            Loaded::LongfellowV07(prover) => self.v07 = Some(*prover),
-            Loaded::LongfellowV07Item(prover) => self.v07_item = Some(*prover),
-        }
+    /// Register exactly the systems requested by the wallet.
+    ///
+    /// # Errors
+    /// An ID is unknown, repeated or the list is empty.
+    #[wasm_bindgen(js_name = withPlugins)]
+    pub fn with_plugins(ids: Vec<String>) -> Result<Self, JsValue> {
+        Zkp::with_systems(backends::plugins(), &ids)
+            .map(Self)
+            .map_err(host)
+    }
+
+    /// Install a system obtained from a cache or mirror.
+    ///
+    /// # Errors
+    /// The selected system is disabled or its archive is invalid.
+    pub fn add(&mut self, prover: SystemProver) -> Result<(), JsValue> {
+        self.0.load_pinned(prover.system, prover.file).map_err(host)
+    }
+
+    /// The file the caller must supply, or undefined for a loaded circuit.
+    ///
+    /// # Errors
+    /// The requested system is disabled or unknown.
+    #[wasm_bindgen(js_name = missingCircuit)]
+    pub fn missing_circuit(&self, id: &str) -> Result<Option<String>, JsValue> {
+        self.0
+            .circuit(plugin(id)?.system)
+            .map(|pin| pin.map(|pin| pin.name.to_owned()))
+            .map_err(host)
+    }
+
+    /// Install a checked archive from the web wallet or its bundle.
+    ///
+    /// # Errors
+    /// The system is unavailable or the bytes do not match its pin.
+    #[wasm_bindgen(js_name = loadCircuit)]
+    pub fn load_circuit(&mut self, id: &str, bytes: Option<Vec<u8>>) -> Result<(), JsValue> {
+        let system = plugin(id)?.system;
+        let bytes = bytes
+            .or_else(|| backends::archive(system).map(<[u8]>::to_vec))
+            .ok_or_else(|| host("circuit_loader_required"))?;
+        self.0.load_circuit(system, bytes).map_err(host)
     }
 
     /// Loads `urn:circuits:longfellow:nym_auth:v1` from `circuits.zst`.
@@ -316,21 +332,15 @@ impl ZkpProvers {
 
     /// The identifiers of the loaded systems.
     pub fn systems(&self) -> Vec<String> {
-        [
-            (NymAuthSystem::LongfellowV1, self.longfellow.is_some()),
-            (NymAuthSystem::VegaV1, self.vega.is_some()),
-            (NymAuthSystem::LongfellowV07, self.v07.is_some()),
-            (NymAuthSystem::LongfellowV07Item, self.v07_item.is_some()),
-        ]
-        .into_iter()
-        .filter(|(_, loaded)| *loaded)
-        .map(|(system, _)| system.id().as_str().to_owned())
-        .collect()
+        self.0
+            .systems()
+            .filter(|&system| self.0.readers().contains(system))
+            .map(|system| system.id().to_string())
+            .collect()
     }
 
     /// Proves `job` (from [`ZkpPresenter::job`]) with the loaded system:
-    /// the JS-facing half of the presenter chain, the same proof the
-    /// `NymAuthProver` impl serves to Rust hosts.
+    /// the same native prover used by the standalone holder.
     ///
     /// # Errors
     ///
@@ -339,7 +349,10 @@ impl ZkpProvers {
     /// with `prover_unavailable`, the system whose prover is not loaded.
     #[wasm_bindgen(js_name = prove)]
     pub fn prove_job(&self, job: &JsProofJob) -> Result<JsProofOutput, JsValue> {
-        let output = Prover::prove(self, &job.0)
+        let output = self
+            .0
+            .readers()
+            .prove(&job.0)
             .map_err(|failure| thrown_prover(failure, job.0.statement().system))?;
         Ok(JsProofOutput(output))
     }
@@ -354,18 +367,14 @@ impl ZkpProvers {
     /// Throws `{kind: "host"}` with `answer_unencodable` when the answer does not encode.
     #[wasm_bindgen(js_name = answer)]
     pub fn answer(&self, job: &[u8]) -> Result<Vec<u8>, JsValue> {
-        ProofAnswer::of(job, self)
-            .encode()
-            .map_err(|_| host("answer_unencodable"))
+        self.0.answer(job).map_err(host)
     }
 }
 
 impl ZkpProvers {
     /// Loads `system` from the bytes the page gave. A refused file leaves the held provers.
     fn load_bytes(&mut self, system: NymAuthSystem, bytes: &[u8]) -> Result<(), JsValue> {
-        let prover = SystemProver::load(system, &pinned(system, bytes)?)?;
-        self.add(prover);
-        Ok(())
+        self.0.load_circuit(system, bytes.to_vec()).map_err(host)
     }
 }
 
@@ -407,18 +416,6 @@ pub fn job_system(job: &[u8]) -> Result<String, JsValue> {
             }
             .thrown()
         })
-}
-
-impl Prover<NymAuthRulebook> for ZkpProvers {
-    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
-        match job.statement().system {
-            NymAuthSystem::LongfellowV1 => self.longfellow.as_ref().map(|p| p.prove(job)),
-            NymAuthSystem::VegaV1 => self.vega.as_ref().map(|p| p.prove(job)),
-            NymAuthSystem::LongfellowV07 => self.v07.as_ref().map(|p| p.prove(job)),
-            NymAuthSystem::LongfellowV07Item => self.v07_item.as_ref().map(|p| p.prove(job)),
-        }
-        .unwrap_or(Err(ProverFailure::Unavailable))
-    }
 }
 
 #[derive(Deserialize)]

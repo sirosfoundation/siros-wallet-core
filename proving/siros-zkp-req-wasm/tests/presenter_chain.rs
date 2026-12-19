@@ -113,7 +113,12 @@ pub fn the_presenter_chain_the_js_surface_wraps() {
     // The statement's verifier input carries the session's verifier_id:
     // the pseudonym scopes to it (the fixture verifier's client_id).
     assert_eq!(
-        job.statement().verifier_input.as_bytes().len(),
+        job.statement()
+            .verifier_input
+            .as_ref()
+            .expect("pseudonym")
+            .as_bytes()
+            .len(),
         32,
         "the verifier input is the 32-byte pseudonym input"
     );
@@ -160,7 +165,12 @@ pub fn the_bound_form_age_check_runs_the_same_chain() {
     let signature: Signature = device_signature(Spec::default().device, to_sign);
     let job = prepared.job(&signature).unwrap();
     assert_eq!(
-        job.statement().verifier_input.as_bytes().len(),
+        job.statement()
+            .verifier_input
+            .as_ref()
+            .expect("pseudonym")
+            .as_bytes()
+            .len(),
         32,
         "the verifier input is the 32-byte pseudonym input"
     );
@@ -441,7 +451,7 @@ pub fn assembles_answer_passes_through_vp_token_json_unchanged() {
 
     // The v1 circuits, embedded at compile time as the prover retry tests embed them.
     let circuits = include_bytes!("../../artifacts/longfellow/circuits.zst");
-    let mut provers = siros_zkp_req_wasm::ZkpProvers::new();
+    let mut provers = siros_zkp_req_wasm::ZkpProvers::new().unwrap();
     provers.load_longfellow(circuits).expect("the prover loads");
     let output = provers.prove_job(&job).expect("the proof");
     let presentation = presenter.assemble(&output).expect("the presentation");
@@ -511,4 +521,57 @@ fn handover_of(session: &siros_zkp_catalogues::presenter::Session) -> Vec<u8> {
         }
         other => panic!("a SessionTranscript is an array: {other:?}"),
     }
+}
+
+/// Only the enabled system may run. The standard envelope, unlike the
+/// deployed v0.4 presentation, carries both the backend and the approved choice.
+#[wasm_bindgen_test]
+pub fn standalone_keeps_the_approved_option_and_checks_before_loading() {
+    use serde_json::json;
+    use siros_zkp_catalogues::{
+        testing::{encryption_jwk, TestProver, RESPONSE_URI},
+        wire::ProofAnswer,
+    };
+    use siros_zkp_req_wasm::{PendingVerification, PreparedProof};
+    use wasm_bindgen::JsValue;
+
+    let issuer = Issuer::root(0x11, "Test Document Signer");
+    let mut query = query(Some("18+"), true);
+    query["_req_sets"] = json!([[0], [0, 1]]);
+    let js = |value: serde_json::Value| js_sys::JSON::parse(&value.to_string()).unwrap();
+    let request = |option| {
+        js(json!({
+            "query": query, "clientMetadata": client_metadata(), "option": option,
+            "channel": { "responseUri": RESPONSE_URI }, "clientId": CLIENT_ID,
+            "nonce": NONCE, "responseKey": encryption_jwk()
+        }))
+    };
+    let credential = js(json!({"issuerSigned": issue(&issuer, &Spec::default())}));
+    js_sys::Reflect::set(
+        &credential,
+        &"seed".into(),
+        &js_sys::Uint8Array::from(SEED.as_slice()),
+    )
+    .unwrap();
+    let system = NymAuthSystem::VegaV1.id().to_string();
+    let prepared = PreparedProof::prepare(request(1), credential, vec![system.clone()]).unwrap();
+    assert_eq!(prepared.system(), system);
+    let signature = device_signature(Spec::default().device, &prepared.data_to_sign());
+    let job = prepared.job(signature.as_bytes()).unwrap();
+    let answer = ProofAnswer::of(&job, &TestProver { fail: None })
+        .encode()
+        .unwrap();
+    let presentation = prepared.assemble(&answer).unwrap();
+    let trust = js(json!({"skew": 30, "maxAge": 120}));
+    let anchor = js_sys::Uint8Array::from(issuer.der.as_slice());
+    js_sys::Reflect::set(&trust, &"anchors".into(), &js_sys::Array::of1(&anchor)).unwrap();
+    let checked = PendingVerification::check(request(1), &presentation, trust.clone()).unwrap();
+    assert_eq!(checked.system(), system);
+    let error = PendingVerification::check(request(0), &presentation, trust)
+        .err()
+        .unwrap();
+    assert_eq!(
+        js_sys::Reflect::get(&error, &JsValue::from_str("code")).unwrap(),
+        JsValue::from_str("option_mismatch")
+    );
 }

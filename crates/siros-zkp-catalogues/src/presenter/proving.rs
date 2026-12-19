@@ -4,22 +4,22 @@
 use std::fmt;
 
 use crate::signature::{verifies, Signature};
-use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, SigStructure};
+use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, DocType, SigStructure};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_req::{
-    PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
+    ItemIndex, PairRefusal, ProofBackend, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey,
+    SystemId, ZkProof, ZkpPresentation, ZkpReqQuery,
 };
 
 use super::answer::{Answer, Unanswerable};
 use super::Session;
-use crate::age::Unencodable;
-use crate::attestation::{OpenedSeed, UsableAttestation};
-use crate::catalogue::{Item, NymAuthQuery};
+use crate::age::{Bounds, Unencodable};
+use crate::attestation::{DocumentSigner, OpenedSeed, UsableAttestation};
 use crate::catalogue::{Prf, Pseudonym};
+use crate::date::DateTime;
 use crate::outcome::{CredentialCode, ZkpError};
-use crate::prover::{
-    ProofJob, ProofOutput, Prover, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
-};
+use crate::pattern::Rulebook;
+use crate::prover::{ProofJob, ProofOutput, Prover, ProverFailure, Statement};
 use crate::request::NymAuthRequest;
 use crate::rulebook::NymAuthRulebook;
 use crate::system::{pair_code, NymAuthSystem, Unsupported};
@@ -51,10 +51,26 @@ pub enum ProveError {
 }
 
 impl ProveError {
-    /// The error code for the Verifier (`zkp_req`, Section 5): `access_denied`.
+    /// The error the Verifier receives (`zkp_req`, Section 5): `access_denied` for a proof that
+    /// failed and for a credential the chain refuses. `None` for a broken contract, which ends the
+    /// flow without an answer: the prover or the statement broke theirs, or the keystore signed
+    /// with another key than the credential's device key.
     #[must_use]
-    pub fn error_code(&self) -> siros_zkp_req::ErrorCode {
-        siros_zkp_req::ErrorCode::AccessDenied
+    pub fn error_code(&self) -> Option<siros_zkp_req::ErrorCode> {
+        match self {
+            Self::Rejected(errors)
+                if errors.contains(&ZkpError::Credential(CredentialCode::DeviceBinding)) =>
+            {
+                None
+            }
+            Self::Rejected(_) | Self::Prover(_) => Some(siros_zkp_req::ErrorCode::AccessDenied),
+            Self::OtherQuery
+            | Self::ProofDate
+            | Self::NotUsable(_)
+            | Self::PseudonymMismatch
+            | Self::ZkProofLength
+            | Self::Encoding => None,
+        }
     }
 
     /// A stable identifier: the code of the pair refusal or the prover; `credential` for a
@@ -110,7 +126,7 @@ pub struct Prepared {
     data_to_sign: SigStructure,
     req_set: Option<ReqSetIndex>,
     results: Vec<(ResultKey, Cbor)>,
-    pseudonym: PseudonymValue,
+    pseudonym: Option<PseudonymValue>,
 }
 
 impl fmt::Debug for Prepared {
@@ -148,42 +164,37 @@ impl Prepared {
 /// The statement of `answer` in `session`, and the data the device key signs.
 fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> {
     let (pair, attestation, seed) = answer.into_parts();
-    let pseudonym_item = pair.pseudonym().pseudonym;
-    let session_transcript = session.transcript.clone();
-    let data_to_sign = device_signing_input(
-        &session_transcript,
-        &pair
-            .option()
-            .query()
-            .doc_type()
-            .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?,
-        &DeviceNameSpaces::empty(),
-    )
-    .map_err(|_| ProveError::Encoding)?;
-    let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
-        ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
-    })?;
-    let statement = Statement {
-        system: pair.system(),
-        proof_backend: pair.backend().clone(),
-        issuer: attestation.credential().signer().clone(),
-        proof_time: attestation.proof_time(),
-        earliest,
-        cutoff,
-        verifier_input: verifier_input(pseudonym_item.config(), &session.verifier_id),
-        session_transcript,
-        challenge_digest: data_to_sign.digest(),
+    let (input, pseudonym) = if let Some(item) = pair.pseudonym() {
+        let input = verifier_input(item.pseudonym.config(), &session.verifier_id);
+        let value = pseudonym_value(item.pseudonym, seed.secret_seed(), &input).ok_or(
+            ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::Prf)),
+        )?;
+        (Some(input), Some(value))
+    } else {
+        (None, None)
     };
-    let pseudonym = pseudonym_value(
-        pseudonym_item,
-        seed.secret_seed(),
-        &statement.verifier_input,
-    )
-    .ok_or(ProveError::NotUsable(PairRefusal::Unsupported(
-        Unsupported::Prf,
-    )))?;
+    let doc_type = pair
+        .option()
+        .query()
+        .doc_type()
+        .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?;
+    let (statement, data_to_sign) = Statement::for_mdoc(
+        (pair.system(), pair.backend()),
+        attestation.credential().signer(),
+        attestation.proof_time(),
+        pair.bounds(),
+        input,
+        session,
+        &doc_type,
+    )?;
     let option = pair.option();
-    let results = results(option.query(), option.option(), &pseudonym);
+    let results = option_results(
+        option.query().query(),
+        option.option(),
+        pair.pseudonym()
+            .map(|item| item.index)
+            .zip(pseudonym.as_ref()),
+    );
     Ok(Prepared {
         statement,
         attestation,
@@ -218,23 +229,40 @@ pub(crate) fn pseudonym_value(
     }
 }
 
-/// `results`: the pseudonym under its handle, `true` under the handle of a function without a
-/// result (`zkp_req`, Section 3).
-fn results(
-    query: &NymAuthQuery,
+/// The approved option determines which handles appear, in request order.
+/// The catalogue identifies the pseudonym item, if any. Assertion handles carry
+/// `true` (zkp_req §3).
+pub(crate) fn option_results(
+    query: &ZkpReqQuery,
     option: &QueryOption,
-    pseudonym: &PseudonymValue,
+    pseudonym: Option<(ItemIndex, &PseudonymValue)>,
 ) -> Vec<(ResultKey, Cbor)> {
-    query
-        .option_items(option)
-        .filter_map(|(_, item)| {
-            let value = match item {
-                Item::Pseudonym { .. } => Cbor::Bytes(pseudonym.as_bytes().to_vec()),
-                Item::AgeCheck { .. } => Cbor::Bool(true),
+    option
+        .items()
+        .iter()
+        .filter_map(|&index| {
+            let handle = query.item(index)?.ret()?;
+            let value = match pseudonym {
+                Some((item, value)) if item == index => Cbor::Bytes(value.as_bytes().to_vec()),
+                _ => Cbor::Bool(true),
             };
-            item.ret().map(|handle| (ResultKey::from(handle), value))
+            Some((ResultKey::from(handle), value))
         })
         .collect()
+}
+
+/// Only a signature over the prepared signing input may enter the proof job.
+pub(crate) fn check_device(
+    device_key: &crate::key::PublicKey,
+    data_to_sign: &SigStructure,
+    signature: &Signature,
+) -> Result<(), ProveError> {
+    if !verifies(device_key, data_to_sign.as_bytes(), signature) {
+        return Err(ProveError::Rejected(vec![ZkpError::Credential(
+            CredentialCode::DeviceBinding,
+        )]));
+    }
+    Ok(())
 }
 
 impl Prepared {
@@ -252,8 +280,8 @@ impl Prepared {
 
     /// The pseudonym the catalogue's derivation gives for the session.
     #[must_use]
-    pub fn pseudonym(&self) -> &PseudonymValue {
-        &self.pseudonym
+    pub fn pseudonym(&self) -> Option<&PseudonymValue> {
+        self.pseudonym.as_ref()
     }
 
     /// The prover's job, once the device signature verifies under the MSO's device key.
@@ -266,11 +294,7 @@ impl Prepared {
         device_signature: &Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         let device_key = self.attestation.credential().attested().device_key();
-        if !verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
-            return Err(ProveError::Rejected(vec![ZkpError::Credential(
-                CredentialCode::DeviceBinding,
-            )]));
-        }
+        check_device(device_key, &self.data_to_sign, device_signature)?;
         Ok(ProofJob::new(
             self.statement.clone(),
             self.attestation.credential().attested().clone(),
@@ -287,37 +311,14 @@ impl Prepared {
     /// [`ProveError::PseudonymMismatch`] when the prover's pseudonym is not the catalogue's,
     /// and [`ProveError::ZkProofLength`] for a `zk_proof` the backend would refuse.
     pub fn assemble(&self, output: &ProofOutput) -> Result<ZkpPresentation, ProveError> {
-        if output.pseudonym != self.pseudonym {
-            return Err(ProveError::PseudonymMismatch);
-        }
-        if !self.statement.system.admits_zk_proof(&output.zk_proof) {
-            return Err(ProveError::ZkProofLength);
-        }
-        let envelope = ProofEnvelope {
-            inputs: vec![
-                (
-                    ISSUER_KEY_SET,
-                    Cbor::Array(vec![Cbor::Bytes(
-                        self.statement.issuer.certificate().der().to_vec(),
-                    )]),
-                ),
-                (
-                    PROOF_TIME,
-                    Cbor::Tag(
-                        0,
-                        Box::new(Cbor::Text(self.statement.proof_time.to_string())),
-                    ),
-                ),
-            ],
-            zk_proof: output.zk_proof.clone(),
-        };
-        Ok(ZkpPresentation {
-            system_id: self.statement.system.id(),
-            proof_backend: self.statement.proof_backend.clone(),
-            req_set: self.req_set,
-            proof: envelope.encode().map_err(|_| ProveError::Encoding)?,
-            results: self.results.clone(),
-        })
+        self.statement.presentation::<NymAuthRulebook>(
+            self.statement.system.id(),
+            self.req_set,
+            &self.results,
+            self.pseudonym.as_ref(),
+            output,
+            |proof| self.statement.system.admits_zk_proof(proof),
+        )
     }
 }
 
@@ -335,5 +336,75 @@ impl Prepared {
         let job = self.job(device_signature)?;
         let output = prover.prove(&job)?;
         self.assemble(&output)
+    }
+}
+
+/// Common mdoc binding and proof packaging for native and configured rulebooks.
+/// Each rulebook supplies the selected pair, its derivation (if any) and the input names.
+impl<S> Statement<S> {
+    /// System rulebooks §7 and ISO/IEC 18013-5 device authentication. The digest always
+    /// covers the same bytes as the signature request.
+    pub(crate) fn for_mdoc(
+        pair: (S, &ProofBackend),
+        issuer: &DocumentSigner,
+        proof_time: DateTime,
+        bounds: &Bounds,
+        verifier_input: Option<VerifierInput>,
+        session: &Session,
+        doc_type: &DocType,
+    ) -> Result<(Self, SigStructure), ProveError> {
+        let data = device_signing_input(&session.transcript, doc_type, &DeviceNameSpaces::empty())
+            .map_err(|_| ProveError::Encoding)?;
+        let (earliest, cutoff) = bounds.dates().map_err(|Unencodable| {
+            ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
+        })?;
+        Ok((
+            Self {
+                system: pair.0,
+                proof_backend: pair.1.clone(),
+                issuer: issuer.clone(),
+                proof_time,
+                earliest,
+                cutoff,
+                verifier_input,
+                session_transcript: session.transcript.clone(),
+                challenge_digest: data.digest(),
+            },
+            data,
+        ))
+    }
+
+    /// Check the host answer before encoding the two proof inputs (zkp_req §§3,4).
+    pub(crate) fn presentation<R: Rulebook<System = S> + ?Sized>(
+        &self,
+        system_id: SystemId,
+        req_set: Option<ReqSetIndex>,
+        results: &[(ResultKey, Cbor)],
+        expected: Option<&PseudonymValue>,
+        output: &ProofOutput,
+        admits: impl FnOnce(&ZkProof) -> bool,
+    ) -> Result<ZkpPresentation, ProveError> {
+        if output.pseudonym.as_ref() != expected {
+            return Err(ProveError::PseudonymMismatch);
+        }
+        if !admits(&output.zk_proof) {
+            return Err(ProveError::ZkProofLength);
+        }
+        let issuer = Cbor::Bytes(self.issuer.certificate().der().to_vec());
+        let time = Cbor::Tag(0, Box::new(Cbor::Text(self.proof_time.to_string())));
+        let envelope = ProofEnvelope {
+            inputs: vec![
+                (R::issuer_key_set(), Cbor::Array(vec![issuer])),
+                (R::proof_time_input(), time),
+            ],
+            zk_proof: output.zk_proof.clone(),
+        };
+        Ok(ZkpPresentation {
+            system_id,
+            proof_backend: self.proof_backend.clone(),
+            req_set,
+            proof: envelope.encode().map_err(|_| ProveError::Encoding)?,
+            results: results.to_vec(),
+        })
     }
 }

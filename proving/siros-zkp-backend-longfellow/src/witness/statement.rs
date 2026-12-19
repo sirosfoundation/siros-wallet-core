@@ -34,6 +34,9 @@ pub enum StatementError {
     /// The issuer key is no P-256 point.
     #[error("the issuer key is no P-256 point")]
     IssuerKey,
+    /// The request mixes a pseudonym input with the age-only proof or omits a required input.
+    #[error("the public inputs differ from the requested proof")]
+    Inputs,
     /// e2 has another length than SHA-256's.
     #[error("e2 is no SHA-256 digest")]
     ChallengeDigest,
@@ -89,7 +92,10 @@ impl V07Statement {
             aes_block: aes_block(
                 &Config::KnownOffenderMatchingSsc,
                 &ProverInput::ZEROS,
-                &statement.verifier_input,
+                statement
+                    .verifier_input
+                    .as_ref()
+                    .ok_or(StatementError::Inputs)?,
             ),
             issuer: &statement.issuer,
             e2: statement
@@ -106,10 +112,6 @@ impl V07Statement {
     ///
     /// [`StatementError`]: the first value outside its form.
     pub fn of(values: &StatementValues<'_>) -> Result<Self, StatementError> {
-        let bound = |date: Option<Date>, widest: DigitDate| {
-            date.map_or(Some(widest), digit_date)
-                .ok_or(StatementError::Date)
-        };
         let issuer_key = PublicKey::from_sec1_bytes(&values.issuer.key().sec1())
             .map_err(|_| StatementError::IssuerKey)?;
         Ok(Self {
@@ -121,6 +123,28 @@ impl V07Statement {
                 .map_err(|KeyAtInfinity| StatementError::IssuerKey)?,
             issuer_key,
             e2: values.e2,
+        })
+    }
+
+    /// Bind the same catalogue inputs to the experimental two-item proof.
+    #[cfg(feature = "v2")]
+    pub(crate) fn joint(&self, pseudonym: [u8; 32]) -> Result<nym2::Statement, StatementError> {
+        use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+
+        let point = self.issuer_key.to_encoded_point(false);
+        let issuer = point
+            .as_bytes()
+            .strip_prefix(&[4])
+            .and_then(|xy| xy.try_into().ok())
+            .ok_or(StatementError::IssuerKey)?;
+        Ok(nym2::Statement {
+            issuer,
+            e2: self.e2,
+            time: digits(self.time.value())?,
+            earliest: digits(self.earliest.value())?,
+            cutoff: digits(self.cutoff.value())?,
+            h: self.aes_block,
+            pseudonym,
         })
     }
 
@@ -199,4 +223,55 @@ fn digit_time(time: DateTime) -> Option<DigitTime> {
 /// A bound as the digits of a date.
 fn digit_date(date: Date) -> Option<DigitDate> {
     DigitDate::of(u16::try_from(date.year()).ok()?, date.month(), date.day())
+}
+
+fn bound(date: Option<Date>, widest: DigitDate) -> Result<DigitDate, StatementError> {
+    date.map_or(Some(widest), digit_date)
+        .ok_or(StatementError::Date)
+}
+
+#[cfg(feature = "v2")]
+fn digits<const N: usize>(mut value: u64) -> Result<[u8; N], StatementError> {
+    let mut out = [b'0'; N];
+    for digit in out.iter_mut().rev() {
+        *digit += u8::try_from(value % 10).map_err(|_| StatementError::Date)?;
+        value /= 10;
+    }
+    if value != 0 {
+        return Err(StatementError::Date);
+    }
+    Ok(out)
+}
+
+/// Public inputs shared by both age-only relations. No pseudonym or PRF input
+/// can enter the proof, and a request without any age bound is refused.
+#[cfg(feature = "v2")]
+pub(crate) fn age_statement(
+    statement: &Statement<NymAuthSystem>,
+) -> Result<nym2::AgeStatement, StatementError> {
+    if statement.verifier_input.is_some()
+        || (statement.earliest.is_none() && statement.cutoff.is_none())
+    {
+        return Err(StatementError::Inputs);
+    }
+    let issuer = statement.issuer.key().sec1();
+    PublicKey::from_sec1_bytes(&issuer).map_err(|_| StatementError::IssuerKey)?;
+    Ok(nym2::AgeStatement {
+        issuer: issuer
+            .strip_prefix(&[4])
+            .and_then(|xy| xy.try_into().ok())
+            .ok_or(StatementError::IssuerKey)?,
+        e2: statement
+            .challenge_digest
+            .as_bytes()
+            .try_into()
+            .map_err(|_| StatementError::ChallengeDigest)?,
+        time: digits(
+            digit_time(statement.proof_time)
+                .ok_or(StatementError::Date)?
+                .value(),
+        )?,
+        earliest: digits(bound(statement.earliest, DigitDate::EARLIEST)?.value())?,
+        cutoff: digits(bound(statement.cutoff, DigitDate::LATEST)?.value())?,
+    })
 }

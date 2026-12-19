@@ -69,13 +69,7 @@ impl<'q> Answer<'q> {
         if attestation.proof_time().date() != pair.date() {
             return Err(Unanswerable::ProofDate);
         }
-        if !attestation
-            .credential()
-            .attested()
-            .layout()
-            .systems()
-            .contains(&pair.system())
-        {
+        if !attestation.credential().attested().supports(pair.system()) {
             return Err(Unanswerable::Layout);
         }
         let seed = opened_seed(&pair, attestation.credential(), secret_seed)
@@ -129,7 +123,7 @@ fn opened_seed(
         Err(SeedMismatch) => {
             let seed = ZkpError::Item {
                 option: option.option().req_set(),
-                item: pair.pseudonym().index,
+                item: pair.seed_item(),
                 code: ItemCode::SeedMismatch,
             };
             Err(assertions.into_iter().chain([seed]).collect())

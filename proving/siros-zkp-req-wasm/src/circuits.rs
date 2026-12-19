@@ -16,8 +16,6 @@ use serde::Deserialize;
 use siros_zkp_catalogues::artifact::{
     ArtifactPin, CircuitSource, CircuitStore, Pinned, Sources, Unobtained,
 };
-use siros_zkp_catalogues::system::NymAuthSystem;
-use siros_zkp_req::SystemId;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -122,7 +120,7 @@ impl CircuitSource for Mirror {
     }
 }
 
-/// A Cache Storage cache: each file under its pin's name, a URL relative to the page.
+/// A Cache Storage cache: each file under its pin's digest and name, a URL relative to the page.
 pub(crate) struct Cached(Cache);
 
 impl Cached {
@@ -148,7 +146,7 @@ impl CircuitSource for Cached {
     fn obtain<'a>(&'a self, pin: &'static ArtifactPin) -> Self::Obtained<'a> {
         Box::pin(async move {
             let doing = format!("match {}", pin.name);
-            let found = JsFuture::from(self.0.match_with_str(pin.name))
+            let found = JsFuture::from(self.0.match_with_str(&pin.cache_key()))
                 .await
                 .map_err(|e| failed(&doing, &e))?;
             if found.is_undefined() {
@@ -170,7 +168,7 @@ impl CircuitStore for Cached {
             let bytes = Uint8Array::from(pinned.bytes());
             let response = Response::new_with_opt_buffer_source(Some(&bytes))
                 .map_err(|e| failed(&doing, &e))?;
-            JsFuture::from(self.0.put_with_str(pinned.pin().name, &response))
+            JsFuture::from(self.0.put_with_str(&pinned.pin().cache_key(), &response))
                 .await
                 .map_err(|e| failed(&doing, &e))?;
             Ok(())
@@ -180,7 +178,7 @@ impl CircuitStore for Cached {
     fn evict<'a>(&'a self, pin: &'static ArtifactPin) -> Self::Evicted<'a> {
         Box::pin(async move {
             // `delete` answers whether the cache held the file: either way it holds none now.
-            JsFuture::from(self.0.delete_with_str(pin.name))
+            JsFuture::from(self.0.delete_with_str(&pin.cache_key()))
                 .await
                 .map_err(|e| failed(&format!("delete {}", pin.name), &e))?;
             Ok(())
@@ -217,8 +215,7 @@ struct JsObtainInput {
 #[wasm_bindgen(js_name = obtainProver)]
 pub async fn obtain_prover(input: JsValue) -> Result<SystemProver, JsValue> {
     let input: JsObtainInput = from_js(input, "obtain_input")?;
-    let system = NymAuthSystem::from_id(&SystemId::new(&input.system))
-        .ok_or_else(|| host("unknown_system"))?;
+    let system = crate::plugin(&input.system)?.system;
     let mirrors = input
         .url
         .into_iter()
@@ -239,5 +236,8 @@ pub async fn obtain_prover(input: JsValue) -> Result<SystemProver, JsValue> {
                 _ => host(code),
             }
         })?;
-    SystemProver::load(system, &pinned)
+    Ok(SystemProver {
+        system,
+        file: pinned,
+    })
 }

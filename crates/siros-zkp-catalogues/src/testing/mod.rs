@@ -391,7 +391,7 @@ pub fn expected_pseudonym(seed: &[u8; 16], verifier_id: &str) -> [u8; 32] {
 
 /// A digest of every public value and the pseudonym: a test proof binds them as a real proof
 /// does, so a verifier with any other value refuses it.
-fn binding(statement: &Statement<NymAuthSystem>, pseudonym: &PseudonymValue) -> [u8; 32] {
+fn binding(statement: &Statement<NymAuthSystem>, pseudonym: Option<&PseudonymValue>) -> [u8; 32] {
     let date = |d: Option<crate::date::Date>| d.map_or("-".to_owned(), |d| d.to_string());
     let mut h = Sha256::new();
     for part in [
@@ -403,10 +403,13 @@ fn binding(statement: &Statement<NymAuthSystem>, pseudonym: &PseudonymValue) -> 
         statement.proof_time.to_string().as_bytes(),
         date(statement.earliest).as_bytes(),
         date(statement.cutoff).as_bytes(),
-        statement.verifier_input.as_bytes(),
+        statement
+            .verifier_input
+            .as_ref()
+            .map_or(&[][..], |v| v.as_bytes()),
         statement.session_transcript.as_bytes(),
         statement.challenge_digest.as_bytes(),
-        pseudonym.as_bytes(),
+        pseudonym.map_or(&[][..], |v| v.as_bytes()),
     ] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part);
@@ -451,19 +454,22 @@ impl Prover<NymAuthRulebook> for TestProver {
         if let Some(failure) = self.fail {
             return Err(failure);
         }
-        let verifier_input = job.statement().verifier_input.as_bytes();
-        let pseudonym = PseudonymValue::new(match job.statement().system.prf() {
-            Prf::Sha256 => {
+        let pseudonym = match (job.statement().system.prf(), job.statement().verifier_input) {
+            (Some(Prf::Sha256), Some(input)) => {
                 let mut message = b"nym_auth/v1/known-offender-matching-ssc".to_vec();
                 message.extend_from_slice(job.secret_seed());
                 message.extend_from_slice(&[0; 32]);
-                message.extend_from_slice(verifier_input);
-                sha256(&message)
+                message.extend_from_slice(input.as_bytes());
+                Some(PseudonymValue::new(sha256(&message)))
             }
-            Prf::Aes128 => aes_pseudonym(job.secret_seed(), verifier_input),
-            Prf::HashdhBls12381G1 => return Err(ProverFailure::Unavailable),
-        });
-        let digest = binding(job.statement(), &pseudonym);
+            (Some(Prf::Aes128), Some(input)) => Some(PseudonymValue::new(aes_pseudonym(
+                job.secret_seed(),
+                input.as_bytes(),
+            ))),
+            (None, None) => None,
+            _ => return Err(ProverFailure::Unavailable),
+        };
+        let digest = binding(job.statement(), pseudonym.as_ref());
         let zk_proof = digest
             .iter()
             .copied()
@@ -487,22 +493,38 @@ impl ProofVerifier<NymAuthSystem> for TestVerifier {
         pseudonym: &PseudonymValue,
         zk_proof: &ZkProof,
     ) -> Result<(), ProofFailure> {
-        let zk_proof = zk_proof.as_bytes();
-        if zk_proof.len() != proof_len(statement.system) {
-            return Err(ProofFailure::Encoding);
-        }
-        let digest = binding(statement, pseudonym);
-        let expected: Vec<u8> = digest
-            .iter()
-            .copied()
-            .cycle()
-            .take(zk_proof.len())
-            .collect();
-        if zk_proof == expected {
-            Ok(())
-        } else {
-            Err(ProofFailure::Invalid)
-        }
+        check_binding(statement, Some(pseudonym), zk_proof)
+    }
+
+    fn verify_age(
+        &self,
+        statement: &Statement<NymAuthSystem>,
+        zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        check_binding(statement, None, zk_proof)
+    }
+}
+
+fn check_binding(
+    statement: &Statement<NymAuthSystem>,
+    pseudonym: Option<&PseudonymValue>,
+    zk_proof: &ZkProof,
+) -> Result<(), ProofFailure> {
+    let zk_proof = zk_proof.as_bytes();
+    if zk_proof.len() != proof_len(statement.system) {
+        return Err(ProofFailure::Encoding);
+    }
+    let digest = binding(statement, pseudonym);
+    let expected: Vec<u8> = digest
+        .iter()
+        .copied()
+        .cycle()
+        .take(zk_proof.len())
+        .collect();
+    if zk_proof == expected {
+        Ok(())
+    } else {
+        Err(ProofFailure::Invalid)
     }
 }
 

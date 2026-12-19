@@ -683,6 +683,56 @@ fn an_unknown_policy_value_fails_the_construction() {
     );
 }
 
+#[wasm_bindgen_test]
+async fn proof_systems_control_the_advertised_wallet_metadata() {
+    fn build(record: &str, list: Option<&str>) -> Result<WasmEngine, JsValue> {
+        let config = did_config(record, "", None);
+        let host = js_sys::Reflect::get(&config, &"host".into()).unwrap();
+        let callback = js_sys::Function::new_no_args("throw Error('unexpected proof');");
+        for name in ["seed", "prove"] {
+            js_sys::Reflect::set(&host, &name.into(), &callback).unwrap();
+        }
+        if let Some(list) = list {
+            js_sys::Reflect::set(&config, &"proofSystems".into(), &params(list)).unwrap();
+        }
+        WasmEngine::new(config)
+    }
+
+    let age =
+        "urn:circuits:sha256:ef7ae2c57e7ef77de1ad0d40ce9187ccaf16dc350999bcfc256ed29a3aaf7968";
+    let selected = format!(r#"["{age}"]"#);
+    for (record, list) in [("__legacy", None), ("__age", Some(selected.as_str()))] {
+        let engine = build(record, list).expect("a supported profile");
+        // The mock has no Request Object. Only the initial POST matters.
+        let _ = start_did_request(&engine, "&request_uri_method=post").await;
+        let metadata: serde_json::Value =
+            serde_json::from_str(&recorded_text(&format!("{record}-metadata")))
+                .expect("wallet metadata");
+        let ids = &metadata["vp_formats_supported"]["zkp_req"]["system_id_values"];
+        if list.is_some() {
+            assert_eq!(ids, &serde_json::json!([age]));
+        } else {
+            assert_eq!(ids.as_array().unwrap().len(), 4);
+            assert!(!ids.as_array().unwrap().contains(&serde_json::json!(age)));
+        }
+    }
+    for invalid in [
+        "[]",
+        "[123]",
+        r#"["unknown"]"#,
+        &format!(r#"["{age}","{age}"]"#),
+    ] {
+        let error = build("__invalid", Some(invalid))
+            .err()
+            .and_then(|err| err.as_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("proofSystems"),
+            "{invalid} returned {error:?}"
+        );
+    }
+}
+
 /// Catches a partial set of the core path's callbacks, which the core path would meet only after
 /// the End-User consented (design §10.4): the construction refuses it and names what it lacks.
 #[wasm_bindgen_test]
@@ -927,6 +977,10 @@ fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
         const bytes = (text) => Array.from(new TextEncoder().encode(text));
         if (request.url === "{VERIFIER_REQUEST}") {{
             globalThis["{record}-fetch"] = request.url;
+            if (request.method === "POST") {{
+                const body = new TextDecoder().decode(new Uint8Array(request.body));
+                globalThis["{record}-metadata"] = new URLSearchParams(body).get("wallet_metadata");
+            }}
             return Promise.resolve({{ status: 200,
                 headers: ["content-type", "application/oauth-authz-req+jwt"], body: bytes("{jwt}") }});
         }}
@@ -1023,6 +1077,10 @@ fn recorded_text(name: &str) -> String {
 
 /// Starts the DID-identified Verifier's request by reference on a fresh session.
 async fn start_did_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    start_did_request(engine, "").await
+}
+
+async fn start_did_request(engine: &WasmEngine, suffix: &str) -> Result<JsValue, JsValue> {
     let session = call(
         engine,
         "wmp.session.create",
@@ -1041,7 +1099,7 @@ async fn start_did_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
         "wmp": {"session_id": session_id, "version": "0.1"},
         "flow_id": "flow-js-did", "flow_type": "oid4vp",
         "params": format!(
-            "openid4vp://?client_id=decentralized_identifier:{VERIFIER_DID}&request_uri={VERIFIER_REQUEST}"
+            "openid4vp://?client_id=decentralized_identifier:{VERIFIER_DID}&request_uri={VERIFIER_REQUEST}{suffix}"
         ),
     });
     call(

@@ -23,6 +23,8 @@ use crate::verifier_id::VerifierId;
 #[cfg(feature = "request")]
 pub use answer::{Answer, Unanswerable};
 #[cfg(feature = "request")]
+pub(crate) use proving::{check_device, option_results};
+#[cfg(feature = "request")]
 pub use proving::{Prepared, ProveError};
 
 /// The session a presentation is bound to.

@@ -95,7 +95,9 @@ impl CircuitFiles for Storage {
     fn evict(&self, name: String) -> Result<(), CircuitFileError> {
         let mut held = self.0.lock().unwrap();
         held.calls.push(format!("evict {name}"));
-        held.copy = None;
+        if held.copy.as_ref().is_some_and(|(key, _)| *key == name) {
+            held.copy = None;
+        }
         Ok(())
     }
 }
@@ -113,24 +115,22 @@ impl CircuitDownload for Mirror {
 fn the_app_gets_only_the_pinned_file() {
     for artifact in &ARTIFACTS {
         let (system, name) = (artifact.system, artifact.name);
+        let key = format!("{}-{name}", artifact.sha256);
         let file = fetched(artifact);
         let mut flipped = file.clone();
         flipped[artifact.bytes / 2] ^= 0x01;
 
         let storage = Storage::default();
-        storage.0.lock().unwrap().copy = Some((name.to_owned(), flipped.clone()));
+        storage.0.lock().unwrap().copy = Some((key.clone(), flipped.clone()));
         let answer = circuit_artifact(system.to_owned(), Some(Box::new(storage.clone())), None);
         assert_eq!(answer, Err(CircuitError::Pin), "{name}");
         let held = storage.0.lock().unwrap();
-        assert_eq!(
-            held.calls,
-            [format!("read {name}"), format!("evict {name}")]
-        );
+        assert_eq!(held.calls, [format!("read {key}"), format!("evict {key}")]);
         assert!(held.copy.is_none(), "{name}: the flipped copy is evicted");
         drop(held);
 
         let storage = Storage::default();
-        storage.0.lock().unwrap().copy = Some((name.to_owned(), flipped));
+        storage.0.lock().unwrap().copy = Some((key.clone(), flipped));
         let bytes = circuit_artifact(
             system.to_owned(),
             Some(Box::new(storage.clone())),
@@ -143,13 +143,13 @@ fn the_app_gets_only_the_pinned_file() {
         assert_eq!(
             held.calls,
             [
-                format!("read {name}"),
-                format!("evict {name}"),
-                format!("keep {name}")
+                format!("read {key}"),
+                format!("evict {key}"),
+                format!("keep {key}")
             ]
         );
         let (kept_name, kept) = held.copy.as_ref().unwrap();
-        assert_eq!(kept_name, name);
+        assert_eq!(kept_name, &key);
         assert_eq!(
             hex(&Sha256::digest(kept)),
             artifact.sha256,
@@ -165,4 +165,19 @@ fn an_unknown_system_is_refused() {
         circuit_artifact(unknown.to_owned(), None, None),
         Err(CircuitError::UnknownSystem(unknown.to_owned()))
     );
+}
+
+/// Original filenames still work for packaged assets. A v2 cache entry may
+/// share the name, so only its own digest-prefixed key may be evicted.
+#[test]
+fn a_bundled_v1_file_survives_a_v2_lookup() {
+    let artifact = &ARTIFACTS[0];
+    let storage = Storage::default();
+    let file = fetched(artifact);
+    storage.0.lock().unwrap().copy = Some((artifact.name.to_owned(), file.clone()));
+    let get =
+        |system: &str| circuit_artifact(system.to_owned(), Some(Box::new(storage.clone())), None);
+    let v2 = "urn:circuits:sha256:b2cf49f1575fdee4abb06eb03434cd88cb8651f6ad867aaa6a1f815e5b0b9189";
+    assert_eq!(get(v2), Err(CircuitError::Size(artifact.bytes as u64)));
+    assert_eq!(get(artifact.system).unwrap(), file);
 }

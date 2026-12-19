@@ -58,3 +58,7 @@ disallowed_methods = "allow"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[workspace.lints.rust]
+# Only the separately staged experimental backend resolves the v2 kit.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("v2"))'] }

@@ -296,7 +296,7 @@ plays `FromRef`.
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
 | siros-attestation (new) | `verifier_attestation`: the Verifier Attestation JWT and its claims, the issuer's trust question, the attestation's signature under the issuer's `x5c` leaf or resolved key, its validity, the `cnf` key, the `redirect_uris` endpoint rule. |
 | siros-mdoc, siros-sdjwt | Read the session's binding facts; their `vp_formats_supported` members and their placement of a profile's members (`Format::placement`). siros-mdoc owns B.2.6's handover, the RFC 7638 thumbprint, ISO/IEC 18013-5's `SessionTranscript` and the `DeviceMac` module, with the core's `cbor`. siros-mdoc holds nym_auth's "Non-disclosure": a query for `bsc` or `psc` of `eu.nym_auth.v1` is invalid (`Undisclosable`), and no query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`. siros-sdjwt matches `vct_values` against the credential type's `extends` chain. |
-| siros-zkp-catalogues (`plugin`) | The `zkp_req` format: a nym_auth credential's registration under `zkp_req`, the query's rules (`zkp_req` §1, §2, the function catalogue, nym_auth's policy), the system the credential's layout selects, the card, nym_auth's `verifier_id` from the authenticated Verifier, the revalidation at the platform's clock, and the `ZkpPresentation` of the proof the host's prover makes, with its host module `NymSecrets`. The presentation waits on the device key's `SignAsk`, then on a `FormatAsk` that carries the prover's job on the wire (D2). |
+| siros-zkp-catalogues (`plugin`) | `ZkpReq<H>` parses the protocol query, advertises installed systems and dispatches matching and presentation to a `WalletCatalogue<H>`. The default nym_auth catalogue supplies the mdoc view, request policy, option and circuit selection, card, verifier identity, revalidation and presentation. Signing and proving remain host effects (`SignAsk`, then `FormatAsk`, D2). |
 | siros-paso, siros-qes | Revalidate from resources the caller fetched; place their response members by the format's placement. siros-paso defines the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules, verifies an ad-hoc metadata JWT (Proof Metadata §5.3) with siros-x509's `x5c` chain behind its `resolve` feature, classifies an inherence factor as `bio_strong` or `bio_weak` (Risk Signal Registry §2.8), seals signals with `CoseEncrypt` and the core's `cbor` behind its `sealed-signals` feature, and renders another scheme's entries under that scheme's settings (`scheme`, section 4.10.3). |
 | siros-ts12 (new) | TS12 §4.3's four types under `urn:eudi:sca:`, each a PaSO metadata base document, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, the TS12 requirements PaSO's metadata cannot state, TS12's Key Binding JWT claims (section 4.10.2). |
 | siros-credman (new) | Android Credential Manager's sets over the core's consent plans, and their Standard and Payment entries (`AddEntryToSet`, `AddPaymentEntryToSetV2`) mapped from each drawn card and its transaction, for the matcher. |
@@ -1971,7 +1971,7 @@ The modules, by family:
 | `CoseEncrypt` | RFC 9052's `COSE_Encrypt`: PaSO's sealed signals (Risk Signals §7.6) | `encryptions`, `encrypt_cose` | zero-sized | siros-paso, every `resolve` build | | siros-paso, bounded in every build, called under `sealed-signals` |
 | `DeviceMac` | ISO/IEC 18013-5 §9.1.3.5 | `mac` | zero-sized | siros-mdoc | | siros-mdoc; else a `SignAsk` |
 | `Paso` | PaSO Core §6.1, Risk Signals | `version`, `measure` | a handle (the app keeps the measurements) | siros-paso | siros-paso | |
-| `NymSecrets` | the seeds nym_auth's issuers deliver (nym_auth 0.7, "Issuance of the seeds") | `secret_seed` | a handle (the app's keystore) | siros-zkp-catalogues, `plugin` | its `plugin` | |
+| `ProofSecrets` | the seeds nym_auth's issuers deliver (nym_auth 0.7, "Issuance of the seeds") | `secret_seed` | a handle (the app's keystore) | siros-zkp-catalogues, `plugin` | its `plugin` | |
 
 `CoreHost` names the module the core calls with no extension registered: `Platform`, for the
 clock, the credentials' status and the End-User's authentication. Each
@@ -2620,7 +2620,7 @@ authentication stay calls on the host's modules (section 4.2).
 | Consent and interaction | phase 1's display; failures | Shows the consent with `Authenticated::verifier()`: its name, its endpoint, and what the decision's facts carry for display (the intermediated Relying Party's Service, CS-13 WU-INT-04; CS-13 §7.5's warnings). Tells the End-User of every refused request, and obtains an interaction before any error leaves (§15.4.1, §15.9.2, RFC 9700 §4.11.2). For an `Unverified` route, tells the End-User the wallet could not verify the site, shows the `response_uri`'s host, and sends the error only when the End-User chooses to return to the site. Renders issuer images in SVG and PNG, from data URIs and https URLs (HAIP §4.1). | the chosen ids |
 | Invocation | the platform | Registers `haip-vp://`, `openid4vp://` and its https app links, and its DC API handler; passes the Origin the platform asserts. | `Received::dc_api`, `Fetch::of` |
 | Credential registration | the wallet's store, beside the flows | Builds each credential's view through siros-sdjwt's `Registered`, siros-mdoc's `registration::Registered` (an mdoc's values as JSON, RFC 8949 §6.1) and siros-zkp-catalogues' `plugin::Registered` (a credential of the nym_auth `docType` under `zkp_req` alone; an item-layout credential of another `docType` under `zkp_req` and `mso_mdoc`, one id under each, nym_auth rulebook "Non-disclosure") and facts (`aki` and Trusted List values), and validates its issuer signature with x5c key resolution (HAIP §6.1.1), before the matcher reads them. | `Wallet` |
-| Host modules | everywhere | `Haip`: its statements (`verifies`, `agreements`), `verify`, `sign`, `encrypt_jwe` (a fresh ephemeral key and IV per message); `Platform`: `now`, `usable`, `authenticate` (an inherence factor with its matching's facts); the modules the build's registrations and plug-ins bound: `RequestDecryption` (the core's), siros-paso's `Paso`, `RandomIds` and `CoseEncrypt`, siros-mdoc's `DeviceMac`, siros-zkp-catalogues' `NymSecrets`. | values |
+| Host modules | everywhere | `Haip`: its statements (`verifies`, `agreements`), `verify`, `sign`, `encrypt_jwe` (a fresh ephemeral key and IV per message); `Platform`: `now`, `usable`, `authenticate` (an inherence factor with its matching's facts); the modules the build's registrations and plug-ins bound: `RequestDecryption` (the core's), siros-paso's `Paso`, `RandomIds` and `CoseEncrypt`, siros-mdoc's `DeviceMac`, siros-zkp-catalogues' `ProofSecrets`. | values |
 | A format's own ask | `Signing::format_asks`: siros-zkp-catalogues' proof job, on the wire of its `wire` module | Answers with the module that serves the format: the zkp prover system proves the job, at once or later (D2). | the format's output, through `answer`'s `format` |
 | Registration | building the registry | Registers the build's formats, profiles, prefixes, response types, modes, response parameters, POST contributions, answer readers, Request Object rules, hash algorithms and scope queries, `RequestPost` when it posts `wallet_metadata` and `EncryptedRequests` when it asks for an encrypted Request Object; `build` refuses a conflict (`RegistryError`). The matcher's and the wallet's registries come from one registration function generic over the host. | `Registry<H>` |
 
@@ -4224,7 +4224,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 ├── siros-direct-post plain direct_post's answers and errors (§8.2)          uri
 └── siros-zkp-req   zkp_req's protocol layer                                resolve, cbor
-    └── siros-zkp-catalogues  nym_auth; plugin: the zkp_req format, module NymSecrets              resolve, cbor, dc-api, uri; plugin: register
+    └── siros-zkp-catalogues  nym_auth; plugin: the zkp_req format, module ProofSecrets              resolve, cbor, dc-api, uri; plugin: register
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
 siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section   write
 siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table   write
@@ -7837,8 +7837,8 @@ not grow.
   requires on P-256 ("Item layout"). Another device key leaves that form out
   (`RefusedForm::ZkpReq`), and the credential registers under `mso_mdoc`. A signature that does
   not verify ends the flow with an error.
-- `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
-  credentials, after the End-User's authentication and before `Prepared::prepare`.
+- After authentication the engine calls `request_seed` once per selected credential whose
+  catalogue needs a seed. `ProofSecrets` makes these seeds available for presentation.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
   the prover's job on siros-zkp-catalogues' wire, and the answer is the prover's on that wire.
   The engine answers no other format's ask.
@@ -8044,7 +8044,7 @@ and the engine's ports are async. The engine asks every port before the step tha
 answer, and each module answers from data the engine holds:
 - the trust questions of `Pending::questions` before `Pending::authenticate`;
 - the End-User's authentication at `Prepared::need` before `respond`;
-- the seeds of the chosen `zkp_req` credentials through `request_seed` before `respond`;
+- the seeds required by the chosen catalogues through `request_seed` before `respond`;
 - in each round, each `Signing::asks` through `request_sign` and each `Signing::format_asks`
   through `request_proof`, before `Signing::answer`.
 
@@ -8070,6 +8070,12 @@ engine-core's `oid4vci` stores each credential as its issuer returns it. A store
 reaches the core through section 10.3's registration.
 
 ### 10.5 The zkp_req crates
+
+`siros-zkp-req` owns the protocol. `siros-zkp-catalogues` owns the wallet's catalogue
+registry, rulebooks and circuit declarations. Each installation uses one set of capabilities
+for metadata, selection and presentation. A new system plugs into a catalogue and registers
+the prover and verifier readers in the proving workspace. See
+[Installing catalogues and backends](zkp_req_core.md#installing-catalogues-and-backends).
 
 siros-zkp-req and siros-zkp-catalogues change where the removed crates' APIs leave them. Each API
 maps onto the plan's crates:
@@ -8324,7 +8330,7 @@ zkp_req is out of this plan's scope (the owner). Milestone 9 decided its format 
 siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req`. It carries:
 - `wallet_formats`' lists (`proof_backend_values`, `system_id_values`; zkp_req §1.2);
 - nym_auth's "Response confidentiality" over the accepted mode's name and the route's key;
-- its `NymSecrets` module and its double;
+- its `ProofSecrets` module and its double;
 - the proof as an effect of phase 2 (D2): once the device key signs, the presentation waits on a
   `FormatAsk` whose input is the prover's job on the wire of siros-zkp-catalogues' `wire` module.
   The host's prover answers it with its answer on the wire, at once or later;

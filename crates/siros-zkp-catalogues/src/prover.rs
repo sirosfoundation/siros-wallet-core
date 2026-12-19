@@ -47,7 +47,7 @@ pub struct Statement<S> {
     /// C, the latest birth date; `None` for the system's widest value.
     pub cutoff: Option<Date>,
     /// `verifier_input` of the `pseudonym` item.
-    pub verifier_input: VerifierInput,
+    pub verifier_input: Option<VerifierInput>,
     /// The `SessionTranscript`, which seeds Longfellow's transcript.
     pub session_transcript: SessionTranscript,
     /// e2: the SHA-256 of the message the device key signed.
@@ -134,8 +134,8 @@ impl<R: Rulebook + ?Sized> std::fmt::Debug for ProofJob<R> {
 pub struct ProofOutput {
     /// `zk_proof`, as the proof backend specification defines it.
     pub zk_proof: ZkProof,
-    /// The pseudonym the proof establishes. It must equal the catalogue's value.
-    pub pseudonym: PseudonymValue,
+    /// The pseudonym the proof establishes. Absent for assertion-only proofs.
+    pub pseudonym: Option<PseudonymValue>,
 }
 
 /// Why a prover made no proof. The protocol's vocabulary (`zkp_req`, Section 5, and the
@@ -213,6 +213,19 @@ pub enum ProofFailure {
 /// statement is all it reads, so the rulebook itself never enters the signature —
 /// `ProofVerifier<NymAuthSystem>` for the nym_auth backends.
 pub trait ProofVerifier<S> {
+    /// Verifies an assertion-only proof. A pseudonym verifier cannot answer it.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofFailure`]: why the proof is refused.
+    fn verify_age(
+        &self,
+        _statement: &Statement<S>,
+        _zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        Err(ProofFailure::PublicInput)
+    }
+
     /// Verifies `zk_proof` against `statement` and the pseudonym of `results`.
     ///
     /// # Errors

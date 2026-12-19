@@ -33,7 +33,6 @@ use runtime_zk::common::ZkContext;
 use runtime_zk::{ZkProver, ZkVerifier};
 use siros_zkp_catalogues::artifact::{ArchivePin, ArtifactPin, EntryPin, Pinned, Unobtained};
 use siros_zkp_catalogues::attestation::Opening;
-use siros_zkp_catalogues::layout::Attested;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
@@ -44,7 +43,7 @@ use siros_zkp_req::ZkProof;
 
 use crate::lfa2::{Archive, ArchiveError, ArchiveMismatch};
 use crate::witness::decoy::{DecoyCredential, DecoyWitness};
-use crate::witness::item::{ItemParts, ItemWitness, Positions, WitnessError};
+use crate::witness::item::{ItemParts, ItemWitness, WitnessError};
 use crate::witness::mac::{Challenge, LinkedValues, MacKeys, Tags, LINKED};
 use crate::witness::statement::V07Statement;
 use crate::witness::{CircuitFields, HashInput, SignatureInput};
@@ -214,7 +213,7 @@ fn circuit<F: core_algebra::SerializableField>(
 
 /// `longfellow-libzk-v1`, "Transcript": the Verifier rejects a `zk_proof` over 1 MiB before
 /// reading it.
-const MAX_ZK_PROOF: usize = 1 << 20;
+pub(crate) const MAX_ZK_PROOF: usize = 1 << 20;
 
 /// The private values of one proof, the MAC keys aside: what a witness program gives the
 /// composition (Section 7).
@@ -647,7 +646,7 @@ impl Checker {
 
 /// The proof output of `zk_proof` with the witness's pseudonym, which must equal the
 /// catalogue's value for the job (`ProofOutput`).
-fn output(
+pub(crate) fn output(
     job: &ProofJob<NymAuthRulebook>,
     publics: &V07Statement,
     pseudonym: [u8; 32],
@@ -658,7 +657,7 @@ fn output(
     }
     Ok(ProofOutput {
         zk_proof,
-        pseudonym: PseudonymValue::new(pseudonym),
+        pseudonym: Some(PseudonymValue::new(pseudonym)),
     })
 }
 
@@ -781,40 +780,8 @@ impl Prover<NymAuthRulebook> for V07ItemProver {
         if !V07Layout::Item.serves(statement) {
             return Err(ProverFailure::Unavailable);
         }
-        let (Attested::Item(item), Opening::Bsc(birth_date)) = (job.attestation(), job.opening())
-        else {
-            return Err(ProverFailure::CredentialForm);
-        };
         let publics = V07Statement::new(statement).map_err(|_| ProverFailure::Failed)?;
-        let fixed = |bytes: &[u8]| <[u8; 64]>::try_from(bytes).map_err(|_| ProverFailure::Failed);
-        let issuer_signature = fixed(item.issuer_signature().as_bytes())?;
-        let device_signature = fixed(job.device_signature().as_bytes())?;
-        let device_y = item
-            .device_key()
-            .as_ec()
-            .and_then(|key| <[u8; 32]>::try_from(key.y()).ok())
-            .ok_or(ProverFailure::CredentialForm)?;
-        let recorded = item.positions();
-        let parts = ItemParts {
-            sig_structure: item.sig_structure(),
-            bsc_item: item.bsc_item(),
-            psc_item: item.psc_item(),
-            positions: Positions {
-                bsc_digest: recorded.bsc_digest(),
-                psc_digest: recorded.psc_digest(),
-                device_key_x: recorded.device_key_x(),
-                valid_from: recorded.valid_from(),
-                valid_until: recorded.valid_until(),
-                bsc_identifier: recorded.bsc_identifier(),
-                bsc_value: recorded.bsc_value(),
-                psc_identifier: recorded.psc_identifier(),
-            },
-            secret_seed: job.secret_seed(),
-            birth_date: birth_date.as_bytes(),
-            device_y: &device_y,
-            issuer_signature: &issuer_signature,
-            device_signature: &device_signature,
-        };
+        let parts = ItemParts::of_job(job)?;
         let witness =
             ItemWitness::check(&CircuitFields::new(), &publics, &parts).map_err(|e| match e {
                 WitnessError::CredentialForm => ProverFailure::CredentialForm,

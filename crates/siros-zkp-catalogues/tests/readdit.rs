@@ -125,7 +125,7 @@ fn readdit_output(facts: &Value, reference: &str, zk_proof: Vec<u8>) -> ProofOut
     let pseudonym = unhex(&facts[reference]["pseudonym"]);
     ProofOutput {
         zk_proof: ZkProof::new(zk_proof),
-        pseudonym: PseudonymValue::try_from(pseudonym.as_slice()).unwrap(),
+        pseudonym: Some(PseudonymValue::try_from(pseudonym.as_slice()).unwrap()),
     }
 }
 
@@ -152,7 +152,7 @@ fn the_wallet_reaches_readdits_values() {
             "session_transcript": hex(statement.session_transcript.as_bytes()),
             "device_message": hex(prepared.data_to_sign().as_bytes()),
             "challenge_digest": hex(statement.challenge_digest.as_bytes()),
-            "verifier_input": hex(statement.verifier_input.as_bytes()),
+            "verifier_input": hex(statement.verifier_input.unwrap().as_bytes()),
             "issuer_key": key(statement.issuer.key()),
         });
         let elsewhere = ["mdoc", "pseudonym", "presentation_v0_4"];

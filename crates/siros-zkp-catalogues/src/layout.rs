@@ -31,8 +31,8 @@ pub enum Layout {
     /// nym_auth 0.7's decoy-digest layout: `bsc` and `psc` as the MSO's digests, in the compact
     /// profile.
     DecoyDigest,
-    /// nym_auth 0.7's item layout: `bsc` and `psc` as data elements of [`V07_NAMESPACE`], in a
-    /// credential of any `docType`.
+    /// nym_auth 0.7's item layout in a credential of any `docType`. The age-only extension
+    /// requires just `bsc` in [`V07_NAMESPACE`]. The pseudonym circuit also requires `psc`.
     Item,
 }
 
@@ -76,8 +76,16 @@ impl Layout {
     pub fn systems(self) -> &'static [NymAuthSystem] {
         match self {
             Self::V1Items => &[NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1],
-            Self::DecoyDigest => &[NymAuthSystem::LongfellowV07],
-            Self::Item => &[NymAuthSystem::LongfellowV07Item],
+            Self::DecoyDigest => &[
+                NymAuthSystem::LongfellowV07,
+                NymAuthSystem::LongfellowV2,
+                NymAuthSystem::LongfellowV2Age,
+            ],
+            Self::Item => &[
+                NymAuthSystem::LongfellowV07Item,
+                NymAuthSystem::LongfellowV2Item,
+                NymAuthSystem::LongfellowV2ItemAge,
+            ],
         }
     }
 }
@@ -109,20 +117,79 @@ impl Layout {
     ///
     /// [`Selection`]: the Verifier lists no system that reads the layout.
     pub fn select(self, formats: &siros_zkp_req::ZkpFormats) -> Result<NymAuthSystem, Selection> {
-        let systems = self.systems();
-        formats
-            .systems()
-            .iter()
-            .filter_map(|listed| systems.iter().find(|system| system.id() == *listed))
+        self.select_in(formats, &NymAuthSystem::ALL)
+    }
+
+    /// The first listed system that reads this layout and is enabled by the host.
+    ///
+    /// # Errors
+    ///
+    /// [`Selection::NotListed`] if the offer and the host have no such system in common.
+    pub fn select_in(
+        self,
+        formats: &siros_zkp_req::ZkpFormats,
+        enabled: &[NymAuthSystem],
+    ) -> Result<NymAuthSystem, Selection> {
+        self.listed(formats, enabled)
             .find(|system| {
                 formats
                     .proof_backends()
                     .iter()
                     .any(|backend| system.runs_on(backend))
             })
-            .copied()
             .ok_or(Selection::NotListed)
     }
+
+    /// The first system that can answer the approved option on this credential.
+    /// The option checks the proof backend and functions together (`zkp_req` §1.3).
+    #[cfg(feature = "request")]
+    pub(crate) fn for_option_in(
+        self,
+        mdoc: &StoredMdoc,
+        formats: &siros_zkp_req::ZkpFormats,
+        option: crate::pair::NymAuthOption<'_>,
+        date: Option<crate::date::Date>,
+        enabled: &[NymAuthSystem],
+    ) -> Result<NymAuthSystem, Selection> {
+        let has_psc = self == Self::Item
+            && mdoc
+                .name_spaces()
+                .iter()
+                .filter(|space| *space.name() == V07_NAMESPACE)
+                .flat_map(|space| space.items())
+                .any(|item| *item.identifier() == "psc");
+        let length = mdoc.issuer_auth().sig_structure().as_bytes().len();
+        self.listed(formats, enabled)
+            .filter(|&system| self != Self::Item || item_supported(system, has_psc, length))
+            .find(|&system| match date {
+                Some(date) => option.pair(formats, system, date).is_ok(),
+                None => option.pairs_with(formats, system).is_ok(),
+            })
+            .ok_or(Selection::NotListed)
+    }
+
+    pub(crate) fn listed<'a>(
+        self,
+        formats: &'a siros_zkp_req::ZkpFormats,
+        enabled: &'a [NymAuthSystem],
+    ) -> impl Iterator<Item = NymAuthSystem> + 'a {
+        formats
+            .systems()
+            .iter()
+            .filter_map(NymAuthSystem::from_id)
+            .filter(move |system| enabled.contains(system) && self.systems().contains(system))
+    }
+}
+
+/// The original 0.7 item circuit hashes up to 128 SHA-256 blocks, the experimental v2
+/// profiles up to 16. Only the age-only circuit omits the second commitment.
+fn item_supported(system: NymAuthSystem, has_psc: bool, signed_len: usize) -> bool {
+    let limit = if NymAuthSystem::V2.contains(&system) {
+        1_015
+    } else {
+        ItemPart::SigStructure.max_len()
+    };
+    (has_psc || system.age_only()) && signed_len <= limit
 }
 
 /// Why an mdoc of the nym_auth `docType` is out of the compact profile
@@ -436,7 +503,8 @@ impl ItemFault {
 }
 
 /// A nym_auth 0.7 attestation in the item layout: a credential of any `docType` whose
-/// [`V07_NAMESPACE`] holds the `bsc` and `psc` items.
+/// [`V07_NAMESPACE`] holds `bsc` and optionally `psc`. Only the experimental age-only
+/// circuit can use the credential without `psc` (see [`Attested::supports`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ItemMdoc {
     issuer_signed: Vec<u8>,
@@ -447,17 +515,22 @@ pub struct ItemMdoc {
     valid_from: DateTime,
     valid_until: DateTime,
     bsc: [u8; 32],
-    psc: [u8; 32],
     bsc_item: Vec<u8>,
-    psc_item: Vec<u8>,
+    psc: Option<PscItem>,
     positions: ItemPositions,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PscItem {
+    commitment: [u8; 32],
+    bytes: Vec<u8>,
 }
 
 impl ItemMdoc {
     /// Reads `mdoc` in the item layout, as Section 2 gives its form: `issuerAuth` in ES256, a
-    /// P-256 device key with exactly the labels 1, -1, -2 and -3, the `bsc` and `psc` items,
-    /// every data item of the MSO and of both items with the shortest head, S and both items
-    /// within the lengths the circuits hash, and the validity fields as date-times. It records
+    /// P-256 device key with exactly the labels 1, -1, -2 and -3, `bsc` and any supplied
+    /// `psc` with shortest heads throughout the items and MSO, S and these items within
+    /// the lengths the circuits hash, and the validity fields as date-times. It records
     /// the positions of Section 4.1 where the issuer's bytes hold the values.
     ///
     /// # Errors
@@ -475,11 +548,22 @@ impl ItemMdoc {
                 .filter(|space| *space.name() == namespace)
                 .flat_map(|space| space.items())
                 .find(|item| *item.identifier() == name)
-                .ok_or(ItemFault::Element(name))
         };
-        let (bsc_item, psc_item) = (item("bsc")?, item("psc")?);
+        let bsc_item = item("bsc").ok_or(ItemFault::Element("bsc"))?;
         let bsc = commitment(bsc_item.value()).ok_or(ItemFault::Commitment("bsc"))?;
-        let psc = commitment(psc_item.value()).ok_or(ItemFault::Commitment("psc"))?;
+        let psc_item = item("psc");
+        let psc = match psc_item {
+            Some(item) => {
+                if item.bytes().len() > ItemPart::PscItem.max_len() {
+                    return Err(ItemFault::TooLong(ItemPart::PscItem));
+                }
+                Some(PscItem {
+                    commitment: commitment(item.value()).ok_or(ItemFault::Commitment("psc"))?,
+                    bytes: item.bytes().to_vec(),
+                })
+            }
+            None => None,
+        };
         let positions = mdoc
             .item_positions(&namespace, bsc_item, psc_item)
             .map_err(ItemFault::Positions)?;
@@ -496,7 +580,6 @@ impl ItemMdoc {
         for (part, bytes) in [
             (ItemPart::SigStructure, sig_structure),
             (ItemPart::BscItem, bsc_item.bytes()),
-            (ItemPart::PscItem, psc_item.bytes()),
         ] {
             if bytes.len() > part.max_len() {
                 return Err(ItemFault::TooLong(part));
@@ -524,7 +607,6 @@ impl ItemMdoc {
             bsc,
             psc,
             bsc_item: bsc_item.bytes().to_vec(),
-            psc_item: psc_item.bytes().to_vec(),
             positions,
         })
     }
@@ -577,10 +659,10 @@ impl ItemMdoc {
         &self.bsc
     }
 
-    /// `psc`.
+    /// `psc` when the issuer supplied it.
     #[must_use]
-    pub fn psc(&self) -> &[u8; 32] {
-        &self.psc
+    pub fn psc(&self) -> Option<&[u8; 32]> {
+        self.psc.as_ref().map(|item| &item.commitment)
     }
 
     /// I_b, the `IssuerSignedItemBytes` of `bsc`, a private input of the hash circuit.
@@ -589,10 +671,10 @@ impl ItemMdoc {
         &self.bsc_item
     }
 
-    /// I_p, the `IssuerSignedItemBytes` of `psc`, a private input of the hash circuit.
+    /// I_p, a private input of the pseudonym circuit when the credential carries `psc`.
     #[must_use]
-    pub fn psc_item(&self) -> &[u8] {
-        &self.psc_item
+    pub fn psc_item(&self) -> Option<&[u8]> {
+        self.psc.as_ref().map(|item| item.bytes.as_slice())
     }
 
     /// The positions of Section 4.1, private inputs of the hash circuit.
@@ -635,6 +717,14 @@ pub enum Attested {
 }
 
 impl Attested {
+    /// Whether this credential carries every item the system needs. The original 0.7 item
+    /// circuit (Section 4.1) checks both item digests. The age-only extension checks I_b alone.
+    #[must_use]
+    pub fn supports(&self, system: NymAuthSystem) -> bool {
+        self.layout().systems().contains(&system)
+            && !matches!(self, Self::Item(item) if !item_supported(system, item.psc().is_some(), item.sig_structure().len()))
+    }
+
     /// The layout.
     #[must_use]
     pub fn layout(&self) -> Layout {

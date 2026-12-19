@@ -1,133 +1,119 @@
-# Present with zero-knowledge proofs
+# Present and verify zero-knowledge proofs
 
-This guide lets your wallet answer `zkp_req` queries. The verifier then receives a proof of a
-fact about a nym_auth credential, such as an age range or a pseudonym for that verifier.
+The wallet engine and the standalone module share the Rust `zkp_req` catalogue.
+The web module packages the [native Rust API](../../zkp_req_core.md#native-rust-api) for browsers.
+The engine handles OpenID4VP, credential matching and consent. The standalone API
+takes one authenticated query and the user's approved choice.
 
-Steps 1 to 4 serve a wallet that takes the engine. A page that uses the prover alone follows
-steps 1 and 4, and then
-[loads the system that a presenter names](#load-the-system-that-a-presenter-names).
+## 1. Build the module
 
-Before you start, you need:
+Use the repository's Rust toolchain, the `wasm32-unknown-unknown` target, clang,
+and the wasm-bindgen CLI version in `proving/Cargo.lock`. From the repository root,
+run the following commands for a self-contained module.
 
-- a host with the four presentation callbacks. Follow
-  [Connect your wallet's screens and keys](connect-screens-and-keys.md);
-- the prover package `siros-zkp-req-wasm`, built from source. Follow
-  [Build the packages from source](build-from-source.md);
-- each nym_auth credential's 16-byte seed, kept with the credential. The issuance's completion
-  entry delivers it, in `auxiliary_data` or `credential_metadata`, and the engine has checked it
-  against the credential.
+```sh
+proving/scripts/fetch-artifacts.sh
+make check-zkp
+```
 
-## 1. Serve the circuit artifacts
-
-1. In a clone of the repository, run `proving/scripts/fetch-artifacts.sh`. It downloads each
-   pinned artifact into `proving/artifacts/`, and checks its SHA-256.
-2. Copy the files to one directory of your web server, under their own names:
-   `circuits.zst`, `shapes.zst`, `nym_auth_mdoc_v07.lfa2.zst` and
-   `nym_auth_mdoc_v07_item.lfa2.zst`.
-3. Serve your page from a secure context, such as `https`. The prover keeps the files in Cache
-   Storage.
+Serve the contents of `target/zkp/` together, with the Wasm file as
+`application/wasm`. `make zkp` skips the Node proof tests. The
+[TypeScript declarations](../../../proving/siros-zkp-req-wasm/npm/index.d.ts)
+describe the inputs and results.
 
 ## 2. Run the prover in a Web Worker
 
-The prover proves on one thread. Run it in a worker, so that the page stays responsive.
-
-The worker loads the system of each job on demand:
-
-1. Read the job's system with `jobSystem(job)`.
-2. If `provers.systems()` lacks that system, load it with `obtainProver`, and hold it with
-   `provers.add`.
-3. Answer the job with `provers.answer(job)`.
-
-The first job of a system waits for the download of its artifact. To spare that wait, list the
-systems of your issuers' credentials in `preload`.
-[The prover package](../reference/prover.md#systems) maps each credential layout to its systems.
+`createZkp()` starts a module worker on first use in a browser window.
+It keeps the checked circuits for the lifetime of the instance.
+Give your [wallet host](connect-screens-and-keys.md) both callbacks.
 
 ```ts
-// prover.worker.ts
-import initProver, { ZkpProvers, jobSystem, obtainProver } from "siros-zkp-req-wasm";
-
-// The systems to load when the worker starts. Each other system loads at its first job.
-const preload: string[] = [];
-
-async function load(provers: ZkpProvers, system: string): Promise<void> {
-  if (!provers.systems().includes(system)) {
-    provers.add(await obtainProver({ system, cache: "zkp-circuits", mirrors: [`${self.location.origin}/circuits/`] }));
-  }
-}
-
-const provers = (async () => {
-  await initProver();
-  const loaded = new ZkpProvers();
-  for (const system of preload) await load(loaded, system);
-  return loaded;
-})();
-
-self.onmessage = async (event: MessageEvent<{ id: number; job: Uint8Array }>) => {
-  const { id, job } = event.data;
-  try {
-    const loaded = await provers;
-    await load(loaded, jobSystem(job));
-    self.postMessage({ id, answer: loaded.answer(job) });
-  } catch (error) {
-    self.postMessage({ id, error });
-  }
-};
-```
-
-## 3. Give the host `seed` and `prove`
-
-1. In `seed`, answer the credential's seed in base64url. Decline when the user cancels the
-   unlock of your key store.
-2. In `prove`, send the job's bytes to the worker, and answer its result in base64url.
-
-```ts
+import { createZkp } from "./zkp/index.js";
 import type { WalletHost } from "@sirosfoundation/siros-wallet-core";
 
-declare function storedSeed(credentialId: string): Promise<Uint8Array | null>; // null: the user cancelled
-
-// A proof's answer holds hundreds of kilobytes: the loop converts it in chunks.
-function toBase64url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-const fromBase64url = (text: string) =>
-  Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-
-const worker = new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" });
-const pending = new Map<number, { resolve: (answer: Uint8Array) => void; reject: (error: unknown) => void }>();
-let next = 0;
-worker.onmessage = (event: MessageEvent<{ id: number; answer?: Uint8Array; error?: unknown }>) => {
-  const { id, answer, error } = event.data;
-  const waiting = pending.get(id);
-  pending.delete(id);
-  if (answer) waiting?.resolve(answer);
-  else waiting?.reject(error);
-};
+const zkp = createZkp();
+declare function storedSeed(id: string): Promise<Uint8Array | null>;
 
 export const proofs: Pick<WalletHost, "seed" | "prove"> = {
-  async seed(ask) {
-    const seed = await storedSeed(ask.credential_id);
-    if (seed === null) throw { declined: true };
-    return { secret_seed: toBase64url(seed) };
+  async seed({ credential_id }) {
+    const seed = await storedSeed(credential_id);
+    if (!seed) throw { declined: true };
+    const encoded = btoa(String.fromCharCode(...seed));
+    return { secret_seed: encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
   },
-  async prove(ask) {
-    const answer = await new Promise<Uint8Array>((resolve, reject) => {
-      const id = next++;
-      pending.set(id, { resolve, reject });
-      worker.postMessage({ id, job: fromBase64url(ask.job) });
-    });
-    return { answer: toBase64url(answer) };
-  },
+  prove: zkp.proofHost,
 };
 ```
 
-Add `proofs` to your host beside the four presentation callbacks.
+Merge `proofs` into the host. Keep each credential's issued 16-byte seed in the
+wallet. Proof jobs contain the seed. Never log, persist or forward them to a server.
+Call `zkp.close()` when the wallet closes.
 
-## 4. Carry the licence notices
+## 3. Prove or verify without the engine
 
-The prover links code under MPL-2.0 and Apache-2.0. Carry their notices on the page that serves
-it.
+```ts
+const holder = createZkp();
+const eligibility = await holder.canProve(request, credential);
+if (!eligibility.compatible) {
+  holder.close();
+  throw new Error(eligibility.reason); // Keep the reason local to the holder.
+}
+const presentation = await holder.prove(request, credential, data =>
+  crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, deviceKey, data.slice())
+);
+holder.close();
+
+// At the verifier, after decrypting the response.
+const verifier = createZkp();
+const checked = await verifier.verify(originalRequest, presentation, {
+  anchors: issuerAnchorsDer, maxAge: 300, skew: 10,
+});
+verifier.close();
+```
+
+- Authenticate the request and obtain consent before proving. Pass the original DCQL
+  credential query, client metadata, client ID, nonce and response encryption key
+  or its thumbprint. Supply the actual DC API origin or redirect response URI.
+  For several alternatives set `option` to the approved zero-based index.
+- Pass `issuerSigned` as unpadded base64url and `seed` as bytes. The device signer
+  receives the COSE signing input and returns a raw 64-byte ES256 signature.
+- `canProve` is optional. It checks the selected assertions without loading a
+  circuit or signing, even in a slim build without a loader. It returns
+  `{ compatible: true, system }` or `{ compatible: false, reason }`.
+  An age outside the range gives `age_out_of_range`. A successful check does
+  not guarantee the signing key or circuit file will be available later.
+- `prove` returns the CBOR `ZkpPresentation`. The caller packages and encrypts the
+  response. The legacy `ZkpPresenter.assemble` and `vpTokenJson` pair uses the
+  earlier rulebook envelope.
+- Verify using the verifier's own request, session, trust anchors and freshness
+  policy in seconds. Use only the successful return value. An age-only assertion
+  sets `ageCheck` and has no pseudonym in `results`.
+
+## 4. Choose systems and circuits
+
+The default is the four original systems. `await availablePlugins()` lists compiled
+system IDs. To restrict them, pass the same nonempty list of unique IDs as
+`plugins` to `createZkp` and `proofSystems` to the engine configuration.
+Enable only systems supported by the deployed prover and verifier.
+
+For external circuits use `ZKP_BUNDLE=0 make zkp` and serve `target/zkp-slim/`.
+A loader also overrides bundled archives. Return the compressed file as bytes.
+
+```ts
+const zkp = createZkp({
+  plugins,
+  loadCircuit: ({ system, file }) => readLocalArchive(system, file),
+});
+```
+
+Key storage by system ID or digest. Two versions may use the same filename.
+Rust checks length and SHA-256 before use. A failed load rejects the operation
+and may be retried. The loader receives only the public descriptor. Prefer local
+storage when fetching a circuit would reveal the user's choice.
+
+The [optional v2 build](../../zkp_req_core.md#installing-catalogues-and-backends)
+uses a separate kit. Carry the MPL-2.0 and Apache-2.0 third-party notices when
+serving the package.
 
 ## Load the system that a presenter names
 

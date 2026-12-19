@@ -13,6 +13,7 @@ use siros_zkp_catalogues::artifact::{
     ArtifactPin, CircuitSource, CircuitStore, Pinned, Sources, Unobtained,
 };
 use siros_zkp_catalogues::system::NymAuthSystem;
+use siros_zkp_req::SystemId;
 
 /// Why an app callback gave no answer.
 #[derive(uniffi::Error, Clone, Debug, PartialEq, Eq)]
@@ -36,7 +37,9 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for CircuitFileError {
     }
 }
 
-/// The app's copies of circuit artifacts, in its bundle or its storage, by file name.
+/// The SDK calls `read` with the digest-prefixed cache key first. On a miss it
+/// tries the original filename for a bundled or pre-existing file. Different
+/// systems can share a filename, so writes and evictions use only the cache key.
 #[uniffi::export(callback_interface)]
 pub trait CircuitFiles: Send + Sync {
     /// The bytes the app holds under `name`, or `None` when it holds no such file.
@@ -45,7 +48,8 @@ pub trait CircuitFiles: Send + Sync {
     /// Keeps `bytes` under `name`: a downloaded file that matched its pin.
     fn keep(&self, name: String, bytes: Vec<u8>) -> Result<(), CircuitFileError>;
 
-    /// Removes the copy held under `name`: a copy that failed its pin.
+    /// Removes the cached copy under `name` if present. Succeed if it is absent,
+    /// including when a bundled file belongs to a different circuit.
     fn evict(&self, name: String) -> Result<(), CircuitFileError>;
 }
 
@@ -114,7 +118,11 @@ impl CircuitSource for AppFiles {
     type Obtained<'a> = Ready<Result<Vec<u8>, Unobtained>>;
 
     fn obtain<'a>(&'a self, pin: &'static ArtifactPin) -> Self::Obtained<'a> {
-        ready(answered(self.0.read(pin.name.to_owned())))
+        let bytes = match self.0.read(pin.cache_key()) {
+            Ok(None) => self.0.read(pin.name.to_owned()),
+            found => found,
+        };
+        ready(answered(bytes))
     }
 }
 
@@ -125,7 +133,7 @@ impl CircuitStore for AppFiles {
     fn keep<'a>(&'a self, pinned: &'a Pinned) -> Self::Kept<'a> {
         ready(
             self.0
-                .keep(pinned.pin().name.to_owned(), pinned.bytes().to_vec())
+                .keep(pinned.pin().cache_key(), pinned.bytes().to_vec())
                 .map_err(|e| Unobtained::Failed(e.to_string())),
         )
     }
@@ -133,7 +141,7 @@ impl CircuitStore for AppFiles {
     fn evict<'a>(&'a self, pin: &'static ArtifactPin) -> Self::Evicted<'a> {
         ready(
             self.0
-                .evict(pin.name.to_owned())
+                .evict(pin.cache_key())
                 .map_err(|e| Unobtained::Failed(e.to_string())),
         )
     }
@@ -152,9 +160,9 @@ impl CircuitSource for AppDownload {
 
 /// The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
 ///
-/// The app's `files` answer first, then its `download`. A held copy that fails the pin is
-/// evicted. A downloaded copy that matches is kept in `files`. The answer is the file's bytes,
-/// for the app's prover of that system.
+/// The SDK tries the cache, then a bundled file on a cache miss, then `download`.
+/// It evicts invalid cache entries, leaves bundled files untouched and caches
+/// verified downloads. It returns the verified bytes to the app's prover.
 ///
 /// # Errors
 ///
@@ -167,9 +175,7 @@ pub fn circuit_artifact(
     files: Option<Box<dyn CircuitFiles>>,
     download: Option<Box<dyn CircuitDownload>>,
 ) -> Result<Vec<u8>, CircuitError> {
-    let system = NymAuthSystem::ALL
-        .into_iter()
-        .find(|system| system.id().as_str() == system_id)
+    let system = NymAuthSystem::from_id(&SystemId::new(&system_id))
         .ok_or(CircuitError::UnknownSystem(system_id))?;
     let sources = Sources::new(
         files.map(AppFiles),

@@ -32,7 +32,7 @@ pub fn a_failed_load_poisons_nothing_the_table_stays_loadable() {
     // The failed arm: garbage bytes refuse the pin (the artifact_pin
     // host code), the table stays empty, and — the contract — a later
     // load with the real artifact succeeds on the SAME instance.
-    let mut provers = siros_zkp_req_wasm::ZkpProvers::new();
+    let mut provers = siros_zkp_req_wasm::ZkpProvers::new().unwrap();
     assert_eq!(systems_of(&provers), Vec::<String>::new());
 
     let refused = provers.load_longfellow(&[0xde, 0xad, 0xbe, 0xef]);
@@ -61,7 +61,7 @@ pub fn the_load_is_repeatedly_retriable() {
     // fail again (a second garbage load over the loaded table), load
     // again — every sequence lands in the state the last call asked
     // for, never a stuck one.
-    let mut provers = siros_zkp_req_wasm::ZkpProvers::new();
+    let mut provers = siros_zkp_req_wasm::ZkpProvers::new().unwrap();
     assert!(provers.load_longfellow(&[0x00]).is_err());
     provers.load_longfellow(&circuits_zst()).expect("load 1");
     assert!(provers.load_longfellow(&[0x00]).is_err());

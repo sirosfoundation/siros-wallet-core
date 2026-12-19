@@ -1,5 +1,5 @@
-//! The opening of `bsc` and the pseudonym under one AES-128 key schedule, which every layout of
-//! nym_auth 0.7 proves (nym_auth, Attributes and PRF `aes-128`), and the ECDSA checks of the
+//! The opening of `bsc` and, when requested, the pseudonym under one AES-128 key schedule
+//! (nym_auth, Attributes and PRF `aes-128`), and the ECDSA checks of the
 //! prover's tests (Section 7, step 1).
 
 use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
@@ -10,6 +10,20 @@ use super::aes128::{RoundKeys, SboxTrace};
 
 /// The S-boxes of the four encryptions and the key schedule: 40 + 4 × 160.
 pub const SBOXES: usize = 680;
+
+/// Just the two opening blocks under one key schedule. No verifier input or
+/// pseudonym encryptions are needed by either age-only circuit.
+#[cfg(feature = "v2")]
+pub(crate) fn opening_trace(
+    seed: &[u8; 16],
+    birth: &[u8; 10],
+    bsc: &[u8; 32],
+) -> Option<SboxTrace> {
+    let mut trace = SboxTrace::with_capacity(40 + 2 * 160);
+    let keys = RoundKeys::expand(seed, &mut trace);
+    let opened = bsc_plaintexts(birth).map(|block| keys.encrypt(&block, &mut trace));
+    (join(opened) == *bsc).then_some(trace)
+}
 
 /// The four encryptions of the hash circuit under one key schedule (Section 4).
 pub struct Aes {

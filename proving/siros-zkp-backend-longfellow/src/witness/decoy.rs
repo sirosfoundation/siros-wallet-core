@@ -81,6 +81,57 @@ impl std::fmt::Debug for DecoyWitness {
     }
 }
 
+/// Credential checks shared by the old witness encoder and the v2 compact prover.
+pub(crate) struct Checked {
+    pub(crate) sboxes: SboxTrace,
+    pub(crate) aes: Aes,
+    e: [u8; 32],
+    valid: Differences,
+    age: Differences,
+}
+
+pub(crate) fn preflight(
+    statement: &V07Statement,
+    credential: &DecoyCredential,
+    secret_seed: &[u8; 16],
+    birth_date: &[u8; 10],
+    device_signature: &[u8; 64],
+) -> Result<Checked, WitnessError> {
+    let e: [u8; 32] = Sha256::digest(credential.sig_structure()).into();
+    if !verifies(&statement.issuer_key, &e, credential.issuer_signature()) {
+        return Err(WitnessError::IssuerSignature);
+    }
+    let birth = DigitDate::read(birth_date).ok_or(WitnessError::SeedMismatch)?;
+    let mut sboxes = SboxTrace::with_capacity(SBOXES);
+    let aes = Aes::run(secret_seed, birth_date, statement.aes_block(), &mut sboxes);
+    if aes.bsc != *credential.bsc() {
+        return Err(WitnessError::SeedMismatch);
+    }
+    let valid = Differences::of(
+        statement.time.value(),
+        credential.valid_from().value(),
+        credential.valid_until().value(),
+    )
+    .ok_or(WitnessError::Validity)?;
+    let age = Differences::of(
+        birth.value(),
+        statement.earliest.value(),
+        statement.cutoff.value(),
+    )
+    .ok_or(WitnessError::AgeOutOfRange)?;
+    if !verifies(credential.device_key(), &statement.e2, device_signature) {
+        return Err(WitnessError::DeviceBinding);
+    }
+
+    Ok(Checked {
+        e,
+        sboxes,
+        aes,
+        valid,
+        age,
+    })
+}
+
 impl DecoyWitness {
     /// Runs the tests of Section 7, step 1, in its order, on `credential`, the opening of `bsc`
     /// (`secret_seed` and `birth_date`) and the device signature r ‖ s. The credential's form
@@ -98,32 +149,19 @@ impl DecoyWitness {
         birth_date: &[u8; 10],
         device_signature: &[u8; 64],
     ) -> Result<Self, WitnessError> {
-        let e: [u8; 32] = Sha256::digest(credential.sig_structure()).into();
-        if !verifies(&statement.issuer_key, &e, credential.issuer_signature()) {
-            return Err(WitnessError::IssuerSignature);
-        }
-        let birth = DigitDate::read(birth_date).ok_or(WitnessError::SeedMismatch)?;
-        let mut sboxes = SboxTrace::with_capacity(SBOXES);
-        let aes = Aes::run(secret_seed, birth_date, statement.aes_block(), &mut sboxes);
-        if aes.bsc != *credential.bsc() {
-            return Err(WitnessError::SeedMismatch);
-        }
-        let valid = Differences::of(
-            statement.time.value(),
-            credential.valid_from().value(),
-            credential.valid_until().value(),
-        )
-        .ok_or(WitnessError::Validity)?;
-        let age = Differences::of(
-            birth.value(),
-            statement.earliest.value(),
-            statement.cutoff.value(),
-        )
-        .ok_or(WitnessError::AgeOutOfRange)?;
-        if !verifies(credential.device_key(), &statement.e2, device_signature) {
-            return Err(WitnessError::DeviceBinding);
-        }
-
+        let Checked {
+            e,
+            sboxes,
+            aes,
+            valid,
+            age,
+        } = preflight(
+            statement,
+            credential,
+            secret_seed,
+            birth_date,
+            device_signature,
+        )?;
         let signature = SignatureWitness::new(
             fields,
             &Verification {

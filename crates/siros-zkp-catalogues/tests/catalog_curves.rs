@@ -113,8 +113,12 @@ fn each_system_has_its_catalog_entrys_curves() {
     let entry = |system: NymAuthSystem| match system {
         NymAuthSystem::LongfellowV1 => longfellow_mdoc_v1(),
         NymAuthSystem::VegaV1 => vega_mdoc_v1(),
-        NymAuthSystem::LongfellowV07 => longfellow_mdoc_v07(),
-        NymAuthSystem::LongfellowV07Item => longfellow_mdoc_v07_item(),
+        NymAuthSystem::LongfellowV07
+        | NymAuthSystem::LongfellowV2
+        | NymAuthSystem::LongfellowV2Age => longfellow_mdoc_v07(),
+        NymAuthSystem::LongfellowV07Item
+        | NymAuthSystem::LongfellowV2Item
+        | NymAuthSystem::LongfellowV2ItemAge => longfellow_mdoc_v07_item(),
     };
     for system in NymAuthSystem::ALL {
         let catalogued = CircuitCurves::from_catalog(&entry(system)).unwrap();

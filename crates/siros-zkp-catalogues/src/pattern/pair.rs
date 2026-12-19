@@ -61,24 +61,36 @@ impl<'q, R: Rulebook + ?Sized> OptionView<'q, R> {
         spec: &'static SystemSpec<R::System>,
         d: Date,
     ) -> Result<Pair<'q, R>, PairRefusal<Unsupported>> {
-        let query = self.query;
-        let bounds = query.option_bounds(self.option, d);
-        let pseudonym = query.option_pseudonym(self.option);
-        let system = SystemRef::<R>::of(spec);
-        let backend = usable_backend(formats, query.query().credential_type(), &system, |s| {
-            supports::<R>(s.spec(), pseudonym.map(|item| item.pseudonym), &bounds)
-        })?
-        .clone();
-        // Every system supports only options with a `pseudonym`.
-        let pseudonym = pseudonym.ok_or(PairRefusal::Unsupported(Unsupported::NoPseudonym))?;
+        let bounds = self.query.option_bounds(self.option, d);
+        let (backend, pseudonym) = self.paired(formats, spec, &bounds)?;
         Ok(Pair {
             option: self,
             spec,
-            backend,
+            backend: backend.clone(),
             date: d,
             bounds,
             pseudonym,
         })
+    }
+
+    /// The same protocol checks drive selection (widest bounds) and preparation
+    /// (the actual date). The config shape requires a pseudonym.
+    pub(crate) fn paired<'f>(
+        self,
+        formats: &'f ZkpFormats,
+        spec: &'static SystemSpec<R::System>,
+        bounds: &Bounds,
+    ) -> Result<(&'f ProofBackend, PseudonymItem<'q>), PairRefusal<Unsupported>> {
+        let pseudonym = self.query.option_pseudonym(self.option);
+        let system = SystemRef::<R>::of(spec);
+        let backend = usable_backend(
+            formats,
+            self.query.query().credential_type(),
+            &system,
+            |s| supports::<R>(s.spec(), pseudonym.map(|item| item.pseudonym), bounds),
+        )?;
+        let pseudonym = pseudonym.ok_or(PairRefusal::Unsupported(Unsupported::NoPseudonym))?;
+        Ok((backend, pseudonym))
     }
 }
 

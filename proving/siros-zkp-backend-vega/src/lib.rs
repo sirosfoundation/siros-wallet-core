@@ -27,6 +27,7 @@ use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
+use siros_zkp_catalogues::providers::Provider;
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
@@ -106,16 +107,19 @@ impl Dates {
         })
     }
 
-    fn statement<'a>(&'a self, statement: &'a Statement<NymAuthSystem>) -> VegaStatement<'a> {
-        VegaStatement {
+    fn statement<'a>(
+        &'a self,
+        statement: &'a Statement<NymAuthSystem>,
+    ) -> Option<VegaStatement<'a>> {
+        Some(VegaStatement {
             issuer_key_x: statement.issuer.key().x(),
             issuer_key_y: statement.issuer.key().y(),
             time: &self.time,
             earliest: &self.earliest,
             cutoff: &self.cutoff,
             challenge_digest: statement.challenge_digest.as_bytes(),
-            verifier_input: statement.verifier_input.as_bytes(),
-        }
+            verifier_input: statement.verifier_input.as_ref()?.as_bytes(),
+        })
     }
 }
 
@@ -128,6 +132,7 @@ impl Prover<NymAuthRulebook> for VegaNymAuth {
             return Err(ProverFailure::Unavailable);
         }
         let dates = Dates::of(statement).ok_or(ProverFailure::Failed)?;
+        let public = dates.statement(statement).ok_or(ProverFailure::Failed)?;
         let holder = Holder {
             issuer_signed: job.issuer_signed(),
             secret_seed: job.secret_seed(),
@@ -135,21 +140,20 @@ impl Prover<NymAuthRulebook> for VegaNymAuth {
         };
         // `Input` and `Refused(Credential)` hold a credential outside the system's form together
         // with other causes, so neither is `credential_form`.
-        let proved =
-            vega::prove(&self.0, &dates.statement(statement), &holder).map_err(|e| match e {
-                Error::Input(_)
-                | Error::Shapes(_)
-                | Error::UnknownCircuit(_)
-                | Error::Refused(_)
-                | Error::Prover(_)
-                | Error::ProofEncoding(_)
-                | Error::ProofInvalid(_)
-                | Error::Mismatch(_)
-                | Error::Internal(_) => ProverFailure::Failed,
-            })?;
+        let proved = vega::prove(&self.0, &public, &holder).map_err(|e| match e {
+            Error::Input(_)
+            | Error::Shapes(_)
+            | Error::UnknownCircuit(_)
+            | Error::Refused(_)
+            | Error::Prover(_)
+            | Error::ProofEncoding(_)
+            | Error::ProofInvalid(_)
+            | Error::Mismatch(_)
+            | Error::Internal(_) => ProverFailure::Failed,
+        })?;
         Ok(ProofOutput {
             zk_proof: ZkProof::new(proved.proof),
-            pseudonym: PseudonymValue::new(proved.pseudonym),
+            pseudonym: Some(PseudonymValue::new(proved.pseudonym)),
         })
     }
 }
@@ -167,8 +171,9 @@ impl ProofVerifier<NymAuthSystem> for VegaNymAuth {
             return Err(ProofFailure::Internal);
         }
         let dates = Dates::of(statement).ok_or(ProofFailure::Internal)?;
-        let reported = vega::verify(&self.0, &dates.statement(statement), zk_proof.as_bytes())
-            .map_err(|e| match e {
+        let public = dates.statement(statement).ok_or(ProofFailure::Internal)?;
+        let reported =
+            vega::verify(&self.0, &public, zk_proof.as_bytes()).map_err(|e| match e {
                 Error::ProofEncoding(_) => ProofFailure::Encoding,
                 Error::ProofInvalid(_) => ProofFailure::Invalid,
                 Error::Mismatch(_) => ProofFailure::PublicInput,
@@ -185,4 +190,34 @@ impl ProofVerifier<NymAuthSystem> for VegaNymAuth {
             Err(ProofFailure::PublicInput)
         }
     }
+}
+
+impl ArtifactError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Pin(_) => "artifact_pin",
+            Self::Decompress(_) => "artifact_decompress",
+            Self::Content(_) => "artifact_content",
+            Self::Shapes(_) => "artifact_refused",
+        }
+    }
+}
+
+/// Vega readers in catalogue order. The host supplies the pinned shapes on demand.
+pub fn providers() -> impl Iterator<Item = Provider<NymAuthRulebook>> {
+    std::iter::once(Provider {
+        system: SYSTEM,
+        backends: SYSTEM.backends(),
+        pin: &SYSTEM.circuit_artifact().compressed,
+        prover: |file| {
+            Ok(Box::new(
+                VegaNymAuth::load(file).map_err(ArtifactError::code)?,
+            ))
+        },
+        verifier: |file| {
+            Ok(Box::new(
+                VegaNymAuth::load(file).map_err(ArtifactError::code)?,
+            ))
+        },
+    })
 }
