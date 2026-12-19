@@ -145,3 +145,145 @@ async fn phase_one_checks_requests_before_host_proof_capabilities() {
         assert_eq!(log.posts(), 1, "{row}: {:?}", log.lines());
     }
 }
+
+/// A signed request, through the real flow with a scripted wallet and verifier.
+async fn exercise(host: WalletHost, query: &Value, bad_name: bool) -> (Arc<WalletHost>, Arc<Http>) {
+    let log = host.log.clone();
+    let mut request: Value =
+        serde_json::from_str(&payload(SAN, "direct_post", &verifier_key(), query, ""))
+            .expect("request");
+    if bad_name {
+        request["client_metadata"]["client_name"] = json!(123);
+    }
+    let http = Arc::new(Http::new(
+        log.clone(),
+        vec![
+            (
+                REQUEST_URI.to_owned(),
+                ok(
+                    "application/oauth-authz-req+jwt",
+                    signed_object(&request.to_string()),
+                ),
+            ),
+            (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
+        ],
+    ));
+    let host = Arc::new(host);
+    let ctx = context(host.clone(), http.clone(), Arc::new(Sink::default()));
+    flow(Arc::new(Trust::permitting(log)))
+        .start_flow(&ctx, &start(json!(link(SAN))))
+        .await
+        .expect("flow ends");
+    (host, http)
+}
+
+fn post_error(http: &Http) -> String {
+    let posts = http.posted();
+    assert_eq!(posts.len(), 1);
+    posts
+        .iter()
+        .flatten()
+        .find(|(k, _)| k == "error")
+        .expect("error")
+        .1
+        .clone()
+}
+
+fn app() -> WalletHost {
+    WalletHost::new(
+        Arc::new(Log::default()),
+        Some(wallet(&[pid("1990-01-01")])),
+        Acts::Return,
+    )
+}
+
+#[tokio::test]
+async fn declining_the_first_signature_stops_the_round() {
+    let mut query = pid_query();
+    let mut second = query["credentials"][0].clone();
+    second["id"] = json!("second");
+    query["credentials"]
+        .as_array_mut()
+        .expect("queries")
+        .push(second);
+    let (host, http) = exercise(
+        app().failing("sign", common::Fails::Declined),
+        &query,
+        false,
+    )
+    .await;
+    assert_eq!(post_error(&http), "access_denied");
+    assert_eq!(host.signed.lock().expect("asks").len(), 1);
+}
+
+#[tokio::test]
+async fn a_credential_withdrawn_during_consent_is_never_signed() {
+    let mut host = app();
+    let mut updated = host.wallet.clone().expect("wallet");
+    updated.credentials[0].usable = false;
+    host.refreshed = Some(updated);
+    let (host, http) = exercise(host, &pid_query(), false).await;
+    assert!(host.signed.lock().expect("asks").is_empty());
+    assert_eq!(post_error(&http), "access_denied");
+}
+
+#[tokio::test]
+async fn a_changed_disclosure_under_the_same_id_needs_fresh_consent() {
+    let mut host = app();
+    host.refreshed = Some(wallet(&[pid("2001-02-03")]));
+    let mut query = pid_query();
+    query["credentials"][0]["claims"][0]["path"] = json!(["birthdate"]);
+    let (host, _) = exercise(host, &query, false).await;
+    let consents = host.consents.lock().expect("consents");
+    assert_eq!(consents.len(), 2);
+    assert_ne!(options(&consents[0]), options(&consents[1]));
+    assert_eq!(host.signed.lock().expect("asks").len(), 1);
+    assert_eq!(
+        host.log
+            .lines()
+            .iter()
+            .filter(|l| l.ends_with(REQUEST_URI))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn invalid_verifier_display_is_independent_of_wallet_contents() {
+    for held in [vec![pid("1990-01-01")], vec![]] {
+        let host = WalletHost::new(Arc::new(Log::default()), Some(wallet(&held)), Acts::Return);
+        let (host, http) = exercise(host, &pid_query(), true).await;
+        assert_eq!(post_error(&http), "invalid_request");
+        assert!(host.consents.lock().expect("consents").is_empty());
+        assert!(host.signed.lock().expect("asks").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_available_sibling_format_cannot_authorize_a_withdrawn_form() {
+    let mut host = app();
+    let mut updated = host.wallet.clone().expect("wallet");
+    let mut sibling = updated.credentials[0].clone();
+    sibling.format = "other_format".to_owned();
+    updated.credentials[0].usable = false;
+    updated.credentials.push(sibling);
+    host.refreshed = Some(updated);
+    let (host, http) = exercise(host, &pid_query(), false).await;
+    assert!(host.signed.lock().expect("asks").is_empty());
+    assert_eq!(post_error(&http), "access_denied");
+}
+
+#[tokio::test]
+async fn a_new_unselected_credential_does_not_repeat_the_prompt() {
+    let mut host = app();
+    let mut updated = host.wallet.clone().expect("wallet");
+    let mut additional = updated.credentials[0].clone();
+    additional.id = "additional".to_owned();
+    updated.credentials.insert(0, additional);
+    host.refreshed = Some(updated);
+    let (host, _) = exercise(host, &pid_query(), false).await;
+    assert_eq!(host.consents.lock().expect("consents").len(), 1);
+    let signed = host.signed.lock().expect("asks");
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signed[0].key_id.as_deref(), Some("pid"));
+}

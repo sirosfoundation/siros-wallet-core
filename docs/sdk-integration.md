@@ -161,11 +161,12 @@ crates in WASM; the engine core joins them in the same module.
 
 `create_engine_with_presentation` runs each presentation on the presentation core's path (design
 §10.4). `create_engine_with_proofs` adds the `zkp_req` format. An engine built with
-`create_engine` keeps every presentation on the engine's own flow. Each constructor throws
+`create_engine` supports issuance only. Starting a presentation without the wallet callbacks
+fails locally with `-31006`. Each constructor throws
 `SdkException.Cannot` when the engine cannot be built, such as for an unknown `consent_check`.
 
 ```kotlin
-val engine = createEngineWithPresentation(EngineConfig(...), http, host, pdp, AppPresentationHost())
+val engine = createEngineWithPresentation(EngineConfig(...), http, host, pdp, AppPresentationHost(), issuance = null)
 ```
 
 An app adds four parts to what it implements for `create_engine`:
@@ -195,35 +196,37 @@ held error, and nothing goes to the Verifier. An ask the app cannot answer throw
 
 The flow start carries the link as a string, or its query members as an object, as
 `SirosWallet.startPresentation` sends them. Members with a `request_uri` and a `client_id`, or
-with a `client_id` under the `redirect_uri` prefix, run on the core path. Any other parameter form
-runs on the engine's own flow. An object with `origin` is
-a Digital Credentials API request.
+with a `client_id` under the `redirect_uri` prefix, run on the core path. An object with
+`origin` is a Digital Credentials API request. Other parameter forms fail locally.
 
 #### The registration
 
-`requestWallet` answers each held credential as `register_credential` registers it, at each
-ask:
+`requestWallet` runs at flow start and again after authentication. Read current status
+and key availability on both calls. The engine asks again for consent if a selected
+registration changes and a new offer is possible. Stop on a decline. The example uses
+the app's `availableForPresentation` check and its resolved metadata.
 
 ```kotlin
-val credentials = store.all().flatMap { held ->
-    val registration = registerCredential(
-        StoredCredential(
-            id = held.id,                 // the id requestSign's key_id names
-            format = held.format,         // dc+sd-jwt, vc+sd-jwt or mso_mdoc
-            data = held.data,             // the compact SD-JWT, or the base64url mdoc
-            keyId = held.keyId,           // the holder key, when the app holds it
-            typeMetadata = held.typeMetadata,
-        ),
-        trustStore,                       // siros-trust's record, or null
-        Instant.now().epochSecond,
+val inputs = store.all().filter { it.availableForPresentation() }.map { held ->
+    StoredCredential(
+        id = held.id, format = held.format, data = held.data, keyId = held.keyId,
+        typeMetadata = held.typeMetadata, extends = held.extends,
+        issuerDisplay = held.issuerDisplay, configuration = held.configuration,
+        response = held.response,
     )
+}
+val rows = registerCredentials(inputs, trustStore, Instant.now().epochSecond)
+val credentials = rows.flatMap { registration ->
     when (registration) {
         is Registration.Registered -> registration.credentials
-        is Registration.Unusable -> emptyList()  // registration.reason names the broken rule
+        is Registration.Unusable -> emptyList()
         null -> emptyList()
     }
 }
 ```
+
+`registerCredentials` returns one result per input in the same order. The single-record
+`registerCredential` remains available.
 
 - `null` marks a format the core path reads none of. The app leaves that credential out, and
   also each credential its status check revokes.
@@ -382,8 +385,8 @@ let engine = try createEngineWithProofs(config: config, http: http, host: host, 
                                         presentation: presentation, proofs: AppProofHost())
 ```
 
-An engine created without a `ProofHost` runs a request with a `zkp_req` query on the engine's own
-flow, which asks the app's `requestVp` as before.
+Without a `ProofHost`, the engine still checks request policy. A valid request requiring
+`zkp_req` then fails locally because the prover is unavailable.
 
 ### The issuance asks
 

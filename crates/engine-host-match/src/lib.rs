@@ -37,7 +37,7 @@
 //!
 //! The wallet-state path registers one instance per batch, the least used (C5). A host that
 //! registers each credential itself calls [`register`], with what it resolved beside the
-//! credential ([`Resolved`]): engine-adapter-sdk and engine-adapter-wasm export it to their apps.
+//! credential ([`Resolved`]). SDK and Wasm call [`register_batch`] with the sources of each record.
 
 #![cfg_attr(
     not(test),
@@ -53,6 +53,8 @@
     )
 )]
 
+mod batch;
+pub use batch::{register_batch, BatchError};
 pub mod signature;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -564,8 +566,8 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
         extends,
         issuer_curve: None,
     };
-    let registered = siros_sdjwt::Registered::of(data, &resolved).map_err(refused)?;
-    let parsed = siros_sdjwt::SdJwt::parse(data).map_err(|e| refused(e.into()))?;
+    let (registered, parsed) =
+        siros_sdjwt::Registered::with_parsed(data, &resolved).map_err(refused)?;
     let chain = match parsed.x5c() {
         Some(certificates) => chain(id, certificates)?,
         None => None,
@@ -640,9 +642,9 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
         Some(validity.valid_until().seconds() as f64),
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
-    let (form, zkp_req) = match nym_auth::Registered::of(data) {
+    let (form, zkp_req) = match nym_auth::Registered::from_stored(&stored) {
         Ok(nym) if nym.registers_in_own_format() => (
-            own_mdoc(id, data, resolved, &stored)?,
+            own_mdoc(id, resolved, &stored)?,
             Some(nym_form(&nym, &stored)),
         ),
         Ok(nym) => {
@@ -660,9 +662,7 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
             }
             (nym_form(&nym, &stored), None)
         }
-        Err(nym_auth::RegistrationError::NoLayout) => {
-            (own_mdoc(id, data, resolved, &stored)?, None)
-        }
+        Err(nym_auth::RegistrationError::NoLayout) => (own_mdoc(id, resolved, &stored)?, None),
         Err(cause) => {
             return Err(ProjectionError::NymAuth {
                 credential: id.to_owned(),
@@ -743,7 +743,6 @@ fn ts12(id: &str, view: &[u8], metadata: &Object<'_>) -> Result<Ts12, Projection
 /// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.
 fn own_mdoc(
     id: &str,
-    data: &str,
     resolved: &Resolved<'_>,
     stored: &StoredMdoc,
 ) -> Result<Form, ProjectionError> {
@@ -752,7 +751,7 @@ fn own_mdoc(
         ..siros_mdoc::registration::Resolved::default()
     };
     let registered =
-        siros_mdoc::registration::Registered::of(data, &resolved).map_err(|cause| {
+        siros_mdoc::registration::Registered::from_stored(stored, &resolved).map_err(|cause| {
             ProjectionError::Mdoc {
                 credential: id.to_owned(),
                 cause,

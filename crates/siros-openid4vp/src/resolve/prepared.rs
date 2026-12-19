@@ -175,6 +175,14 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         })
     }
 
+    /// The credential of each checked record in selection order, including repeated
+    /// uses of one credential. A caller can refresh the selected registrations, resolve
+    /// a finding by its record index and request format-specific effects without
+    /// interpreting an opaque option id. The query and disclosure stay in this preparation.
+    pub fn selected(&self) -> impl ExactSizeIterator<Item = &'p Credential<'p>> + '_ {
+        self.records.iter().map(|record| record.credential)
+    }
+
     /// The resources the caller fetches, one per slot, in order.
     #[must_use]
     pub fn questions(&self) -> &[Resource] {

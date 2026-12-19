@@ -1566,3 +1566,38 @@ async fn a_kv_that_fails_to_store_answers_an_internal_error() {
         .as_f64();
     assert_eq!(code, Some(-32603.0), "{refused:?}");
 }
+
+#[wasm_bindgen_test]
+async fn the_browsers_memory_store_honours_the_flow_clock() {
+    use engine_adapter_wasm::ports::JsKeyValue;
+    use engine_ports::{KeyValue, KeyValueEntry};
+    use std::sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    };
+    struct Clock(AtomicI64);
+    #[async_trait::async_trait]
+    impl engine_ports::Clock for Clock {
+        fn now_unix(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        async fn sleep(&self, _: u64) {
+            panic!("no sleeps")
+        }
+    }
+    let time = Arc::new(Clock(AtomicI64::new(15)));
+    let store = JsKeyValue::with_clock(time.clone());
+    store
+        .put(
+            "demo",
+            KeyValueEntry {
+                value: vec![1],
+                ttl_secs: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.get("demo").await.unwrap().is_some());
+    time.0.store(16, Ordering::SeqCst);
+    assert!(store.get("demo").await.unwrap().is_none());
+}

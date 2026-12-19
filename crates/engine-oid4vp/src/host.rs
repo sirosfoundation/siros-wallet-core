@@ -26,13 +26,14 @@ use siros_zkp_req::cwt::CwtEncrypt;
 use crate::cwt::EngineCwtEncrypt;
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::haip::EngineHaip;
+use crate::wallet::WalletData;
 
 /// The wallet app as the engine knows it for one flow: the clock read when the step began, the
 /// credentials the wallet found usable, and the End-User's authentication once the host gave it.
 #[derive(Debug)]
 pub(crate) struct EnginePlatform {
     now: Timestamp,
-    usable: Vec<String>,
+    usable: Vec<(String, String)>,
     authentication: Option<Authentication>,
 }
 
@@ -45,7 +46,9 @@ impl Platform for EnginePlatform {
     fn usable<'c>(&self, credential: &'c Credential<'c>) -> Option<Usable<'c>> {
         self.usable
             .iter()
-            .any(|id| id.as_str() == credential.id.as_str())
+            .any(|(id, format)| {
+                id == credential.id.as_str() && format == credential.format.as_str()
+            })
             .then(|| Usable::checked(credential))
     }
 
@@ -192,15 +195,11 @@ pub(crate) struct EngineHost {
     secrets: EngineSecrets,
 }
 
-/// What a flow's hosts share: the module's randomness, the keys it drew, the wallet's PaSO state
-/// and trust store.
+/// Only the flow's randomness and request keys outlive a wallet snapshot.
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub(crate) random: Arc<Random>,
     pub(crate) decryption: Arc<EngineRequestDecryption>,
-    pub(crate) paso: Option<PasoData>,
-    pub(crate) issuers: Option<TrustStore>,
-    pub(crate) usable: Vec<String>,
 }
 
 impl EngineHost {
@@ -208,6 +207,7 @@ impl EngineHost {
     /// credentials' seeds once given.
     pub(crate) fn of(
         shared: &Shared,
+        wallet: &WalletData,
         now: Timestamp,
         authentication: Option<Authentication>,
         secrets: EngineSecrets,
@@ -215,7 +215,7 @@ impl EngineHost {
         Self {
             platform: EnginePlatform {
                 now,
-                usable: shared.usable.clone(),
+                usable: wallet.usable.clone(),
                 authentication,
             },
             decryption: Arc::clone(&shared.decryption),
@@ -223,9 +223,9 @@ impl EngineHost {
             random_ids: EngineRandomIds(Arc::clone(&shared.random)),
             paso: EnginePaso {
                 now,
-                state: shared.paso.clone(),
+                state: wallet.paso.clone(),
             },
-            issuers: EngineIssuerTrust(shared.issuers.clone()),
+            issuers: EngineIssuerTrust(wallet.issuers.clone()),
             secrets,
         }
     }

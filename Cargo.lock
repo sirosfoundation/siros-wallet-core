@@ -1448,7 +1448,6 @@ dependencies = [
  "engine-oid4vp",
  "engine-ports",
  "parking_lot",
- "rustc-hash",
  "serde",
  "serde_json",
  "serde_urlencoded",

@@ -106,3 +106,35 @@ fn the_page_registers_as_the_host_projection_does() {
         "a format without a plug-in registers nothing"
     );
 }
+
+/// A mixed snapshot keeps its slots even when a format is missing or a credential fails.
+#[wasm_bindgen_test]
+fn a_batch_preserves_order_metadata_and_per_credential_failures() {
+    let view = Node::parse(
+        r#"{"type":"https://credentials.example.com/identity_credential","metadata":{},"values":{"given_name":"Jane"},"alg":"ES256","key_alg":"ES256"}"#,
+    ).unwrap();
+    let data = siros_testkit::sd_jwt_issuer::issue(&view).unwrap();
+    let inputs = serde_json::json!([
+        {"id":"unsupported","format":"example","data":""},
+        {"id":"bad","format":"dc+sd-jwt","data":"invalid"},
+        {"id":"valid","format":"dc+sd-jwt","data":data,"key_id":"key",
+          "type_metadata":r#"{"display":[{"locale":"en","name":"Identity"}]}"#}
+    ]);
+    let js = js_sys::JSON::parse(&inputs.to_string()).unwrap();
+    let result = engine_adapter_wasm::register::register_credentials(js, None, NOW).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(
+        &js_sys::JSON::stringify(&result)
+            .unwrap()
+            .as_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(rows[0].is_null());
+    assert!(rows[1]["unusable"].is_string());
+    let form = &rows[2]["registered"][0];
+    assert_eq!(form["id"], "valid");
+    assert_eq!(form["bound"], true);
+    assert_eq!(form["usable"], true);
+    assert!(form["view"].as_str().unwrap().contains("Identity"));
+}

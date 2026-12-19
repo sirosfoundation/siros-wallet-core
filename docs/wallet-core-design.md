@@ -7813,7 +7813,12 @@ not grow.
 **The modules.** The engine implements the core's modules over its ports:
 - `Platform::now` reads the `Clock` port. `usable` reads the wallet's flags, and `authenticate`
   reads the host's answer to `request_authentication`. Phase 1 offers no credential whose flag
-  is false, as `main`'s matcher left one out; `usable` checks again in phase 2.
+  is false. The engine validates the Verifier display before matching. The checked
+  `Prepared` keeps the chosen records, formats and disclosures across authentication.
+  Before reading seeds or signing, the engine asks for the wallet again. A changed or
+  missing selected registration, a change to its usability, or changed wording or issuer
+  trust restarts the offer on the same authenticated request. A change to whether the
+  wallet supports PaSO ends the flow locally. A decline stops further signature or proof asks.
 - `Haip` verifies ES256 through p256 and seals JWEs through jose-rs.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
@@ -7838,7 +7843,7 @@ not grow.
   (`RefusedForm::ZkpReq`), and the credential registers under `mso_mdoc`. A signature that does
   not verify ends the flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
-  credentials, after the End-User's authentication and before `Prepared::prepare`.
+  credentials, after the End-User's authentication and before `Prepared::respond`.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
   the prover's job on siros-zkp-catalogues' wire, and the answer is the prover's on that wire.
   The engine answers no other format's ask.
@@ -7848,7 +7853,7 @@ by default, and the host's statement `proves`, `false` by default:
 
 | Ask | The host answers |
 | :-- | :-- |
-| `request_wallet(WalletParams)` | `WalletResult`: each credential as the wallet registered it (its format, view, documents, binding, authorities and usability), the wording, the PaSO state, the issuers' trust store |
+| `request_wallet(WalletParams)` | `WalletResult`: at flow start and again after authentication, each credential as the wallet registered it (its format, view, documents, binding, authorities and usability), the wording, the PaSO state, the issuers' trust store |
 | `request_core_consent(CoreConsentParams)` | the option ids the End-User chose on siros-consent-ui's screens |
 | `request_authentication(AuthenticationParams)` | the factors of an authentication at `Prepared::need`'s strength, and its time |
 | `request_act(ActParams)` | the End-User's act on a held error: `return` or `dismiss` |
@@ -7872,8 +7877,11 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof`; a page with both proves. The proving module's
   `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
   Worker.
-- engine-adapter-sdk exports `register_credential`, and engine-adapter-wasm `registerCredential`.
-  Each is engine-host-match's `register` over one stored credential: its view and document, its
+- engine-adapter-sdk exports `register_credentials` and engine-adapter-wasm `registerCredentials`.
+  Both use engine-host-match's `register_batch` with one issuer trust store and one timestamp.
+  Each result corresponds to one input in order. An unsupported format gives no result at that
+  position (`null` on the wire). The single-record exports use the same path.
+  Each supported input goes through `register` for its view and document, its
   Trusted Authorities values from the app's trust store, its binding and its validity at a time.
   The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
   OpenID4VCI's display. An SCA attestation's Type Metadata also gives the `ts12` document that

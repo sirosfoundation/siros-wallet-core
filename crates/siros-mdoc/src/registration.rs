@@ -110,7 +110,20 @@ impl Registered {
     /// [`RegistrationError`]: the text is no stored mdoc, or its items make no view.
     pub fn of(stored: &str, resolved: &Resolved<'_>) -> Result<Self, RegistrationError> {
         let mdoc = StoredMdoc::parse(stored).map_err(RegistrationError::Stored)?;
-        let view = view(&mdoc, resolved)?;
+        Self::from_stored(&mdoc, resolved)
+    }
+
+    /// Register the mdoc already parsed for MSO validity and issuer-chain
+    /// checks (ISO/IEC 18013-5 §9.1.2.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::of`] after the storage encoding has been read.
+    pub fn from_stored(
+        mdoc: &StoredMdoc,
+        resolved: &Resolved<'_>,
+    ) -> Result<Self, RegistrationError> {
+        let view = view(mdoc, resolved)?;
         Ok(Self {
             view: view.json_compact().to_string().into_bytes(),
             document: mdoc.issuer_signed().to_vec(),

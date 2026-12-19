@@ -134,6 +134,7 @@ export interface WalletHost {
   auxiliaryData?(ask: AuxiliaryDataParams): Promise<AuxiliaryDataResult>;
   /**
    * Supply all four callbacks for OpenID4VP. Omit all four for issuance only.
+   * Return fresh registrations at flow start and again after authentication.
    * Without them, starting oid4vp fails with -31006 (request_wallet unavailable).
    */
   wallet?(ask: WalletParams): Promise<WalletResult>;

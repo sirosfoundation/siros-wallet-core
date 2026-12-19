@@ -22,7 +22,7 @@ use engine_core::runtime::FlowContext;
 use engine_ports::{
     AuthenticationFactor, AuthenticationParams, AuthenticationResult, AuthenticationStrength,
     CoreConsentParams, FetchPurpose, HostError, HttpRequest, HttpResponse, ProofParams,
-    RedirectPolicy, SeedParams, SignParams,
+    RedirectPolicy, SeedParams, SignParams, WalletParams,
 };
 use serde_json::json;
 use siros_consent_ui::{VerifierBlock, VerifierError, WalletConsents, WireError};
@@ -106,6 +106,22 @@ pub(crate) fn now(ctx: &FlowContext) -> Result<Timestamp, HandlerError> {
     u64::try_from(seconds)
         .map(Timestamp)
         .map_err(|_| flow_error(format!("the clock reads {seconds}, before the Unix epoch")))
+}
+
+/// Each call asks the host for live credential status, including after a
+/// user prompt. The request URI and the verifier's trust decision stay in the flow.
+pub(crate) async fn read_wallet(ctx: &FlowContext) -> Result<WalletData, HandlerError> {
+    let answer = ctx
+        .host()
+        .request_wallet(WalletParams {
+            flow_id: ctx.flow_id.clone(),
+        })
+        .await
+        .map_err(|error| match error {
+            HostError::Unsupported => flow_error("request_wallet unavailable"),
+            other => flow_error(other),
+        })?;
+    WalletData::of(answer, now(ctx)?).map_err(flow_error)
 }
 
 /// The completion of a flow, and its start result.
@@ -413,7 +429,6 @@ fn phase_one(
     let refused = |refused: &Refused| {
         refused_end(authenticated, registry, refused, policy, host).map(PhaseOne::End)
     };
-    let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
     let context = wallet.context().map_err(flow_error)?;
     let request = match Request::authenticated(authenticated) {
         Ok(request) => request,
@@ -423,6 +438,15 @@ fn phase_one(
         Ok(accepted) => accepted,
         Err(refusal) => return refused(&refusal),
     };
+    // A malformed verifier display must have one refusal regardless of holdings.
+    let verifier = match VerifierBlock::of(authenticated, &wallet.env, &context) {
+        Ok(verifier) => verifier,
+        Err(VerifierError::Rule(rule)) => {
+            return refused(&Refused::one(Refusal::new(rule)));
+        }
+        Err(VerifierError::Resolve(cause)) => return Err(flow_error(cause)),
+    };
+    let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
     let matched = Match::run(&accepted, &held_wallet, &wallet.env, &context).map_err(flow_error)?;
     let Some(consent) = Consent::of(&matched) else {
         return held(
@@ -440,13 +464,6 @@ fn phase_one(
             )
         }
         Err(Unplanned::Fault(fault)) => return Err(flow_error(fault)),
-    };
-    let verifier = match VerifierBlock::of(authenticated, &wallet.env, &context) {
-        Ok(verifier) => verifier,
-        Err(VerifierError::Rule(rule)) => {
-            return refused(&Refused::one(Refusal::new(rule)));
-        }
-        Err(VerifierError::Resolve(cause)) => return Err(flow_error(cause)),
     };
     let consents = WalletConsents::of(verifier, &plans, &context).map_err(flow_error)?;
     let lookup = |url: &HttpsUrl| {
@@ -485,23 +502,23 @@ fn answered<A: PartialEq, T>(
     take(answers, ask).unwrap_or_else(|| Err(SignFailed::Fault(unlisted())))
 }
 
-/// What phase 2's first step gives: the authentication it needs and the resources it fetches,
-/// or its outcome.
-fn prepare_step(
-    authenticated: &Authenticated<'_>,
+/// Retain the checked records across the prompt. The thread-local wording
+/// context is needed only to derive them.
+fn prepare_step<'p>(
+    authenticated: &'p Authenticated<'p>,
     ids: &[&str],
-    registry: &Registry<EngineHost>,
-    wallet: &WalletData,
-    held_wallet: &siros_openid4vp::wallet::Wallet<'_>,
+    registry: &'p Registry<EngineHost>,
+    wallet: &'p WalletData,
+    held_wallet: &'p siros_openid4vp::wallet::Wallet<'p>,
     host: &EngineHost,
-) -> Result<(AuthenticationNeed, Vec<Resource>), Outcome> {
+) -> Result<Prepared<'p, EngineHost>, Outcome> {
     let context = wallet.context().map_err(|e| {
         Outcome::Fault(crate::fault::caused(
             siros_openid4vp::detail!("the wallet's context"),
             e,
         ))
     })?;
-    let prepared = Prepared::prepare(
+    Prepared::prepare(
         authenticated,
         ids,
         held_wallet,
@@ -509,15 +526,14 @@ fn prepare_step(
         &wallet.env,
         &context,
         host,
-    )?;
-    Ok((prepared.need(), prepared.questions().to_vec()))
+    )
 }
 
 /// What a fallback changes for the re-run: the credentials it leaves out, and the registry
 /// informed of the profiles' findings (design §4.2, `Outcome::Fallback`).
 fn fallback(
     findings: &AllOf<Finding>,
-    ids: &[String],
+    selected: &[&siros_openid4vp::wallet::Credential<'_>],
     registry: &Registry<EngineHost>,
     left_out: &mut Vec<String>,
 ) -> Result<Registry<EngineHost>, HandlerError> {
@@ -525,10 +541,10 @@ fn fallback(
     for finding in findings.items() {
         match finding {
             Finding::Unusable { record } | Finding::Format { record, .. } => {
-                let id = ids
+                let credential = selected
                     .get(record.get())
                     .ok_or_else(|| flow_error("a finding names no record"))?;
-                left_out.push(record_credential(id)?);
+                left_out.push(credential.id.to_string());
             }
             Finding::Revalidation { finding, .. } => informed.push(finding),
             Finding::Diverged { .. } | Finding::Rendered { .. } => {
@@ -539,47 +555,6 @@ fn fallback(
         }
     }
     registry.informed(&informed).map_err(flow_error)
-}
-
-/// The credential a record id names: its second member (`[query, credential, ...]`).
-fn record_credential(id: &str) -> Result<String, HandlerError> {
-    record_member(id, 1).ok_or_else(|| flow_error("a record id names no credential"))
-}
-
-/// The text member at `position` of the record id `id`, a JSON array.
-fn record_member(id: &str, position: usize) -> Option<String> {
-    let record: serde_json::Value = serde_json::from_str(id).ok()?;
-    record
-        .get(position)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-}
-
-/// The credentials that the chosen records `ids` present under `format`, each once, in the
-/// records' order. A record names its query (`[query, credential, ...]`), and the query its
-/// format. One stored credential may register under several formats: the nym_auth rulebook,
-/// "Non-disclosure", lets an item-layout credential of another `docType` present its other data
-/// elements in its own format.
-fn presented_under(
-    authenticated: &Authenticated<'_>,
-    ids: &[String],
-    format: &FormatId<'_>,
-) -> Result<Vec<String>, HandlerError> {
-    let request = Request::authenticated(authenticated).map_err(flow_error)?;
-    let mut named: Vec<String> = Vec::new();
-    for id in ids {
-        let query = record_member(id, 0).ok_or_else(|| flow_error("a record id names no query"))?;
-        let credential = record_credential(id)?;
-        let asked = request
-            .queries()
-            .iter()
-            .find(|asked| asked.id().as_str() == query)
-            .ok_or_else(|| flow_error("a record names no query of the request"))?;
-        if asked.format() == format && !named.contains(&credential) {
-            named.push(credential);
-        }
-    }
-    Ok(named)
 }
 
 /// A resource a profile revalidates with, GET as the caller fetches it (design §4.2, Effects).
@@ -826,7 +801,7 @@ pub(crate) async fn run(
     ctx: &FlowContext,
     params: &FlowStartParams,
     setup: &Setup<'_>,
-    wallet: WalletData,
+    mut wallet: WalletData,
 ) -> Result<FlowStartResult, HandlerError> {
     let policy = setup.dc_api_errors;
     let start = arrive::read(params).map_err(flow_error)?;
@@ -850,15 +825,12 @@ pub(crate) async fn run(
     let shared = Shared {
         decryption: Arc::new(EngineRequestDecryption::new(Arc::clone(&random))),
         random,
-        paso: wallet.paso.clone(),
-        issuers: wallet.issuers.clone(),
-        usable: wallet.usable.clone(),
     };
     let proves = ctx.host().proves();
     let zkp_req = registry::zkp_req().map_err(flow_error)?;
     let purposes = registry::SignPurposes::new().map_err(flow_error)?;
     let registry = registry::build(wallet.paso.is_some(), proves).map_err(flow_error)?;
-    let host = EngineHost::of(&shared, now(ctx)?, None, EngineSecrets::default());
+    let mut host = EngineHost::of(&shared, &wallet, now(ctx)?, None, EngineSecrets::default());
 
     // 1. The arrival.
     let body: String;
@@ -1105,7 +1077,7 @@ pub(crate) async fn run(
             &held_wallet,
             &host,
         );
-        let (need, resources) = match prepared {
+        let prepared = match prepared {
             Ok(step) => step,
             Err(outcome) => {
                 match ended(
@@ -1122,7 +1094,7 @@ pub(crate) async fn run(
                 {
                     Next::Ended(ended) => return Ok(*ended),
                     Next::Fallback(findings) => {
-                        informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
+                        informed = Some(fallback(&findings, &[], current, &mut left_out)?);
                         continue;
                     }
                 }
@@ -1132,7 +1104,7 @@ pub(crate) async fn run(
             .host()
             .request_authentication(AuthenticationParams {
                 flow_id: params.flow_id.clone(),
-                need: match need {
+                need: match prepared.need() {
                     AuthenticationNeed::Presence => AuthenticationStrength::Presence,
                     AuthenticationNeed::Strong => AuthenticationStrength::Strong,
                 },
@@ -1152,13 +1124,42 @@ pub(crate) async fn run(
             }
             Err(other) => return Err(flow_error(other)),
         };
-        let mut fetches = Vec::with_capacity(resources.len());
-        for resource in resources {
-            let fetched = resource_answer(ctx.http().send(resource_request(&resource)).await);
-            fetches.push((resource, Some(fetched)));
+        // A credential can be revoked, replaced under the same id, or reworded
+        // while the user is reviewing it. Before any key access, require the
+        // exact selected registrations in the fresh, usable wallet.
+        let refreshed = read_wallet(ctx).await?;
+        if refreshed.paso.is_some() != wallet.paso.is_some() {
+            return Err(flow_error(
+                "the wallet changed its transaction capabilities during consent",
+            ));
+        }
+        let selected: Vec<_> = prepared.selected().collect();
+        let fresh = refreshed.wallet(&left_out).map_err(flow_error)?;
+        if !wallet.same_context(&refreshed)
+            || selected
+                .iter()
+                .any(|credential| !fresh.credentials().contains(credential))
+        {
+            wallet = refreshed;
+            host = EngineHost::of(&shared, &wallet, now(ctx)?, None, EngineSecrets::default());
+            continue 'phases;
+        }
+
+        let mut fetches = Vec::with_capacity(prepared.questions().len());
+        for resource in prepared.questions() {
+            let fetched = resource_answer(ctx.http().send(resource_request(resource)).await);
+            fetches.push((resource.clone(), Some(fetched)));
         }
         let mut seeds = Vec::new();
-        for credential in presented_under(&authenticated, &ids, &zkp_req)? {
+        for held in &selected {
+            if held.format != zkp_req
+                || seeds
+                    .iter()
+                    .any(|(id, _): &(String, _)| id == held.id.as_str())
+            {
+                continue;
+            }
+            let credential = held.id.to_string();
             match secret_seed(ctx, &credential).await? {
                 Some(seed) => seeds.push((credential, seed)),
                 // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled
@@ -1171,33 +1172,22 @@ pub(crate) async fn run(
         }
         let phase_two = EngineHost::of(
             &shared,
+            &refreshed,
             now(ctx)?,
             Some(authentication),
             EngineSecrets::of(seeds),
         );
         let (responded, overasked) = {
             let mut overasked = false;
-            let context = wallet.context().map_err(flow_error)?;
-            let responded = Prepared::prepare(
-                &authenticated,
-                &id_refs,
-                &held_wallet,
-                current,
-                &wallet.env,
-                &context,
+            let responded = prepared.respond(
+                |resource| {
+                    take(&mut fetches, resource).unwrap_or_else(|| {
+                        overasked = true;
+                        Fetched::Unfetched
+                    })
+                },
                 &phase_two,
-            )
-            .and_then(|prepared| {
-                prepared.respond(
-                    |resource| {
-                        take(&mut fetches, resource).unwrap_or_else(|| {
-                            overasked = true;
-                            Fetched::Unfetched
-                        })
-                    },
-                    &phase_two,
-                )
-            });
+            );
             (responded, overasked)
         };
         if overasked {
@@ -1222,7 +1212,7 @@ pub(crate) async fn run(
                 {
                     Next::Ended(ended) => return Ok(*ended),
                     Next::Fallback(findings) => {
-                        informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
+                        informed = Some(fallback(&findings, &selected, current, &mut left_out)?);
                         continue;
                     }
                 }
@@ -1236,11 +1226,19 @@ pub(crate) async fn run(
             let mut signatures = Vec::with_capacity(asks.len());
             for ask in asks {
                 let signed = sign(ctx, &ask, &purposes).await;
+                if matches!(signed, Err(SignFailed::Cancelled)) {
+                    return denied(ctx, params, &authenticated, current, &acted, policy, &host)
+                        .await;
+                }
                 signatures.push((ask, Some(signed)));
             }
             let mut outputs = Vec::with_capacity(format_asks.len());
             for ask in format_asks {
                 let proved = prove(ctx, &ask, &zkp_req).await;
+                if matches!(proved, Err(SignFailed::Cancelled)) {
+                    return denied(ctx, params, &authenticated, current, &acted, policy, &host)
+                        .await;
+                }
                 outputs.push((ask, Some(proved)));
             }
             let round = signing.answer(
@@ -1286,7 +1284,8 @@ pub(crate) async fn run(
                     {
                         Next::Ended(ended) => return Ok(*ended),
                         Next::Fallback(findings) => {
-                            informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
+                            informed =
+                                Some(fallback(&findings, &selected, current, &mut left_out)?);
                             continue 'phases;
                         }
                     }

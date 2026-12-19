@@ -1,4 +1,4 @@
-//! The wallet the host gave the core path (`Host::request_wallet`), read once into the data the
+//! The wallet the host gave the core path (`Host::request_wallet`), read into the data the
 //! core and its plug-ins read: the credentials as the wallet registered them, the wallet's
 //! context and configuration, PaSO's state and the issuers' trust store.
 //!
@@ -126,7 +126,7 @@ pub(crate) struct WalletData {
     /// The issuers' trust store, when the wallet gave it.
     pub(crate) issuers: Option<TrustStore>,
     /// The credentials the wallet found usable now.
-    pub(crate) usable: Vec<String>,
+    pub(crate) usable: Vec<(String, String)>,
     /// The credentials left out for their signed PaSO metadata.
     pub(crate) excluded: Vec<Excluded>,
 }
@@ -144,10 +144,10 @@ impl WalletData {
             paso,
             issuer_trust_store,
         } = answer;
-        let usable: Vec<String> = credentials
+        let usable: Vec<_> = credentials
             .iter()
             .filter(|credential| credential.usable)
-            .map(|credential| credential.id.clone())
+            .map(|credential| (credential.id.clone(), credential.format.clone()))
             .collect();
         let credentials = credentials
             .into_iter()
@@ -233,7 +233,7 @@ impl WalletData {
         let (credentials, excluded) = verified(credentials, issuers.as_ref(), now)?;
         let usable = usable
             .into_iter()
-            .filter(|id| !excluded.iter().any(|left| left.credential == *id))
+            .filter(|(id, _)| !excluded.iter().any(|left| left.credential == *id))
             .collect();
         let data = Self {
             credentials,
@@ -247,6 +247,12 @@ impl WalletData {
         drop(data.offered(|_| true)?);
         drop(data.context()?);
         Ok(data)
+    }
+
+    /// Wording and trust are part of what the user approved. Changes to
+    /// unrelated stored credentials do not invalidate a selected record.
+    pub(crate) fn same_context(&self, other: &Self) -> bool {
+        self.env == other.env && self.sources == other.sources && self.issuers == other.issuers
     }
 
     /// The wallet's context: siros-i18n-formats' numbers, the schemas of the ISO kinds and of
@@ -272,7 +278,12 @@ impl WalletData {
     /// checks again. `left_out` names those phase 2 found it can no longer present, for the
     /// re-run of phase 1.
     pub(crate) fn wallet(&self, left_out: &[String]) -> Result<Wallet<'_>, WalletError> {
-        self.offered(|held| self.usable.contains(&held.id) && !left_out.contains(&held.id))
+        self.offered(|held| {
+            self.usable
+                .iter()
+                .any(|(id, format)| id == &held.id && format == &held.format)
+                && !left_out.contains(&held.id)
+        })
     }
 
     /// The core's wallet of the credentials `offered` keeps.

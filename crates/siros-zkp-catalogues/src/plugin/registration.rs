@@ -56,7 +56,17 @@ impl Registered {
     /// attestation.
     pub fn of(stored: &str) -> Result<Self, RegistrationError> {
         let mdoc = StoredMdoc::parse(stored).map_err(RegistrationError::Stored)?;
-        let Some(layout) = Layout::of(&mdoc) else {
+        Self::from_stored(&mdoc)
+    }
+
+    /// Register the mdoc already parsed for MSO validity and issuer-chain
+    /// checks (ISO/IEC 18013-5 §9.1.2.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::of`] after the storage encoding has been read.
+    pub fn from_stored(mdoc: &StoredMdoc) -> Result<Self, RegistrationError> {
+        let Some(layout) = Layout::of(mdoc) else {
             return Err(RegistrationError::NoLayout);
         };
         let own_format = layout == Layout::Item && *mdoc.doc_type() != MDOC_DOCTYPE;

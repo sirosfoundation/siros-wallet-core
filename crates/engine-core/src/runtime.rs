@@ -341,12 +341,8 @@ pub struct FlowRuntime {
     /// The flows that a request moves to another session (`claim_authorization`).
     moving: parking_lot::Mutex<FxHashSet<FlowKey>>,
     ports: Arc<Ports>,
-    /// The peer the flows send through. Swappable: the peer's handler
-    /// dispatches to this runtime and the runtime sends through the
-    /// peer, a cycle an adapter can only break by constructing the
-    /// runtime over a placeholder peer and swapping the real one in
-    /// once it exists — before any flow can start (the peer is not
-    /// reachable until it is).
+    /// The peer the flows send through. A handler dispatching back to this
+    /// runtime can borrow it through a weak reference, as the SDK does.
     peer: parking_lot::RwLock<Arc<wmp_core::peer::Peer>>,
 }
 
@@ -362,11 +358,8 @@ impl FlowRuntime {
         }
     }
 
-    /// Swaps the peer the flows send through — the cycle breaker: an
-    /// adapter whose peer's handler dispatches to this runtime
-    /// constructs the runtime over a placeholder peer, builds the real
-    /// peer over the handler, then swaps it in. No flow can start
-    /// before the swap: the real peer is not reachable until it exists.
+    /// Replaces a placeholder peer before the adapter starts any flow.
+    /// The adapter must independently avoid a strong reference cycle.
     pub fn set_peer(&self, peer: Arc<wmp_core::peer::Peer>) {
         *self.peer.write() = peer;
     }

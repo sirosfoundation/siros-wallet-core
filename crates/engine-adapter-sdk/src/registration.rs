@@ -6,9 +6,8 @@
 
 use std::fmt;
 
-use engine_host_match::{register, Provisioned, Resolved, StoreCredential};
-use siros_openid4vp::host::Timestamp;
-use siros_trust::TrustStore;
+use engine_host_match::BatchError;
+use engine_ports::CredentialRegistration;
 
 /// A credential as the app stores it, with what the app resolved beside it.
 #[derive(uniffi::Record, Clone, Debug)]
@@ -119,58 +118,79 @@ pub fn register_credential(
     trust_store: Option<String>,
     now: i64,
 ) -> Result<Option<Registration>, RegistrationError> {
-    let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
-        .map_err(|e| RegistrationError::TrustStore(e.to_string()))?;
-    let now = u64::try_from(now)
-        .map(Timestamp)
-        .map_err(|_| RegistrationError::BeforeEpoch(now))?;
-    let StoredCredential {
-        id,
-        format,
-        data,
-        key_id,
-        type_metadata,
-        extends,
-        issuer_display,
-        configuration,
-        response,
-    } = credential;
-    let resolved = Resolved {
-        type_metadata: type_metadata.as_deref(),
-        extends: &extends,
-        issuer_display: issuer_display.as_deref(),
-        configuration: configuration.as_deref(),
-        response: response.as_deref(),
-    };
-    let store = StoreCredential {
-        store_id: id,
-        format,
-        data,
-        binding_kid: key_id,
-    };
-    register(&store, &resolved, Provisioned { trust: &trust, now })
-        .map(|registration| match registration {
-            engine_host_match::Registration::Registered(mut forms) => {
-                let refused = std::mem::take(&mut forms.refused)
+    Ok(register_credentials(vec![credential], trust_store, now)?
+        .into_iter()
+        .next()
+        .flatten())
+}
+
+/// Register all stored credentials with one issuer trust store and timestamp.
+/// One result per input, in order. Unsupported formats have a null result.
+/// The app still checks current revocation status before returning its wallet.
+///
+/// # Errors
+///
+/// [`RegistrationError`] for invalid time, trust store or output encoding.
+#[uniffi::export]
+pub fn register_credentials(
+    credentials: Vec<StoredCredential>,
+    trust_store: Option<String>,
+    now: i64,
+) -> Result<Vec<Option<Registration>>, RegistrationError> {
+    let inputs = credentials
+        .into_iter()
+        .map(engine_ports::StoredCredential::from);
+    engine_host_match::register_batch(inputs, trust_store.as_deref(), now)
+        .map_err(|e| match e {
+            BatchError::TrustStore(e) => RegistrationError::TrustStore(e.to_string()),
+            BatchError::BeforeEpoch(seconds) => RegistrationError::BeforeEpoch(seconds),
+        })?
+        .into_iter()
+        .map(|result| result.map(Registration::try_from).transpose())
+        .collect()
+}
+
+impl From<StoredCredential> for engine_ports::StoredCredential {
+    fn from(value: StoredCredential) -> Self {
+        Self {
+            id: value.id,
+            format: value.format,
+            data: value.data,
+            key_id: value.key_id,
+            type_metadata: value.type_metadata,
+            extends: value.extends,
+            issuer_display: value.issuer_display,
+            configuration: value.configuration,
+            response: value.response,
+        }
+    }
+}
+
+impl TryFrom<CredentialRegistration> for Registration {
+    type Error = RegistrationError;
+
+    fn try_from(value: CredentialRegistration) -> Result<Self, Self::Error> {
+        match value {
+            CredentialRegistration::Registered {
+                registered,
+                refused,
+            } => Ok(Self::Registered {
+                credentials: registered
+                    .iter()
+                    .map(serde_json::to_string)
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| RegistrationError::Encoding(e.to_string()))?,
+                refused: refused
                     .into_iter()
-                    .map(|refused| RefusedForm {
-                        form: refused.form().to_owned(),
-                        reason: refused.to_string(),
+                    .map(|item| RefusedForm {
+                        form: item.form.to_owned(),
+                        reason: item.reason,
                     })
-                    .collect();
-                forms
-                    .into_iter()
-                    .map(|form| serde_json::to_string(&form))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|credentials| Registration::Registered {
-                        credentials,
-                        refused,
-                    })
-                    .map_err(|e| RegistrationError::Encoding(e.to_string()))
-            }
-            engine_host_match::Registration::Unusable(refusal) => Ok(Registration::Unusable {
-                reason: refusal.to_string(),
+                    .collect(),
             }),
-        })
-        .transpose()
+            CredentialRegistration::Unusable { unusable } => {
+                Ok(Self::Unusable { reason: unusable })
+            }
+        }
+    }
 }

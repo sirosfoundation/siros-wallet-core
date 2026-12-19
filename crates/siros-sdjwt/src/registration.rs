@@ -136,6 +136,19 @@ impl Registered {
     /// [`RegistrationError`]: the text is no issued SD-JWT (S1), it breaks SD-JWT VC's rules, or its
     /// claims make no view.
     pub fn of(issued: &str, resolved: &Resolved<'_>) -> Result<Self, RegistrationError> {
+        Self::with_parsed(issued, resolved).map(|(registered, _)| registered)
+    }
+
+    /// Register and return the same parsed SD-JWT for issuer-chain and holder-key
+    /// checks (SD-JWT VC §3.2 and RFC 7800 §3.2).
+    ///
+    /// # Errors
+    ///
+    /// The same registration errors as [`Self::of`].
+    pub fn with_parsed(
+        issued: &str,
+        resolved: &Resolved<'_>,
+    ) -> Result<(Self, SdJwt), RegistrationError> {
         let sd_jwt = SdJwt::parse(issued)?;
         let typ = SdJwtVcTyp::of(sd_jwt.typ()).ok_or(RegistrationError::Typ)?;
         if let Some(claim) = PermanentClaim::ALL
@@ -149,12 +162,15 @@ impl Registered {
             Some(_) => Holder::Bound,
             None => Holder::Unbound,
         };
-        Ok(Self {
-            view: view.json_compact().to_string().into_bytes(),
-            document: issued.as_bytes().to_vec(),
-            holder,
-            typ,
-        })
+        Ok((
+            Self {
+                view: view.json_compact().to_string().into_bytes(),
+                document: issued.as_bytes().to_vec(),
+                holder,
+                typ,
+            },
+            sd_jwt,
+        ))
     }
 
     /// The view: `{"type", "metadata", "values", "issuer"?, "alg", "curve"?, "key_alg"?,

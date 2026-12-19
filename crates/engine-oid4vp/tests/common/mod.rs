@@ -167,6 +167,8 @@ pub struct Proofs {
 pub struct WalletHost {
     pub log: Arc<Log>,
     pub wallet: Option<WalletResult>,
+    /// What a subsequent read after the prompt sees, for a changing wallet.
+    pub refreshed: Option<WalletResult>,
     pub acts: Acts,
     /// The POSTs to the Response URI when each End-User ask arrived.
     pub posts_at_ask: Mutex<Vec<(String, usize)>>,
@@ -193,6 +195,7 @@ impl WalletHost {
         Self {
             log,
             wallet,
+            refreshed: None,
             acts,
             posts_at_ask: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
@@ -266,6 +269,9 @@ impl Host for WalletHost {
         let key_id = params.key_id.unwrap_or_default();
         self.log
             .push(format!("ask sign {key_id} {}", params.algorithm));
+        if let Some(error) = self.failed("sign") {
+            return Err(error);
+        }
         let to_sign = if self.forges {
             b"another input than the ask's".to_vec()
         } else {
@@ -320,6 +326,11 @@ impl Host for WalletHost {
 
     async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
         self.log.push("ask wallet".to_owned());
+        if !self.consents.lock().expect("consents").is_empty() {
+            if let Some(wallet) = &self.refreshed {
+                return Ok(wallet.clone());
+            }
+        }
         self.wallet.clone().ok_or(HostError::Unsupported)
     }
 

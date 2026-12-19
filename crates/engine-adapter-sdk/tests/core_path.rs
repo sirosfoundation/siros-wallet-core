@@ -410,7 +410,12 @@ fn present(params: Value, declines: bool) -> Presented {
     let [completion] = completions.as_slice() else {
         panic!("one completion, got {completions:?}")
     };
-    let sent = sent.lock().expect("sent").clone();
+    // Completion and cancellation both release the foreign HTTP callback.
+    drop(engine);
+    let sent = Arc::try_unwrap(sent)
+        .expect("HTTP client released")
+        .into_inner()
+        .expect("sent");
     Presented {
         completion: completion.clone(),
         sent,

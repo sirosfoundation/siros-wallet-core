@@ -703,6 +703,11 @@ uint64_t uniffi_engine_adapter_sdk_fn_func_ping(void
 RustBuffer uniffi_engine_adapter_sdk_fn_func_register_credential(RustBuffer credential, RustBuffer trust_store, int64_t now, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIALS
+RustBuffer uniffi_engine_adapter_sdk_fn_func_register_credentials(RustBuffer credentials, RustBuffer trust_store, int64_t now, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_RUN_PRE_AUTHORIZED_FLOW
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_RUN_PRE_AUTHORIZED_FLOW
 uint64_t uniffi_engine_adapter_sdk_fn_func_run_pre_authorized_flow(uint64_t http, uint64_t host, RustBuffer issuer_url
@@ -1033,6 +1038,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_ping(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
 uint16_t uniffi_engine_adapter_sdk_checksum_func_register_credential(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIALS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_register_credentials(void
     
 );
 #endif

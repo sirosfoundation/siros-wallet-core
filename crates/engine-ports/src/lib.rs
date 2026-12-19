@@ -36,9 +36,10 @@ mod presentation;
 pub use presentation::{
     Act, ActParams, ActResult, AttackDetectionReport, AuthenticationFactor, AuthenticationParams,
     AuthenticationResult, AuthenticationStrength, CoreConsentParams, CoreConsentResult,
-    HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder, KnowledgeMethod, PasoState,
-    ProofParams, ProofResult, Recipient, RegisteredCredential, RegisteredDocument, SeedParams,
-    SeedResult, SignalMeasurement, SignalReading, WalletParams, WalletResult, Wording,
+    CredentialRegistration, FormRefusal, HeldAuthority, InherenceIsolation, InherenceModality,
+    KeyHolder, KnowledgeMethod, PasoState, ProofParams, ProofResult, Recipient,
+    RegisteredCredential, RegisteredDocument, SeedParams, SeedResult, SignalMeasurement,
+    SignalReading, StoredCredential, WalletParams, WalletResult, Wording,
 };
 
 // ─── HttpRequest / HttpResponse ──────────────────────────────────────────
@@ -1165,7 +1166,9 @@ pub trait Host: Send + Sync {
     }
 
     /// Supplies the registered credentials, wallet wording and profile state for
-    /// presentation (design §10.4). The default [`HostError::Unsupported`] stops the
+    /// presentation at the start and again after authentication (design §10.4).
+    /// Recheck credential status and key availability on each call.
+    /// The default [`HostError::Unsupported`] stops the
     /// flow before it contacts the verifier.
     async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
         Err(HostError::Unsupported)

@@ -11,7 +11,8 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-/// The ask for the wallet the core reads.
+/// The ask for the wallet the core reads. The host refreshes status,
+/// key availability and validity on every call, including after authentication.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WalletParams {
     /// The flow the ask belongs to.
@@ -23,7 +24,7 @@ pub struct WalletParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WalletResult {
-    /// The credentials, in the wallet's order, each id once.
+    /// The credentials, in the wallet's order, each (id, format) once.
     #[serde(default)]
     pub credentials: Vec<RegisteredCredential>,
     /// The wallet's wording.
@@ -36,6 +37,68 @@ pub struct WalletResult {
     /// metadata JWT's `x5c` chain (PaSO Proof Metadata §5.3); none anchors no chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer_trust_store: Option<String>,
+}
+
+/// A credential as the host stores it, with what the host resolved beside it. Each resolved
+/// document is JSON text, as the host received it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StoredCredential {
+    /// The page's id of the credential: its id in the wallet the core reads.
+    pub id: String,
+    /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+    /// or `mso_mdoc`.
+    pub format: String,
+    /// The compact SD-JWT, or the base64url of an mdoc's IssuerSigned, Document or one-document
+    /// DeviceResponse.
+    pub data: String,
+    /// The id of the key the credential binds, when the host holds it.
+    #[serde(default)]
+    pub key_id: Option<String>,
+    /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6).
+    #[serde(default)]
+    pub type_metadata: Option<String>,
+    /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+    #[serde(default)]
+    pub extends: Vec<String>,
+    /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    pub issuer_display: Option<String>,
+    /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4).
+    #[serde(default)]
+    pub configuration: Option<String>,
+    /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3).
+    #[serde(default)]
+    pub response: Option<String>,
+}
+
+/// Outcome for one input in a registration batch. An unsupported format
+/// occupies its own empty slot, preserving the correspondence with the store.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum CredentialRegistration {
+    /// Each supported form, plus the reasons for any omitted forms.
+    Registered {
+        /// The registered forms in preference order, with time-based usability.
+        registered: Vec<RegisteredCredential>,
+        /// The forms that could not be registered.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<FormRefusal>,
+    },
+    /// None of the credential's forms can be used.
+    Unusable {
+        /// The reason.
+        unusable: String,
+    },
+}
+
+/// A form omitted from an otherwise successful registration.
+#[derive(Debug, Serialize)]
+pub struct FormRefusal {
+    /// The form identifier.
+    pub form: &'static str,
+    /// Why the form was refused.
+    pub reason: String,
 }
 
 /// A credential as the wallet's registration holds it: the core's `Credential`.

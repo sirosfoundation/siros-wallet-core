@@ -210,9 +210,9 @@ before the first fetch.
 
 ### `wallet(ask)`
 
-- **Called:** at the start of every `oid4vp` flow.
+- **Called:** at the start of every `oid4vp` flow and again after authentication.
 - **Answer:** `{credentials, wording, paso?, issuer_trust_store?}`:
-  - `credentials`: each held credential in each form that `registerCredential` registered;
+  - `credentials`: each held credential in each form that `registerCredentials` registered;
   - `wording`: `{locales, sources}`, the texts of the consent screens. `locales` lists BCP 47
     tags, preferred first. `sources` lists MessageFormat 2 resources, loaded in order;
   - `paso`: the wallet's PaSO state: its `version` and the last measurement of each risk signal.
@@ -224,7 +224,9 @@ before the first fetch.
 
 The engine asks `wallet` as soon as the flow starts. Answer once your credential store has loaded.
 An answer from a store that is still loading lists no credentials. The engine then treats the
-request as one that no held credential matches.
+request as one that no held credential matches. Recheck status and key availability on every
+call. If a selected registration changes, the engine requires fresh consent before presenting
+any replacement.
 
 A text that the wording lacks fails the step that shows it.
 

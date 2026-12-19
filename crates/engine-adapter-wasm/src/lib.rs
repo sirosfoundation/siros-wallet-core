@@ -3,13 +3,10 @@
 //! The wallet-frontend calls `engine.request(method, params)` with the
 //! same WMP messages it would send a remote engine over a WebSocket —
 //! `wmp.session.create`, `wmp.flow.start`, and so on — and awaits the
-//! same answers; the engine runs in the page. The sub-flows (sign,
-//! match, consent, tx_code, the authorization browser, the VP
-//! construction, the DPoP proofs, the attestation) are JS callbacks
-//! returning Promises, the page's fetch function is the HttpClient
-//! port, and the PDP is a JS callback — every environmental effect
-//! the core has stays on the JS side of the boundary, exactly as the
-//! sans-network design requires.
+//! same answers. The engine runs in the page. Rust matches credentials
+//! and constructs presentations. The page supplies live wallet data,
+//! consent, authentication, signing and issuance callbacks as Promises.
+//! Its fetch function is the HttpClient port and its PDP a JS callback.
 //!
 //! The engine sends each flow's `wmp.flow.progress` and
 //! `wmp.flow.complete` through its peer to the page's `onNotification`
@@ -93,7 +90,7 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///
 ///   A callback rejects with an object whose `declined` member is `true` for the End-User's
 ///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
-///   the ask. A page registers each held credential for `wallet` with `registerCredential`.
+///   the ask. A page can register the live wallet with `registerCredentials` on each ask.
 /// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`, and the optional
 ///   `resolve({uri, resource_type}) -> Promise<{metadata}>`: the DID document of a
 ///   DID-identified Verifier, as the trust proxy's `/v1/resolve` answers it. Without `resolve`, a
@@ -202,13 +199,6 @@ impl WasmEngine {
             Err(err) => return Err(err),
         };
 
-        // The kv member is an object of callbacks. A config without it
-        // keeps the flow stash and the session records in memory.
-        let kv = match present(&config, "kv")? {
-            Some(kv) => page_kv(&kv)?,
-            None => JsKeyValue::memory(),
-        };
-
         // Each request reads the page's clock at its start, and a failed read answers -32603. With
         // the page's `now`, the flows read the request's time too.
         let (page_clock, clock): (dispatch::PageClock, std::sync::Arc<dyn engine_ports::Clock>) =
@@ -233,6 +223,13 @@ impl WasmEngine {
                     std::sync::Arc::new(JsClock),
                 ),
             };
+
+        // The kv member is an object of callbacks. A config without it
+        // keeps the flow stash and the session records in memory.
+        let kv = match present(&config, "kv")? {
+            Some(kv) => page_kv(&kv, clock.clone())?,
+            None => JsKeyValue::with_clock(clock.clone()),
+        };
 
         let policy = member(&config, "policy")?;
         let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
@@ -440,14 +437,17 @@ fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
 /// partial set is refused at construction, naming each member it lacks. It would keep the records
 /// of the missing callbacks in memory alone: a `kv` without `del` restores a closed session after a
 /// reload.
-fn page_kv(kv: &JsValue) -> Result<JsKeyValue, JsValue> {
+fn page_kv(
+    kv: &JsValue,
+    clock: std::sync::Arc<dyn engine_ports::Clock>,
+) -> Result<JsKeyValue, JsValue> {
     match (
         optional(kv, "get")?,
         optional(kv, "put")?,
         optional(kv, "del")?,
     ) {
         (Some(get), Some(put), Some(del)) => Ok(JsKeyValue::Page { get, put, del }),
-        (None, None, None) => Ok(JsKeyValue::memory()),
+        (None, None, None) => Ok(JsKeyValue::with_clock(clock)),
         (get, put, del) => Err(partial_set(
             "kv",
             &[

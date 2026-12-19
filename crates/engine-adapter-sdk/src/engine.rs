@@ -12,7 +12,7 @@
 //! The Kotlin adapter (`WmpUniFFITransport`) is a thin class over this
 //! handle; the Swift adapter is the same shape.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::ports::{
     HostBridge, HttpClientBridge, InMemoryKv, NoopTelemetry, OsRng, PdpBridge, SystemClock,
@@ -44,7 +44,7 @@ pub struct WmpEngine {
     store: Arc<MemorySessionStore>,
     channel: Arc<wmp_core::channel_transport::ChannelTransport>,
     /// The flow runtime, held so its lifetime is the engine's (its
-    /// families and the swap-set peer go with it).
+    /// families and the peer go with it).
     _runtime: Arc<FlowRuntime>,
     /// The tokio runtime itself, kept alive with the engine.
     _tokio: Arc<tokio::runtime::Runtime>,
@@ -314,31 +314,25 @@ fn engine(
         ),
     });
 
-    // The peer ↔ runtime cycle, the same break the server adapter
-    // makes: the runtime over a placeholder peer, the handler (the
-    // session methods + the flow dispatch) over it, the real peer over
-    // the handler, then the real peer swapped in — no flow can start
-    // before the swap, and every notification reaches the channel.
-    let placeholder_peer = wmp_core::peer::PeerBuilder::new(Arc::new(PlaceholderHandler))
-        .session_store(store.clone())
-        .max_message_size(config.max_message_size as usize)
-        .build();
-    let runtime = Arc::new(FlowRuntime::new(ports, placeholder_peer));
-    let handler = Arc::new(SdkHandler {
-        session: session_handler,
-        runtime: runtime.clone(),
-        handle: handle.clone(),
-        clock: clock.clone(),
+    // The engine owns the runtime, which owns the peer. The peer's handler
+    // borrows the runtime only while dispatching, so dropping the last engine
+    // also releases the foreign callbacks held by the ports.
+    let runtime = Arc::new_cyclic(|weak| {
+        let handler = Arc::new(SdkHandler {
+            session: session_handler,
+            runtime: weak.clone(),
+            handle,
+            clock: clock.clone(),
+        });
+        let peer = wmp_core::peer::PeerBuilder::new(handler)
+            .session_store(store.clone())
+            .clock(clock)
+            .max_message_size(config.max_message_size as usize)
+            .transport(channel.clone())
+            .build();
+        FlowRuntime::new(ports, peer)
     });
-    let peer = wmp_core::peer::PeerBuilder::new(handler)
-        .session_store(store.clone())
-        // The peer's own flow-start gate reads this clock. The handler hands each start to the
-        // runtime, so `FlowRuntime::admit_start` applies the same gate.
-        .clock(clock)
-        .max_message_size(config.max_message_size as usize)
-        .transport(channel.clone())
-        .build();
-    runtime.set_peer(peer.clone());
+    let peer = runtime.peer();
 
     // The flow families (the drop-in engine: a flow type nobody
     // registered answers -31005, core §10.3). The three own disjoint
@@ -389,10 +383,18 @@ fn session_capabilities(max_concurrent: u64) -> Result<wmp_core::types::Capabili
 /// so `block_on` is safe).
 struct SdkHandler {
     session: Arc<wmp_core::sessionservice::SessionHandler>,
-    runtime: Arc<FlowRuntime>,
+    runtime: Weak<FlowRuntime>,
     handle: tokio::runtime::Handle,
     /// The session clock: the flow-start gate judges a session's expiry by it.
     clock: wmp_core::sessionservice::Clock,
+}
+
+impl SdkHandler {
+    fn runtime(&self) -> Result<Arc<FlowRuntime>, HandlerError> {
+        self.runtime
+            .upgrade()
+            .ok_or_else(|| HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR)))
+    }
 }
 
 impl wmp_core::handler::Handler for SdkHandler {
@@ -429,12 +431,9 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowStartParams,
     ) -> Result<FlowStartResult, HandlerError> {
-        self.runtime.admit_start(ctx, params, (self.clock)())?;
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.start_flow(&ctx, &params).await })
+        let runtime = self.runtime()?;
+        runtime.admit_start(ctx, params, (self.clock)())?;
+        self.handle.block_on(runtime.start_flow(ctx, params))
     }
 
     fn flow_action(
@@ -442,38 +441,29 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowActionParams,
     ) -> Result<FlowActionResult, HandlerError> {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.handle_action(&ctx, &params).await })
+        let runtime = self.runtime()?;
+        self.handle.block_on(runtime.handle_action(ctx, params))
     }
 
     fn flow_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_progress(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_progress(ctx, params));
     }
 
     fn flow_complete(&self, ctx: &RequestContext, params: &FlowCompleteParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_complete(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_complete(ctx, params));
     }
 
     fn flow_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_error(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_error(ctx, params));
     }
 
     fn flow_cancel(
@@ -481,26 +471,7 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.handle_cancel(&ctx, &params).await })
-    }
-}
-
-/// A handler that answers nothing — the placeholder the runtime is
-/// constructed over before the real peer exists.
-struct PlaceholderHandler;
-
-impl wmp_core::handler::Handler for PlaceholderHandler {
-    fn flow_start(
-        &self,
-        _ctx: &RequestContext,
-        _params: &FlowStartParams,
-    ) -> Result<FlowStartResult, HandlerError> {
-        Err(HandlerError::Rpc(RpcError::code(
-            wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED,
-        )))
+        let runtime = self.runtime()?;
+        self.handle.block_on(runtime.handle_cancel(ctx, params))
     }
 }

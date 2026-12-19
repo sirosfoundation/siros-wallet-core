@@ -799,14 +799,19 @@ pub enum JsKeyValue {
         del: js_sys::Function,
     },
     /// The engine's memory, for a page that gives no `kv`.
-    Memory(std::sync::Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>),
+    Memory(engine_core::memory::InMemoryKv<dyn engine_ports::Clock>),
 }
 
 impl JsKeyValue {
     /// The stash in the engine's memory.
     #[must_use]
     pub fn memory() -> Self {
-        Self::Memory(std::sync::Mutex::new(rustc_hash::FxHashMap::default()))
+        Self::with_clock(std::sync::Arc::new(JsClock))
+    }
+
+    /// The same clock as the flow that owns this stash.
+    pub fn with_clock(clock: std::sync::Arc<dyn engine_ports::Clock>) -> Self {
+        Self::Memory(engine_core::memory::InMemoryKv::new(clock))
     }
 }
 
@@ -842,16 +847,7 @@ impl KeyValue for JsKeyValue {
     async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError> {
         let get = match self {
             Self::Page { get, .. } => get,
-            Self::Memory(memory) => {
-                return Ok(memory
-                    .lock()
-                    .map_err(|err| KeyValueError(err.to_string()))?
-                    .get(key)
-                    .map(|value| KeyValueEntry {
-                        value: value.clone(),
-                        ttl_secs: None,
-                    }))
-            }
+            Self::Memory(memory) => return memory.get(key).await,
         };
         let answer = kv_call("get", get, js_sys::Array::of1(&JsValue::from_str(key))).await?;
         if answer.is_null() || answer.is_undefined() {
@@ -870,13 +866,7 @@ impl KeyValue for JsKeyValue {
     async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError> {
         let put = match self {
             Self::Page { put, .. } => put,
-            Self::Memory(memory) => {
-                memory
-                    .lock()
-                    .map_err(|err| KeyValueError(err.to_string()))?
-                    .insert(key.to_owned(), entry.value);
-                return Ok(());
-            }
+            Self::Memory(memory) => return memory.put(key, entry).await,
         };
         let value = String::from_utf8(entry.value)
             .map_err(|err| KeyValueError(format!("the entry of {key} is no UTF-8: {err}")))?;
@@ -891,13 +881,7 @@ impl KeyValue for JsKeyValue {
     async fn delete(&self, key: &str) -> Result<(), KeyValueError> {
         let del = match self {
             Self::Page { del, .. } => del,
-            Self::Memory(memory) => {
-                memory
-                    .lock()
-                    .map_err(|err| KeyValueError(err.to_string()))?
-                    .remove(key);
-                return Ok(());
-            }
+            Self::Memory(memory) => return memory.delete(key).await,
         };
         kv_call("del", del, js_sys::Array::of1(&JsValue::from_str(key)))
             .await
