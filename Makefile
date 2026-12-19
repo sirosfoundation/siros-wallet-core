@@ -183,19 +183,17 @@ android-%:
 
 ios: $(IOS_TARGETS) $(IOS_SIM_TARGETS)
 
+# xcodebuild takes one static archive per slice. bindings-swift builds the
+# dynamic host library separately for UniFFI. Both use the same MLS surface.
+APPLE_ARCHIVE := cargo rustc --locked -p $(SDK_CRATE) --lib --crate-type staticlib --release --features mls
+
 $(IOS_TARGETS) $(IOS_SIM_TARGETS):
 	rustup target add $@
-	# --features mls: the AAR (android-%) builds with it; the XCFramework
-	# built without, so the released XCFramework carried NO MLS symbols
-	# while the same release's AAR did (found from the Swift Level-2
-	# chase: the iOS .a answered 0 wmpmls symbols, the Android .so 24 -
-	# the vendored MLS bindings could never link). The artifacts must be
-	# feature-symmetric: one release, one surface.
-	cargo build --locked -p engine-adapter-sdk --target $@ --release --features mls
+	$(APPLE_ARCHIVE) --target $@
 
 xcframework: ios bindings-swift
-	# SwiftPM also builds the library product for the local macOS host.
-	cargo build --locked -p $(SDK_CRATE) --release --features mls
+	# SwiftPM also links the local macOS host.
+	$(APPLE_ARCHIVE)
 	@rm -rf target/xcframework
 	# The modulemap: plain "module", not "framework module" — this
 	# XCFramework is built from static libraries (-library/-headers), so

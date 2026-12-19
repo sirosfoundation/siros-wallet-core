@@ -417,11 +417,9 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build the host library (the bindgen source)
-        run: cargo build -p engine-adapter-sdk
-      - run: make bindings-swift
       - name: The XCFramework recipe
         env:
+          CARGO_BUILD_JOBS: "2"
           IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         run: |
           make xcframework
