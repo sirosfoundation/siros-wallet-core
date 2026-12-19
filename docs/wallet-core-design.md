@@ -3899,13 +3899,14 @@ serves TS12 §4.3's four types over SD-JWT VC credentials (TS12 §1.2): `urn:eud
 `urn:eudi:sca:login_risk_transaction:1`, `urn:eudi:sca:account_access:1` and
 `urn:eudi:sca:emandate:1`.
 
-**Base documents** (`types/*.json`, read by `base`). The owner, on 2026-12-10: transaction data
-types "are supposed to be soft coded using paso metadata". Each type is one PaSO metadata
-document, `{"transaction_data_types": {type: metadata}}`. Each claim names its path below
+**Base documents** (`types/*.json`, read by `base`). The build embeds a fixed PaSO configuration
+for each supported URN as `{"transaction_data_types": {type: metadata}}`. Issuer metadata supplies
+claim order, display labels and UI text for the configured types it lists. It cannot add URNs
+or override value types, templates or the payment header. Each claim names its path below
 `payload`, its PaSO `value_type`, and two parameters of the wallet (Proof Metadata §3:
 "Additional parameters MAY be defined"):
-- `shown`: `always` displays the field at every level and requires its labels; `declared` writes
-  it internal when the issuer's claims metadata omits it; absent, the field is left out then.
+- `shown` controls registration. `always` requires a `display` member. When the issuer omits a claim,
+  `declared` keeps the field internal and an absent `shown` leaves the field out.
 - `value_template`: siros-paso's value template (section 4.10.3), each placeholder `{a.b}` naming
   a field by its dotted path. The writer turns each into the position of that field's claim.
 
@@ -3934,10 +3935,9 @@ holding the `MetadataError`) or whose `transaction_data_types` breaks TS12 §4.1
 | Rule | `MetadataError` | Source |
 | :-- | :-- | :-- |
 | `ui_labels` without `affirmative_action_label` | `Affirmative` | §3.3.3 REQUIRED; §3.3.1: cease |
-| A payment's `amount` or `payee.name`, an action's `action`, or a claim at level 1 to 3 or none, without a `display` array | `Labels` | §3.3.1: cease without the labels |
+| Missing `display` for payment `amount` or `payee.name`, or for login/risk `action` | `Labels` | Base documents, `shown` set to `always` |
 | `claims` no array; `ui_labels` no object | `ClaimsForm`; `CatalogueForm` | §3.3.2; §3.3.3 |
 | A claim without `path`; a path the type's base document does not list | `NoClaimPath`; `ClaimPath` | §3.3.2; §4.3 |
-| A level outside 1 to 4 | `Level` | §3.3.1 |
 | A `display` entry without `lang` and `label`; a UI label without `lang` and `value` | `ClaimLabels`; `UiLabels` | §3.3.2; §3.3.3 |
 
 **Settings** (`SCHEME`; a matcher writes the same values as a literal `Scheme`):
@@ -3984,13 +3984,16 @@ A type under `urn:eudi:sca:` the document does not list leaves the credential wi
 as an unlisted PaSO type does. CS-12 §8.1 has the
 wallet cease and inform the Holder; phase 2's `NoCandidate` names the reason.
 
-**Display** (TS12 §3.3.1 to §3.3.3, written as PaSO metadata; PaSO View §2 to §4 render it):
+**Display** (PaSO View §2 to §4). The wallet ignores TS12's `visualisation` member entirely.
+Changing it or omitting it leaves the PaSO document unchanged. PaSO validates the translated
+display arrays and decides which claims to show. The base documents require a `display` member
+for payment `amount`, `payee.name` and login/risk `action` at registration.
 
 | TS12 | PaSO metadata | PaSO |
 | :-- | :-- | :-- |
-| A field whose claim metadata holds a `display` array, at level 1, 2, 3 or none | A claim under those labels | View §2 |
-| Level 4 | An internal claim | View §2 |
-| A payment's `amount` and `payee.name`; an action's `action` | A claim under its labels at every level (RTS Art. 5(1)(a)) | View §2 |
+| Claim with a non-empty `display` array | A claim under those labels | View §2 |
+| Claim without `display` | An internal claim | View §2 |
+| Claim with `display: []` | An empty array, rejected by PaSO as `Unsupported::EmptyArray` | Proof Metadata §3.1 |
 | `transaction_id`, `date_time`, `payee.id`, `currency` without claim metadata (CS-12 §7.2, the test bed) | An internal claim | View §2 |
 | Another field without claim metadata (TS12 §3.3.1, CS-12 §7.3 item 5) | No claim: PaSO's coverage refuses a payload holding the field | Core §7.4.2 step 2 |
 | Claim labels: `display` entries with `lang`, `label`, `description` | `lang` read as the entry's locale, `label` as its name; `description` unused. TS12 was not written for View §4's Lookup, so its tags convert as TS12 means them: an entry whose array holds no entry under its language's generic tag (the tag without its region and variants, its script kept) is that language's text and converts under the generic tag, the first such entry in the array's order when several regions of one language stand alone; a grandfathered tag (RFC 5646 §2.1) stays whole. WE BUILD's claim labels tagged `en-GB` beside no `en` are English and convert to `en` | Proof Metadata §3.1 |
@@ -6731,7 +6734,7 @@ the implementation's tests reproduce every row with it. KA25 is data, which siro
 | KA20 | §5.9.3's `x509_hash` example | the original identifier is base64url without padding of 32 octets | §5.9.3 |
 | KA21 | CS-12 §7.2's `sca-iban` type metadata; §8.1's payment entry, `amount` the JSON number 129.95; the priority list `[en-GB, en]` | offered; the header `Example Merchant B.V.` and `129.95 EUR`; `Confirm Payment`, `Cancel Payment` | CS-12 §7.2, §8.1; ISO 4217 |
 | KA22 | CS-12 §7.2's `sca-user` type metadata; §8.1's `login_risk_transaction` entry; the priority list `[en-GB, en]` | offered; the selected tag `en-GB` over the `en` labels; the rows `Service` and `Action` | CS-12 §7.2, §8.1 |
-| KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | offered; the header `Demo Merchant` and `42.50 EUR`; one row, `Currency`; `Confirm payment` | nxd-wallet-conformance-backend `179507e`; ISO 4217 |
+| KA23 | WE BUILD's `sca-iban` configuration and default payment with amount 42.5 and priority list `[en-GB, en]` | The header shows `Demo Merchant` and `42.50 EUR`. The rows show `Transaction ID` and `Currency`. The button reads `Confirm payment`. | nxd-wallet-conformance-backend `179507e`, ISO 4217, §4.10.2 |
 | KA24 | Each `Factor` | an `amr` value TS12 §3.6 lists, spelled as there | TS12 §3.6 |
 | KA25 | `scripts/gen_mdoc_non_preferred_vector.py`'s IssuerSigned, its heads longer than the shortest and its map keys unsorted (`non_preferred.json`) | `StoredMdoc::parse` accepts it; each item, issuerAuth and the IssuerSigned keep their bytes; the Sig_structure equals the generator's; one flipped item byte is `MdocError::ItemDigest`; a presentation carries each item and issuerAuth in those bytes | ISO/IEC 18013-5:2021 §8.1, §9.1.2.5; RFC 8949 §3; RFC 9052 §4.4, §9 |
 | KA27 | An `x509_san_uri` identifier against a leaf's uniformResourceIdentifier: an ACE host against its percent-encoded UTF-8 form (`xn--bcher-kva` and `b%C3%BCcher`, the ACE form Python's `idna` codec writes), case in the scheme and the host, a percent-encoded `~`, a dot segment, the default port, an empty path; case in the path, another port, a percent-encoded `/` | the first six name the identifier; the last three do not | RFC 5280 §7.4, RFC 3987 §5.3, RFC 5891 §5 |
@@ -6762,13 +6765,14 @@ code) and the member its text names, so a crash or another rule fails it.
 | Error recourse | a DC API failure under each `DcApiErrors`; A8 under a `Framework` binding, `Listed`; A8 under a `Request` binding, `Unverified`; U12 through `Rejected::unreadable`, `Unverified`; U14, no route; A13, no route; C7's error in the plain form; C5's `direct_post` error, plain to the `response_uri`; C5 `Unsupported` by URI, `Unroutable`; a DC API request naming no registered mode, A.4's error from the core | 11 |
 | The POST and the DC API protocols | U11 (a JWE after a GET; a JWE after a POST without `EncryptedRequests`, which posted no key; a JWE whose `alg` `RequestDecryption::decrypts` does not state; one that does not decrypt under the posted key); U1 for the unsigned protocol under `SIGNED` | 5 |
 | TS12's settings, request | `SchemeRule::{NoHashes, Second, CredentialIds, Hashes, Multiple}`; PaSO's `PayloadNotObject` and `Unsigned` over a TS12 entry | 7 |
-| siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
+| siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, ClaimLabels, UiLabels}`, `ComposeError::{Types, Both, UriForm, Unfetched}`, no document without SCA's `category` or a configured type | 14 |
+| siros-ts12, PaSO display | `Unsupported::EmptyArray` for an empty `display` on `service` and on `action` | 2 |
 | siros-ts12, requirements | `NotCompatible::Required` for each of `REQUIREMENTS`' seven rows | 7 |
 | siros-paso, signed metadata | `SignedFailure::{Typ, Signature, UnknownKey, Untrusted, Issuer, Expired, ForeignChain, CredentialChain, Uri}`; `Binding` for `sub`, `format` and Core §6.3's namespace; `Member` for `credential_metadata` and `transaction_data_types` | 14 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **281** |
+| **Total** | | **282** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

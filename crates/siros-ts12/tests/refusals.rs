@@ -17,8 +17,8 @@ use siros_openid4vp::request::{EntryIndex, Request};
 use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::entry::EntryRule;
-use siros_paso::metadata::UiKey;
-use siros_paso::outcome::{NotCompatible, Outcome};
+use siros_paso::metadata::{ArrayAt, UiKey};
+use siros_paso::outcome::{NotCompatible, Outcome, Unsupported};
 use siros_paso::rules::{BindExcluded, EntryPosition, PasoRule};
 use siros_paso::scheme::SchemeRule;
 use siros_syntax::{AllOf, Entry, Keyed};
@@ -176,7 +176,7 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
             |refused: &MetadataError| matches!(refused, $($pattern)+)
         };
     }
-    let table: [(String, Rule); 11] = [
+    let table: [(String, Rule); 8] = [
         (
             replaced("affirmative_action_label", "other_label"),
             rule!(M::Affirmative),
@@ -190,7 +190,7 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
             replaced(r#""ui_labels": {"#, r#""ui_labels": 5, "x_ui_labels": {"#),
             rule!(M::CatalogueForm),
         ),
-        // Section 4.10.2: `amount` shows at every level.
+        // Section 4.10.2: the payment header requires an amount label.
         (
             replaced(
                 "\"payload\",\n            \"amount\"",
@@ -198,29 +198,17 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
             ),
             rule!(M::Labels { field } if field.as_str() == "amount"),
         ),
-        // TS12 §3.3.1: level 1, or no level (3), without the parameter name's labels.
-        (
-            claim(r#"{"path": ["payload", "date_time"], "visualisation": 1}"#),
-            rule!(M::Labels { field } if field.as_str() == "date_time"),
-        ),
-        (
-            claim(r#"{"path": ["payload", "payee", "id"]}"#),
-            rule!(M::Labels { field } if field.as_str() == "payee.id"),
-        ),
-        (claim(r#"{"visualisation": 1}"#), rule!(M::NoClaimPath)),
+        (claim("{}"), rule!(M::NoClaimPath)),
         (
             claim(r#"{"path": ["payload", "unlisted"], "display": []}"#),
             rule!(M::ClaimPath { path } if path == r#"["payload","unlisted"]"#),
         ),
-        // TS12 §3.3.1 lists levels 1 to 4.
-        (
-            claim(r#"{"path": ["payload", "date_time"], "visualisation": 5}"#),
-            rule!(M::Level { field } if field.as_str() == "date_time"),
-        ),
         // TS12 §3.3.2: a `display` entry holds `lang` and `label`; §3.3.3: a UI label `lang` and
         // `value`.
         (
-            claim(r#"{"path": ["payload", "date_time"], "display": [{"label": "When"}]}"#),
+            claim(
+                r#"{"path": ["payload", "date_time"], "visualisation": 4, "display": [{"label": "When"}]}"#,
+            ),
             rule!(M::ClaimLabels { field } if field.as_str() == "date_time"),
         ),
         (
@@ -264,7 +252,7 @@ fn the_writer_refuses_each_display_definition_ts12_rules_out() {
     assert_eq!(other, Ok(None));
 }
 
-/// A login's metadata labelling these fields, each without a level, its UI labels `ui`.
+/// A login's metadata labelling these fields, its UI labels `ui`.
 fn login(fields: &[&str], ui: &str) -> String {
     let claims: Vec<String> = fields
         .iter()
@@ -283,11 +271,33 @@ fn login(fields: &[&str], ui: &str) -> String {
 
 const YES: &str = r#"{"affirmative_action_label": [{"lang": "en", "value": "Yes"}]}"#;
 
-/// TS12 §3.3.1 and CS-12 §7.3 item 5: a leaf without claim metadata takes level 3, which displays,
-/// and a parameter name unavailable ceases: the writer leaves the field out, and PaSO's coverage
-/// refuses a payload holding it (Core §7.4.2 step 2). `transaction_id` and `date_time`, which
-/// CS-12 §7.2 and its test bed send without metadata, stay internal. The field labelled, its row
-/// shows; level 4 hides it.
+/// Proof Metadata §3.1: PaSO must receive and reject a present but empty display array.
+#[test]
+fn paso_rejects_an_empty_claim_display() {
+    use serde_json::{Value, json};
+
+    let written = entry(LOGIN, r#""sca""#, ALG, GOOD);
+    for (index, expected) in [(0, "['service']"), (1, "['action']")] {
+        let mut own: Value = serde_json::from_str(CS12_USER).expect("metadata");
+        own["transaction_data_types"][LOGIN]["claims"][index]["display"] = json!([]);
+        let bound = bound_entry(&own.to_string(), &written, &["en"]);
+        let Some(BindExcluded::NoEntry { outcomes }) = excluded_by(&bound) else {
+            panic!("claim {index}: {bound:?}");
+        };
+        let [
+            Outcome::Unsupported(Unsupported::EmptyArray {
+                at: ArrayAt::Claim { path },
+            }),
+        ] = outcomes.items()
+        else {
+            panic!("claim {index}: {outcomes:?}");
+        };
+        assert_eq!(path.repr_text(), expected);
+    }
+}
+
+/// PaSO Core §7.4.2 step 2: the payload must be covered by the claims metadata or by
+/// the base document's declared fields (`transaction_id` and `date_time` here).
 #[test]
 fn a_held_field_without_claim_metadata_ceases() {
     let payload = format!(
@@ -306,13 +316,6 @@ fn a_held_field_without_claim_metadata_ceases() {
         r#", "payload": {"transaction_id": "t", "date_time": "2026-10-01T12:30:15.123Z", "action": "A"}"#,
     );
     let bound = bound_entry(&login(&["action"], YES), &dated, &["en"]).expect("offered");
-    assert_eq!(bound.transaction.items.len(), 1);
-    let hidden = login(&["action"], YES).replacen(
-        r#""claims": ["#,
-        r#""claims": [{"path": ["payload", "service"], "visualisation": 4, "display": [{"lang": "en", "label": "S"}]},"#,
-        1,
-    );
-    let bound = bound_entry(&hidden, &held, &["en"]).expect("offered");
     assert_eq!(bound.transaction.items.len(), 1);
 }
 

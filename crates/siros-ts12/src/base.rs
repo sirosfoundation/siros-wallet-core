@@ -1,12 +1,12 @@
 //! TS12's types as the wallet knows them: one PaSO metadata document per type, under `types/`.
-//! Each claim names its path below `payload`, its value type and value template, and its show
+//! Each claim names its path below `payload`, its value type and value template, and its registration
 //! rule. A type that presents as a payment holds siros-paso's `payment` parameter. The
-//! registration's writer reads the issuer's labels and levels over these fields
+//! registration's writer reads the issuer's display labels for these fields
 //! ([`crate::translate`]).
 //!
 //! Beside PaSO's members (Proof Metadata §3.1), a claim may hold two parameters (§3: "Additional
 //! parameters MAY be defined"):
-//! - `shown`: `always` for a field displayed at every level, its labels required; `declared` for
+//! - `shown`: `always` for a field that requires a `display` member, `declared` for
 //!   a field written internal when the issuer's claims metadata omits it. A field without it is
 //!   left out when the claims metadata omits it.
 //! - `value_template`: siros-paso's value template, each placeholder `{a.b}` naming a field by its
@@ -19,7 +19,7 @@ use std::fmt;
 use siros_explain::Explain;
 use siros_openid4vp::json::Node;
 
-/// TS12 §4.3's four types, each a PaSO metadata document.
+/// The supported TS12 §4.3 URNs and their PaSO mappings, embedded at build time.
 const DOCUMENTS: [&str; 4] = [
     include_str!("../types/payment.json"),
     include_str!("../types/login_risk_transaction.json"),
@@ -88,11 +88,11 @@ pub enum BaseError {
 /// What the display rules ask of a leaf field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shown {
-    /// Displayed at every level, and its labels required.
+    /// Registration requires a `display` member for this field.
     Always,
-    /// Displayed under its claim metadata's level; internal when the claims metadata omits it.
+    /// Internal when the claims metadata omits it.
     Declared,
-    /// Displayed under its claim metadata's level; left out when the claims metadata omits it.
+    /// Left out when the claims metadata omits it.
     WhenHeld,
 }
 
@@ -130,11 +130,6 @@ pub(crate) struct Field {
 }
 
 impl Field {
-    /// Whether the field is a leaf.
-    pub(crate) const fn is_leaf(&self) -> bool {
-        matches!(self.role, Role::Leaf { .. })
-    }
-
     /// Whether the field is a leaf of this show rule.
     pub(crate) fn shown(&self, wanted: Shown) -> bool {
         matches!(self.role, Role::Leaf { shown, .. } if shown == wanted)

@@ -1,11 +1,10 @@
-//! The translation of a type's TS12 display definitions into PaSO metadata (section 4.10.2's
-//! display table) over the type's base document ([`crate::base`]): claim paths without
-//! `payload`, `visualisation` level 4 internal except the fields a type always shows, value
-//! types and value templates from the base document, `lang` read as PaSO's `locale` under TS12's
-//! own meaning of its tags.
+//! The translation of TS12 display definitions into PaSO metadata (design §4.10.2).
+//! PaSO applies its display rules. A missing `display` stays absent and an empty array
+//! reaches PaSO's metadata validation unchanged.
+//! Paths drop `payload`, value types and templates come from [`crate::base`], and `lang`
+//! becomes PaSO's `locale` under TS12's own meaning of its tags.
 //!
-//! A displayed claim without labels refuses the metadata (TS12 §3.3.1: an unset level is 3, level 3
-//! displays, labels unavailable cease). A payload field the claims metadata omits is written
+//! A payload field the claims metadata omits is written
 //! internal when the base document declares it (`transaction_id`, `date_time`, `payee.id`,
 //! `currency`: CS-12 §7.2, its test bed), and is left out otherwise, so that PaSO's coverage rule
 //! refuses a payload holding it (Core §7.4.2 step 2).
@@ -26,8 +25,7 @@ pub enum MetadataError {
     #[error("affirmative_action_label is absent")]
     #[explain(id = "metadata.affirmative")]
     Affirmative,
-    /// A field TS12 §3.3.1 displays without labels: one the type displays at every level, or a
-    /// claim without `display` below level 4.
+    /// The base document requires a `display` member for this field (design §4.10.2).
     #[error("{field} has no labels")]
     #[explain(id = "metadata.labels")]
     Labels {
@@ -49,13 +47,6 @@ pub enum MetadataError {
         /// The path as written, in compact JSON.
         path: String,
     },
-    /// A `visualisation` outside TS12 §3.3.1's 1 to 4.
-    #[error("{field}: a level outside 1 to 4")]
-    #[explain(id = "metadata.level")]
-    Level {
-        /// The field.
-        field: FieldPath,
-    },
     /// A claim's `display` entry without its `lang` and `label` as strings (TS12 §3.3.2).
     #[error("{field}: a display entry outside TS12's form")]
     #[explain(id = "metadata.claim_labels")]
@@ -76,30 +67,6 @@ pub enum MetadataError {
     },
 }
 
-/// What a claim's `visualisation` asks (TS12 §3.3.1): levels 1 to 3, or none, display; 4 hides.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Level {
-    Displayed,
-    Hidden,
-}
-
-impl Level {
-    fn of(claim: &Node<'_>, field: &FieldPath) -> Result<Self, MetadataError> {
-        let refused = || MetadataError::Level {
-            field: field.clone(),
-        };
-        match claim.get("visualisation") {
-            None => Ok(Self::Displayed),
-            Some(Node::Number(level)) => match level.as_u64() {
-                Some(1..=3) => Ok(Self::Displayed),
-                Some(4) => Ok(Self::Hidden),
-                _ => Err(refused()),
-            },
-            Some(_) => Err(refused()),
-        }
-    }
-}
-
 /// A label with its tag as TS12 means it.
 #[derive(Debug, Clone)]
 struct Label<'d> {
@@ -107,8 +74,7 @@ struct Label<'d> {
     text: &'d str,
 }
 
-/// A claim of the claims metadata: a field of the type's table, and the labels TS12 §3.3.1 displays
-/// it under; `None` for a field that stays internal.
+/// A field of the type's table and its display labels, or `None` for an internal field.
 #[derive(Debug, Clone)]
 struct Claim<'d, 'b> {
     field: &'b Field,
@@ -156,7 +122,10 @@ impl<'d, 'b> TypeMetadata<'d, 'b> {
             .map(|claim| Claim::parse(claim, &base.fields))
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(unlabelled) = base.fields.iter().find(|field| {
-            field.shown(Shown::Always) && !claims.iter().any(|claim| claim.displays(&field.path))
+            field.shown(Shown::Always)
+                && !claims
+                    .iter()
+                    .any(|claim| claim.has_display_for(&field.path))
         }) {
             return Err(MetadataError::Labels {
                 field: unlabelled.path.clone(),
@@ -192,17 +161,8 @@ impl<'d, 'b> Claim<'d, 'b> {
             .ok_or_else(|| MetadataError::ClaimPath {
                 path: written.json_compact().to_string(),
             })?;
-        let level = Level::of(claim, &field.path)?;
-        let display = claim
+        let labels = claim
             .get("display")
-            .filter(|display| display.as_array().is_none_or(|labels| !labels.is_empty()));
-        if display.is_none() && field.is_leaf() && level != Level::Hidden {
-            return Err(MetadataError::Labels {
-                field: field.path.clone(),
-            });
-        }
-        let labels = display
-            .filter(|_| level != Level::Hidden || field.shown(Shown::Always))
             .map(|display| {
                 read_labels(display, "label", || MetadataError::ClaimLabels {
                     field: field.path.clone(),
@@ -212,7 +172,7 @@ impl<'d, 'b> Claim<'d, 'b> {
         Ok(Self { field, labels })
     }
 
-    fn displays(&self, field: &FieldPath) -> bool {
+    fn has_display_for(&self, field: &FieldPath) -> bool {
         self.field.path == *field && self.labels.is_some()
     }
 

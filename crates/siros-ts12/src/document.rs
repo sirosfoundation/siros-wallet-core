@@ -175,19 +175,16 @@ pub fn compose(
         .get("transaction_data_types")
         .and_then(Node::as_object)
         .ok_or(ComposeError::Types)?;
-    let bases = base::types()?;
-    let based = |kind: &str| bases.iter().find(|base| base.kind == kind);
-    let mut written = entries.clone().into_owned();
-    written.retain(|member| based(&member.name).is_some());
-    for member in entries.members() {
-        let Some(base) = based(&member.name) else {
+    // Only the bundled configurations define PaSO types. An issuer supplies their display
+    // definitions for the subset its credential supports.
+    let mut written = Object::default();
+    for base in base::types()? {
+        let Some(entry) = entries.get(&base.kind) else {
             continue;
         };
-        let entry = composed_type(&member.value, fetched)?;
-        written.set(
-            Cow::Owned(base.kind.clone()),
-            Node::Object(written_type(base, &entry)?),
-        );
+        let entry = composed_type(entry, fetched)?;
+        let metadata = written_type(&base, &entry)?;
+        written.set(Cow::Owned(base.kind), Node::Object(metadata));
     }
     let document = known_object! {
         "transaction_data_types" => Some(Node::Object(written)),

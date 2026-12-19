@@ -584,7 +584,7 @@ fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     );
     let metadata = METADATA.replacen(
         r#""claims": ["#,
-        r#""claims": [{"path": ["payload", "payee", "logo"], "display": [{"lang": "en", "label": "Logo"}]},"#,
+        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 4, "display": [{"lang": "en", "label": "Logo"}]},"#,
         1,
     );
     let card = held_under(&metadata);
@@ -636,8 +636,8 @@ fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     });
 }
 
-/// View §3: phase 2 fetches a displayed logo alone, so a logo at TS12 §3.3.1's level 4 sends nothing
-/// to the payee's host; here its host answers nothing.
+/// View §3 and design §4.10.2: a logo without display metadata stays internal even when
+/// `visualisation` is 1. Its host supplies no image.
 #[test]
 fn a_hidden_https_logo_is_not_fetched() {
     let registry = we_build_registry().expect("the WE BUILD build");
@@ -649,7 +649,7 @@ fn a_hidden_https_logo_is_not_fetched() {
     );
     let card = held_under(&METADATA.replacen(
         r#""claims": ["#,
-        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 4},"#,
+        r#""claims": [{"path": ["payload", "payee", "logo"], "visualisation": 1},"#,
         1,
     ));
     let payload = dc_api_payload(&payment, &client_id);

@@ -7,6 +7,9 @@ All notable changes to this workspace. The format follows
 
 ### Presentation migration
 
+- TS12 uses the bundled PaSO configuration for each supported URN and ignores `visualisation`.
+  PaSO renders labelled claims, keeps claims without `display` internal and rejects an empty
+  `display` array. The `MetadataError::Level` variant was removed.
 - **Breaking for browser and native presentations.** Use the wallet, core consent,
   authentication and user action callbacks. An issuance-only host can keep using its existing
   constructor. Missing capabilities and unsupported requests end on the shared engine. This
