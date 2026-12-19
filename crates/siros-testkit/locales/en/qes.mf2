@@ -1,0 +1,21 @@
+# The test app's English wording of siros-qes's statements.
+@locale en
+@dir ltr
+---
+
+[qes.approval]
+title_signatures = Approve qualified signatures
+title_seals = Approve qualified seals
+confirm = Approve
+creates_eidas_signatures = Creates qualified electronic signatures under the EU eIDAS regulation
+creates_eidas_seals = Creates qualified electronic seals under the EU eIDAS regulation
+count = Signatures
+name = Name
+no_name = This document has no name
+one_time_password = One-time password
+link = Document link
+embedded = Included in the request
+integrity = Integrity
+verified = Checked automatically
+unverified = Not checked
+section = Document {$document :integer useGrouping=never}

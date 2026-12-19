@@ -1,0 +1,86 @@
+{
+  "transaction_data_types": {
+    "urn:eudi:sca:emandate:1": {
+      "claims": [
+        { "path": ["transaction_id"], "shown": "declared" },
+        { "path": ["date_time"], "value_type": "iso_date_time", "shown": "declared" },
+        { "path": ["start_date"] },
+        { "path": ["end_date"] },
+        { "path": ["reference_number"] },
+        { "path": ["creditor_id"] },
+        { "path": ["purpose"] },
+        { "path": ["payment_payload"], "value_type": "label_only" },
+        { "path": ["payment_payload", "transaction_id"], "shown": "declared" },
+        {
+          "path": ["payment_payload", "date_time"],
+          "value_type": "iso_date_time",
+          "shown": "declared"
+        },
+        { "path": ["payment_payload", "payee"], "value_type": "label_only" },
+        { "path": ["payment_payload", "payee", "name"] },
+        { "path": ["payment_payload", "payee", "id"], "shown": "declared" },
+        { "path": ["payment_payload", "payee", "logo"], "value_type": "image" },
+        { "path": ["payment_payload", "payee", "website"], "value_type": "url" },
+        { "path": ["payment_payload", "pisp"], "value_type": "label_only" },
+        { "path": ["payment_payload", "pisp", "legal_name"] },
+        { "path": ["payment_payload", "pisp", "brand_name"] },
+        { "path": ["payment_payload", "pisp", "domain_name"] },
+        { "path": ["payment_payload", "execution_date"], "value_type": "iso_date" },
+        {
+          "path": ["payment_payload", "currency"],
+          "value_type": "iso_currency",
+          "shown": "declared"
+        },
+        {
+          "path": ["payment_payload", "amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{payment_payload.amount} {payment_payload.currency}"
+        },
+        { "path": ["payment_payload", "amount_estimated"], "value_type": "boolean" },
+        { "path": ["payment_payload", "amount_earmarked"], "value_type": "boolean" },
+        { "path": ["payment_payload", "sct_inst"], "value_type": "boolean" },
+        { "path": ["payment_payload", "recurrence"], "value_type": "label_only" },
+        { "path": ["payment_payload", "recurrence", "start_date"], "value_type": "iso_date" },
+        { "path": ["payment_payload", "recurrence", "end_date"], "value_type": "iso_date" },
+        {
+          "path": ["payment_payload", "recurrence", "number"],
+          "value_template": "{payment_payload.recurrence.number}"
+        },
+        { "path": ["payment_payload", "recurrence", "frequency"], "value_type": "frequency" },
+        { "path": ["payment_payload", "recurrence", "mit_options"], "value_type": "label_only" },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "amount_variable"],
+          "value_type": "boolean"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "min_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{payment_payload.recurrence.mit_options.min_amount} {payment_payload.currency}"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "max_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{payment_payload.recurrence.mit_options.max_amount} {payment_payload.currency}"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "total_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{payment_payload.recurrence.mit_options.total_amount} {payment_payload.currency}"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "initial_amount"],
+          "value_type": "template:iso_currency_amount",
+          "value_template": "{payment_payload.recurrence.mit_options.initial_amount} {payment_payload.currency}"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "initial_amount_number"],
+          "value_template": "{payment_payload.recurrence.mit_options.initial_amount_number}"
+        },
+        {
+          "path": ["payment_payload", "recurrence", "mit_options", "apr"],
+          "value_template": "{payment_payload.recurrence.mit_options.apr}"
+        }
+      ]
+    }
+  }
+}

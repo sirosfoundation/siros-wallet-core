@@ -12,12 +12,21 @@
 //! credential and the session, the Verifier from its own request, session, clock and trust
 //! configuration and from the prover-supplied values of the presentation.
 
-use siros_codec::date::{Date, DateTime};
-use siros_codec::signature::Signature;
-use siros_mdoc::{MessageDigest, SessionTranscript};
+use crate::age::Interval;
+use crate::date::{Date, DateTime};
+use crate::signature::Signature;
+use siros_mdoc::stored::{
+    device_signing_input, DeviceNameSpaces, DocType, MessageDigest, SigStructure,
+};
+use siros_mdoc::SessionTranscript;
+use siros_openid4vp::cbor::CborError;
+#[cfg(feature = "request")]
+use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_req::{InputName, ProofBackend, ZkProof};
+#[cfg(feature = "request")]
+use siros_zkp_req::{ProofEnvelope, ReqSetIndex, ResultKey, SystemId, ZkpPresentation};
 
-use crate::attestation::{DocumentSigner, OpenedSeed};
+use crate::attestation::{DocumentSigner, OpenedSeed, Opening};
 use crate::pattern::Rulebook;
 use crate::verifier_id::{PseudonymValue, VerifierInput};
 
@@ -26,31 +35,130 @@ pub(crate) const ISSUER_KEY_SET: InputName = InputName::from_static("issuer_key_
 /// `Proof.inputs.proof_time`: T (system rulebooks, Section 3).
 pub(crate) const PROOF_TIME: InputName = InputName::from_static("proof_time");
 
-/// The public values of a proof, over the rulebook's [`System`](Rulebook::System) tag. The
-/// statement carries no rulebook-owned data beyond the tag: its members are the class's
-/// (pseudonymous mdoc rulebooks, the review's §9) — the attestation form's Document Signer,
-/// the verifier-scoped derivation's input — and the protocol's (the backend, T, E and C, the
-/// session transcript, e2).
+/// Public inputs bound together by the rulebook. The challenge is derived from
+/// this exact transcript and document type (system rulebooks, Sections 4–5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement<S> {
-    /// The rulebook's system — the circuits the proof proves.
-    pub system: S,
-    /// The proof backend.
-    pub proof_backend: ProofBackend,
-    /// `inputs.issuer_key_set[0]`: the Document Signer certificate, with the issuer key Q.
-    pub issuer: DocumentSigner,
-    /// T: `inputs.proof_time`.
-    pub proof_time: DateTime,
-    /// E, the earliest birth date; `None` for the system's widest value.
-    pub earliest: Option<Date>,
-    /// C, the latest birth date; `None` for the system's widest value.
-    pub cutoff: Option<Date>,
-    /// `verifier_input` of the `pseudonym` item.
-    pub verifier_input: VerifierInput,
-    /// The `SessionTranscript`, which seeds Longfellow's transcript.
-    pub session_transcript: SessionTranscript,
-    /// e2: the SHA-256 of the message the device key signed.
-    pub challenge_digest: MessageDigest,
+    system: S,
+    proof_backend: ProofBackend,
+    issuer: DocumentSigner,
+    proof_time: DateTime,
+    dates: Option<Interval<Date>>,
+    verifier_input: Option<VerifierInput>,
+    session_transcript: SessionTranscript,
+    challenge_digest: MessageDigest,
+}
+
+impl<S> Statement<S> {
+    /// The rulebook's selected proof system.
+    pub fn system(&self) -> S
+    where
+        S: Copy,
+    {
+        self.system
+    }
+
+    /// The proof backend selected for this system.
+    pub fn proof_backend(&self) -> &ProofBackend {
+        &self.proof_backend
+    }
+
+    /// The Document Signer certificate and issuer key Q.
+    pub fn issuer(&self) -> &DocumentSigner {
+        &self.issuer
+    }
+
+    /// The proof time T.
+    pub fn proof_time(&self) -> DateTime {
+        self.proof_time
+    }
+
+    /// Inclusive lower birth date E, or the system's minimum.
+    pub fn earliest(&self) -> Option<Date> {
+        self.dates.as_ref()?.lower().copied()
+    }
+
+    /// Inclusive upper birth date C, or the system's maximum.
+    pub fn cutoff(&self) -> Option<Date> {
+        self.dates.as_ref()?.upper().copied()
+    }
+
+    /// The verifier-scoped input to the pseudonym function.
+    pub fn verifier_input(&self) -> Option<&VerifierInput> {
+        self.verifier_input.as_ref()
+    }
+
+    /// The exact transcript used to bind the proof to the session.
+    pub fn session_transcript(&self) -> &SessionTranscript {
+        &self.session_transcript
+    }
+
+    /// SHA-256 of the device signing input (e2).
+    pub fn challenge_digest(&self) -> &MessageDigest {
+        &self.challenge_digest
+    }
+
+    /// System rulebooks, Sections 4–5. Derive e2 from the exact COSE input for this
+    /// transcript and docType. The wallet and verifier each supply their own session,
+    /// selected system, admitted signer, bounds and verifier-scoped derivation.
+    pub(crate) fn for_mdoc(
+        pair: (S, ProofBackend),
+        issuer: DocumentSigner,
+        proof_time: DateTime,
+        dates: Option<Interval<Date>>,
+        verifier_input: Option<VerifierInput>,
+        session_transcript: SessionTranscript,
+        doc_type: &DocType,
+    ) -> Result<(Self, SigStructure), CborError> {
+        let data_to_sign =
+            device_signing_input(&session_transcript, doc_type, &DeviceNameSpaces::empty())?;
+        let (system, proof_backend) = pair;
+        let statement = Self {
+            system,
+            proof_backend,
+            issuer,
+            proof_time,
+            dates,
+            verifier_input,
+            session_transcript,
+            challenge_digest: data_to_sign.digest(),
+        };
+        Ok((statement, data_to_sign))
+    }
+
+    /// The two mdoc proof inputs (system rulebooks, Section 3) and the response
+    /// (`zkp_req`, Section 4) once the system has accepted the prover output.
+    #[cfg(feature = "request")]
+    pub(crate) fn presentation(
+        &self,
+        system_id: SystemId,
+        names: (InputName, InputName),
+        req_set: Option<ReqSetIndex>,
+        results: &[(ResultKey, Cbor)],
+        zk_proof: &ZkProof,
+    ) -> Result<ZkpPresentation, CborError> {
+        let (issuer_key_set, proof_time) = names;
+        let envelope = ProofEnvelope {
+            inputs: vec![
+                (
+                    issuer_key_set,
+                    Cbor::Array(vec![Cbor::Bytes(self.issuer.certificate().der().to_vec())]),
+                ),
+                (
+                    proof_time,
+                    Cbor::Tag(0, Box::new(Cbor::Text(self.proof_time.to_string()))),
+                ),
+            ],
+            zk_proof: zk_proof.clone(),
+        };
+        Ok(ZkpPresentation {
+            system_id,
+            proof_backend: self.proof_backend.clone(),
+            req_set,
+            proof: envelope.encode()?,
+            results: results.to_vec(),
+        })
+    }
 }
 
 /// What a prover needs to prove a [`Statement`] (system rulebooks, Section 7), over the
@@ -94,6 +202,19 @@ impl<R: Rulebook + ?Sized> ProofJob<R> {
         R::issuer_signed(&self.attestation)
     }
 
+    /// The rulebook's typed attestation.
+    #[must_use]
+    pub fn attestation(&self) -> &R::Attestation {
+        &self.attestation
+    }
+
+    /// What the seed opened: `ssc` of the v1 items, or `bsc` with its `birth_date`, a private
+    /// input of nym_auth 0.7's hash circuit (`systems/longfellow-nym_auth-0.7.md`, Section 7).
+    #[must_use]
+    pub fn opening(&self) -> &Opening {
+        self.seed.opening()
+    }
+
     /// The 16-byte `secret_seed`. It is zeroed when the job is dropped.
     #[must_use]
     pub fn secret_seed(&self) -> &[u8; 16] {
@@ -120,8 +241,8 @@ impl<R: Rulebook + ?Sized> std::fmt::Debug for ProofJob<R> {
 pub struct ProofOutput {
     /// `zk_proof`, as the proof backend specification defines it.
     pub zk_proof: ZkProof,
-    /// The pseudonym the proof establishes. It must equal the catalogue's value.
-    pub pseudonym: PseudonymValue,
+    /// The pseudonym the proof establishes. Absent for assertion-only proofs.
+    pub pseudonym: Option<PseudonymValue>,
 }
 
 /// Why a prover made no proof. The protocol's vocabulary (`zkp_req`, Section 5, and the
@@ -149,6 +270,19 @@ impl ProverFailure {
             Self::Unavailable => "prover_unavailable",
             Self::Failed => "prover_failed",
         }
+    }
+
+    /// The failure whose [`ProverFailure::code`] is `code`.
+    #[must_use]
+    pub fn of_code(code: &str) -> Option<Self> {
+        [
+            Self::CredentialForm,
+            Self::Cancelled,
+            Self::Unavailable,
+            Self::Failed,
+        ]
+        .into_iter()
+        .find(|failure| failure.code() == code)
     }
 }
 
@@ -186,6 +320,19 @@ pub enum ProofFailure {
 /// statement is all it reads, so the rulebook itself never enters the signature —
 /// `ProofVerifier<NymAuthSystem>` for the nym_auth backends.
 pub trait ProofVerifier<S> {
+    /// Verifies an assertion-only proof. A pseudonym verifier cannot answer it.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofFailure`]: why the proof is refused.
+    fn verify_age(
+        &self,
+        _statement: &Statement<S>,
+        _zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        Err(ProofFailure::PublicInput)
+    }
+
     /// Verifies `zk_proof` against `statement` and the pseudonym of `results`.
     ///
     /// # Errors

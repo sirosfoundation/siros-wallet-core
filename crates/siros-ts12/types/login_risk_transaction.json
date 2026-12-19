@@ -1,0 +1,12 @@
+{
+  "transaction_data_types": {
+    "urn:eudi:sca:login_risk_transaction:1": {
+      "claims": [
+        { "path": ["transaction_id"], "shown": "declared" },
+        { "path": ["date_time"], "value_type": "iso_date_time", "shown": "declared" },
+        { "path": ["service"] },
+        { "path": ["action"], "shown": "always" }
+      ]
+    }
+  }
+}

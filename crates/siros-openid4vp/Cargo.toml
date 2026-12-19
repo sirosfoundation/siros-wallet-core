@@ -1,0 +1,87 @@
+[package]
+name = "siros-openid4vp"
+version = "0.1.0"
+description = "OpenID4VP 1.0 for the SIROS wallet core: DCQL, transaction data, the plug-in contract, matching and consent, and the response"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["match", "resolve"]
+# Phase 1: JOSE parsing, the envelope, routing over the registered response types and modes, the
+# request rules, matching and consent entries.
+match = []
+# Phase 2: the route, the sealing of encrypted answers, A.4's errors, the session, `Prepared`, the
+# authentication step, the host's modules. It derives the records with the matcher's code.
+resolve = ["match"]
+# The registration's side: the statements a credential's card can show before any request
+# (`plugins::Statements`, `matching::statements`), which the registration writer pre-renders.
+register = ["match"]
+# Requests over the DC API (Annex A): `Received::dc_api`; the modes `dc_api` and `dc_api.jwt`.
+dc-api = ["match"]
+# Requests by URI (§5): the Authorization Request URI's parsers, the fetch of the Request Object,
+# the `request_uri` POST and its contributions, the Response URI's answer, scope queries; the
+# modes `direct_post.jwt` and `direct_post`.
+uri = ["signed", "resolve", "dep:serde_urlencoded", "fluent-uri/net"]
+# Signed Request Objects: Client Identifier Prefixes, the signature step of authentication (A7,
+# A8), the rules on a Request Object's claims (A14), and the key of an `x5c` resource's first
+# certificate (RFC 7515 §4.1.6), which links x509-cert.
+signed = ["resolve", "dep:x509-cert", "dep:der", "dep:spki"]
+# Encrypted Request Objects (§5.10): `EncryptedRequests`, `RequestDecryption`, `CompactJwe`.
+request-decryption = ["uri"]
+# CBOR (RFC 8949) with distinct map keys, and COSE through coset.
+cbor = ["dep:ciborium", "dep:coset"]
+# Transaction data hashes (B.3.3.1): the registered algorithms and the core's SHA-2.
+transaction-data = []
+# The SHA-3, BLAKE2 and KangarooTwelve hash algorithms, each linking its crate.
+sha3 = ["transaction-data", "dep:sha3"]
+blake2 = ["transaction-data", "dep:blake2"]
+k12 = ["transaction-data", "dep:k12"]
+# W3C Subresource Integrity.
+sri = []
+# The claims kit: DCQL claims queries over a credential's JSON view, for the formats that use it.
+claims = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+sha3 = { workspace = true, optional = true }
+blake2 = { workspace = true, optional = true }
+k12 = { workspace = true, optional = true }
+ciborium = { workspace = true, optional = true }
+coset = { workspace = true, optional = true }
+serde_urlencoded = { workspace = true, optional = true }
+thiserror = { workspace = true }
+siros-explain = { workspace = true }
+siros-syntax = { workspace = true }
+# The context that resolves every shown text; the build that links the core picks its functions.
+siros-i18n = { workspace = true, features = ["derive"] }
+rustc-hash = { workspace = true }
+dyn-clone = { workspace = true }
+idna = { workspace = true }
+fluent-uri = { workspace = true }
+icu_properties = { workspace = true }
+x509-cert = { workspace = true, optional = true }
+der = { workspace = true, optional = true }
+spki = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests load the ISO schemas from their source.
+siros-syntax = { workspace = true, features = ["write"] }
+siros-testkit = { workspace = true }
+# Credential Manager's display of the honest request's consent plan (tests/limits.rs).
+siros-credman = { workspace = true }
+# An independent JWE implementation, which decrypts what the core seals (KA6).
+jose-rs = { version = "0.13.1", default-features = false }
+k12 = { workspace = true }
+ciborium = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+
+[lints]
+workspace = true

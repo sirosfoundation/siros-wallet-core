@@ -1,0 +1,19 @@
+{
+  "transaction_data_types": {
+    "owf_payment_initiation": {
+      "claims": [
+        { "path": ["transaction_id"] },
+        { "path": ["date_time"] },
+        { "path": ["payee"] },
+        { "path": ["pisp"] },
+        { "path": ["execution_date"] },
+        { "path": ["currency"] },
+        { "path": ["amount"] },
+        { "path": ["amount_estimated"] },
+        { "path": ["amount_earmarked"] },
+        { "path": ["sct_inst"] },
+        { "path": ["recurrence"] }
+      ]
+    }
+  }
+}

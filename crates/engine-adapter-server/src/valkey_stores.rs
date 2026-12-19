@@ -61,6 +61,15 @@ impl Valkey {
     }
 }
 
+/// Writes `ARGV[2]` at `KEYS[1]` while the key holds `ARGV[1]`, keeping its
+/// TTL. Answers 1 when it wrote and 0 when the key holds other bytes.
+const COMPARE_AND_SET: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then \
+     redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') return 1 else return 0 end";
+
+/// The rotations one call attempts. Each failed compare-and-set means that
+/// another writer changed the session in between.
+const ROTATION_ATTEMPTS: usize = 16;
+
 fn session_key(id: &str) -> String {
     format!("{SESSION_PREFIX}{id}")
 }
@@ -221,6 +230,12 @@ impl SessionStore for ValkeySessionStore {
         Ok(dead.len())
     }
 
+    /// The rotation reads the session and writes its successor through
+    /// a compare-and-set script: the script writes only while the stored bytes
+    /// equal the bytes read, so of concurrent rotations that present one
+    /// token, across replicas, one succeeds (core §4.5.2: the token "is
+    /// rotated on each successful resume (one-time use)"). A lost race
+    /// rereads the session, whose token no longer matches.
     fn rotate_resumption_token(
         &self,
         now: i64,
@@ -229,37 +244,76 @@ impl SessionStore for ValkeySessionStore {
         new_token: &str,
         expires_at: Option<i64>,
     ) -> Result<Session, StoreError> {
-        // The read distinguishes: a missing session is the session's own
-        // not-found (never `Unsupported`, which the service reads as "run
-        // the fallback path"), and a store failure propagates as itself
-        // (#226, #228).
-        let mut session = match self.get(id)? {
-            Some(session) => session,
-            None => return Err(StoreError::NoSuchSession),
-        };
-        // An expired record does not rotate (wmp-core §4.5.2: the token
-        // dies with the session).
-        if session.is_expired(now) {
-            return Err(StoreError::NoSuchSession);
-        }
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        // The comparison is constant-time (the store contract, as
-        // go-wmp's rotation does).
-        if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
-            return Err(StoreError::TokenMismatch);
+        let key = session_key(id);
+        for _attempt in 0..ROTATION_ATTEMPTS {
+            // The read distinguishes: a missing session is the session's own
+            // not-found (never `Unsupported`, which the service reads as "run
+            // the fallback path"), and a store failure propagates as itself
+            // (#226, #228).
+            let current: Option<Vec<u8>> = self
+                .valkey
+                .runtime
+                .block_on(async { self.valkey.client.get(&key).await })
+                .map_err(backend)?;
+            let Some(current) = current else {
+                return Err(StoreError::NoSuchSession);
+            };
+            let mut session: Session = serde_json::from_slice(&current).map_err(|_| {
+                StoreError::Backend("the stored session does not decode".to_owned())
+            })?;
+            // An expired record does not rotate (wmp-core §4.5.2: the token
+            // dies with the session).
+            if session.is_expired(now) {
+                return Err(StoreError::NoSuchSession);
+            }
+            // The comparison is constant-time (the store contract, as
+            // go-wmp's rotation does).
+            if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
+                return Err(StoreError::TokenMismatch);
+            }
+            if session
+                .resumption_token_expires_at
+                .is_some_and(|expires| now > expires)
+            {
+                return Err(StoreError::TokenExpired);
+            }
+            session.resumption_token = new_token.to_owned();
+            session.resumption_token_expires_at = expires_at;
+            let next = serde_json::to_vec(&session)
+                .map_err(|err| StoreError::Backend(format!("encode the session: {err}")))?;
+            let written: i64 = self
+                .valkey
+                .runtime
+                .block_on(async {
+                    self.valkey
+                        .client
+                        .eval(
+                            COMPARE_AND_SET,
+                            vec![key.clone()],
+                            vec![
+                                Value::Bytes(fred::bytes::Bytes::from(current)),
+                                Value::Bytes(fred::bytes::Bytes::from(next)),
+                            ],
+                        )
+                        .await
+                })
+                .map_err(backend)?;
+            match written {
+                1 => return Ok(session),
+                0 => {}
+                other => {
+                    return Err(StoreError::Backend(format!(
+                        "the compare-and-set script answered {other}"
+                    )))
+                }
+            }
         }
-        if session
-            .resumption_token_expires_at
-            .is_some_and(|expires| now > expires)
-        {
-            return Err(StoreError::TokenExpired);
-        }
-        session.resumption_token = new_token.to_owned();
-        session.resumption_token_expires_at = expires_at;
-        self.update(session.clone())?;
-        Ok(session)
+        Err(StoreError::Backend(format!(
+            "session {id:?} changed during {ROTATION_ATTEMPTS} rotation attempts"
+        )))
     }
 }
 

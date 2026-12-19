@@ -1,0 +1,14 @@
+ecdsa_brainpoolP320r1_sha384_test.json
+ecdsa_brainpoolP512r1_sha512_test.json
+
+Wycheproof's ECDSA verification vectors (schema ecdsa_verify_schema_v1): brainpoolP320r1 over
+SHA-384, and brainpoolP512r1 over SHA-512. Each signature is ASN.1 DER.
+
+Taken from C2SP/wycheproof at commit c0cfeee0654850a5f407628a00381e6e685227cd, directory
+testvectors_v1/: https://github.com/C2SP/wycheproof. Licence of that repository: Apache-2.0, in
+LICENSE beside this file.
+
+SHA-256 of each file as taken:
+
+2576dfc14825ce214a79c9c6a11be25f508eda3e16a971808652557da3af450f  ecdsa_brainpoolP320r1_sha384_test.json
+4977b4e1effc815adb4d9cbeeb7d3d5896bda5078b29deda5a7d03c2e750d02b  ecdsa_brainpoolP512r1_sha512_test.json

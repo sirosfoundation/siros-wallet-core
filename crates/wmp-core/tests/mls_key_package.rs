@@ -49,6 +49,10 @@ fn the_recipient_recomputes_each_id() {
     let mut short = entry(&package);
     short.key_package = "QUJD".to_owned(); // "ABC", three bytes
     assert!(validate_key_packages(&[short]).is_err());
+    // Padding inside the input must never be stripped to recover a valid package.
+    let mut embedded = entry(&package);
+    embedded.key_package.insert(2, '=');
+    assert!(validate_key_packages(&[embedded]).is_err());
     // A package naming an unknown suite cannot be hashed: the entry is
     // shaped like one over a known suite, but its key_package names
     // the unknown one.

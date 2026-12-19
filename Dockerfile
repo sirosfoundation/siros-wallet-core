@@ -30,6 +30,7 @@ RUN rustup target add x86_64-unknown-linux-musl \
 # not re-download the world.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY xtask/ xtask/
 RUN cargo build --release -p engine-adapter-server --target x86_64-unknown-linux-musl --features mls
 
 # Scratch has no loader: refuse a binary that needs one.

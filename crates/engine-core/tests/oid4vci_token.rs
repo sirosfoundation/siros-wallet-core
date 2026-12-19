@@ -122,7 +122,7 @@ async fn exchanges_a_pre_authorized_code_without_tx_code() {
         &host,
         &test_as(),
         "pre-auth-1",
-        false,
+        None,
         &plain_exchange(),
     )
     .await
@@ -145,7 +145,11 @@ async fn asks_the_host_for_the_tx_code_when_required() {
         &host,
         &test_as(),
         "pre-auth-2",
-        true,
+        Some(&engine_ports::TxCodePrompt {
+            input_mode: "numeric".into(),
+            length: Some(4),
+            description: None,
+        }),
         &plain_exchange(),
     )
     .await
@@ -168,7 +172,11 @@ async fn a_declined_tx_code_refuses_the_exchange() {
             &host,
             &test_as(),
             "pre-auth-3",
-            true,
+            Some(&engine_ports::TxCodePrompt {
+                input_mode: "numeric".into(),
+                length: Some(4),
+                description: None
+            }),
             &plain_exchange()
         )
         .await,
@@ -178,21 +186,29 @@ async fn a_declined_tx_code_refuses_the_exchange() {
 
 #[tokio::test]
 async fn a_non_200_answer_refuses_with_the_safe_error_code() {
-    let http = FakeHttp {
-        status: 400,
-        body: br#"{"error":"invalid_grant","error_description":"Bad code"}"#.to_vec(),
-    };
     let host = FakeHost {
         tx_code: String::new(),
     };
-    let err =
-        exchange_pre_authorized_code(&http, &host, &test_as(), "bad", false, &plain_exchange())
-            .await
-            .expect_err("refused");
-    assert!(matches!(
-        err,
-        TokenError::Status(400, code) if code == "invalid_grant"
-    ));
+    for (body, expected) in [
+        (
+            r#"{"error_description":"Bad code","error":"invalid_grant"}"#,
+            "invalid_grant",
+        ),
+        (r#"{"c_nonce":"private"}"#, "unknown"),
+        (r#"{"error":"private\ntext"}"#, "unknown"),
+        (r#"{"error":"a","error":"b"}"#, "unknown"),
+        (r#"["invalid_grant"]"#, "unknown"),
+    ] {
+        let http = FakeHttp {
+            status: 400,
+            body: body.as_bytes().to_vec(),
+        };
+        let err =
+            exchange_pre_authorized_code(&http, &host, &test_as(), "bad", None, &plain_exchange())
+                .await
+                .expect_err("refused");
+        assert!(matches!(err, TokenError::Status(400, code) if code == expected));
+    }
 }
 
 /// A sequenced HTTP: scripted answers per URL, recording requests.
@@ -257,7 +273,7 @@ async fn the_pre_auth_exchange_carries_dpop_and_retries_the_nonce() {
         &host,
         &test_as(),
         "pre-auth-1",
-        false,
+        None,
         &TokenExchangeContext {
             flow_id: "flow-1",
             dpop_key_id: None,
@@ -358,7 +374,7 @@ async fn the_client_held_dpop_proof_is_preferred() {
         &host,
         &test_as(),
         "pre-auth-1",
-        false,
+        None,
         &TokenExchangeContext {
             flow_id: "flow-1",
             dpop_key_id: None,
@@ -465,7 +481,7 @@ async fn an_es384_server_gets_the_engine_held_es384_key_from_a_p256_host() {
         &host,
         &as_metadata,
         "pre-auth-1",
-        false,
+        None,
         &TokenExchangeContext {
             flow_id: "flow-1",
             dpop_key_id: None,
@@ -529,7 +545,7 @@ async fn a_matching_client_held_proof_is_forwarded() {
         &host,
         &as_metadata,
         "pre-auth-1",
-        false,
+        None,
         &TokenExchangeContext {
             flow_id: "flow-1",
             dpop_key_id: None,

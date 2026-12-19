@@ -6,8 +6,7 @@
 //! types are here so the crate compiles and the API shape is reviewable).
 
 #[cfg(feature = "pdp")]
-use crate::authzen::SpocpPdp;
-use crate::authzen::{AuthZenRequest, Decision};
+use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
 
 /// One held credential the responder draws from.
 #[derive(Debug, Clone)]

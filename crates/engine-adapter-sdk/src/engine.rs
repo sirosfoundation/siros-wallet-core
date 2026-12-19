@@ -1,24 +1,14 @@
-//! The in-process WMP engine: a UniFFI-exported handle the SDKs use as
-//! their `Transport` implementation — replacing the WebSocket to the remote
-//! engine with the Rust engine core running in the same process (the
-//! gap-F2 wiring: the full ports, the flow runtime, the flow families,
-//! and the notification channel the SDK polls).
-//!
-//! The handle exposes exactly the SDK's Transport shape: `send(ByteArray)`
-//! for one JSON-RPC request (the response comes back synchronously), and
-//! `take_notifications()` for the engine-to-client messages (flow
-//! progress, sub-flow requests) that arrive between requests.
-//!
-//! The Kotlin adapter (`WmpUniFFITransport`) is a thin class over this
-//! handle; the Swift adapter is the same shape.
+//! The SDK builds one engine over the app's providers. [WmpEngine::wallet] opens
+//! the typed local wallet for the active account. The same engine serves the SDK's
+//! existing WMP transport through [WmpEngine::send] and [WmpEngine::take_notifications].
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use crate::local::{Wallet, WalletError};
 use crate::ports::{
     HostBridge, HttpClientBridge, InMemoryKv, NoopTelemetry, OsRng, PdpBridge, SystemClock,
-    UnusedHost, UnusedHttp,
 };
-use crate::{Host, HttpClient, Pdp, SdkError};
+use crate::{Host, HttpClient, IssuanceHost, Pdp, PresentationHost, ProofHost, SdkError};
 
 use engine_core::runtime::FlowRuntime;
 use wmp_core::context::RequestContext;
@@ -27,6 +17,23 @@ use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 use wmp_core::peer::Peer;
 use wmp_core::session::MemorySessionStore;
+
+/// Shared by the engine and local wallets. The last handle can be released inside an
+/// async callback where Tokio cannot block to shut down its own worker pool.
+pub(crate) struct Executor {
+    pub(crate) handle: tokio::runtime::Handle,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(runtime) = self.runtime.take() {
+                runtime.shutdown_background();
+            }
+        }
+    }
+}
 
 /// The in-process WMP engine handle. The SDK creates one, sends WMP
 /// messages through `send`, and reads the engine's notifications through
@@ -45,14 +52,23 @@ pub struct WmpEngine {
     store: Arc<MemorySessionStore>,
     channel: Arc<wmp_core::channel_transport::ChannelTransport>,
     /// The flow runtime, held so its lifetime is the engine's (its
-    /// families and the swap-set peer go with it).
-    _runtime: Arc<FlowRuntime>,
+    /// families and the peer go with it).
+    runtime: Arc<FlowRuntime>,
     /// The tokio runtime itself, kept alive with the engine.
-    _tokio: Arc<tokio::runtime::Runtime>,
+    executor: Arc<Executor>,
 }
 
 #[uniffi::export]
 impl WmpEngine {
+    /// Open a local wallet using this engine's existing providers. Keep one handle per
+    /// unlocked account and cancel pending work before locking or changing accounts.
+    ///
+    /// # Errors
+    /// An empty account cannot scope a pending browser authorization.
+    pub fn wallet(&self, account: String) -> Result<Arc<Wallet>, WalletError> {
+        Wallet::open(self.runtime.ports(), self.executor.clone(), account)
+    }
+
     /// Sends one WMP message (a JSON-RPC request or notification) to the
     /// engine and answers the reply. A notification answers `None`.
     ///
@@ -104,11 +120,10 @@ impl WmpEngine {
         self.channel.read_outbound()
     }
 
-    /// The engine's session store, for the health probe.
+    /// The health probe: whether the engine's session store answers a
+    /// read. An empty store is ready.
     pub fn is_ready(&self) -> bool {
-        // The store answers a read: the engine is alive. An empty store is
-        // ready too — the probe id was never created.
-        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_ok() || true
+        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_ok()
     }
 }
 
@@ -122,10 +137,12 @@ pub struct EngineConfig {
     /// The concurrent-flow limit the engine advertises in its `flows`
     /// capability.
     pub max_concurrent_flows: u64,
-    /// The presentation consent check's mode (`warn`, `enforce`,
-    /// `off`): how a match answer that does not fit the DCQL query it
-    /// was sent is treated. An unrecognised value is warn, never off.
+    /// Accepted for configuration compatibility (`warn`, `enforce`, `off` or empty).
+    /// The presentation core always validates the selected consent options.
     pub consent_check: String,
+    /// Exact circuit identifiers supplied by the proof host.
+    #[uniffi(default = None)]
+    pub proof_systems: Option<Vec<String>>,
 }
 
 impl Default for EngineConfig {
@@ -135,6 +152,7 @@ impl Default for EngineConfig {
             default_session_ttl_secs: 3600,
             max_concurrent_flows: 16,
             consent_check: "warn".to_owned(),
+            proof_systems: None,
         }
     }
 }
@@ -153,21 +171,111 @@ impl Default for EngineConfig {
 ///   key custody;
 /// - `pdp`: the trust port, the app's trust stack. `None` is an
 ///   unconfigured PDP: the engine's trust evaluation fails closed on
-///   it, so no flow passes the trust step until the app supplies one.
-#[uniffi::export]
+///   it, so no flow passes the trust step until the app supplies one;
+/// - `issuance` (optional): the asks of a key attestation, a holder
+///   commitment and auxiliary data. `None` answers each `Unsupported`.
+///
+/// Use this constructor for issuance and notifications. For OpenID4VP choose
+/// [`create_engine_with_presentation`] or [`create_engine_with_proofs`]. Starting
+/// `oid4vp` without a presentation host returns `-31006` with the reason
+/// `request_wallet unavailable` before the engine contacts the verifier.
+///
+/// # Errors
+///
+/// [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
+/// the async runtime, the session service or a flow family's
+/// registration.
+#[uniffi::export(default(issuance = None))]
 pub fn create_engine(
     config: EngineConfig,
     http: Box<dyn HttpClient>,
     host: Box<dyn Host>,
     pdp: Option<Box<dyn Pdp>>,
-) -> Arc<WmpEngine> {
+    issuance: Option<Box<dyn IssuanceHost>>,
+) -> Result<Arc<WmpEngine>, SdkError> {
+    engine(config, http, host, pdp, None, None, issuance)
+}
+
+/// Creates the engine as [`create_engine`] does, with `presentation`
+/// answering the presentation core's asks: the wallet's credentials, the
+/// core consent, the End-User's authentication and the act on a held
+/// error. The core matches credentials and builds every presentation.
+///
+/// # Errors
+///
+/// As [`create_engine`].
+#[uniffi::export(default(issuance = None))]
+pub fn create_engine_with_presentation(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Box<dyn PresentationHost>,
+    issuance: Option<Box<dyn IssuanceHost>>,
+) -> Result<Arc<WmpEngine>, SdkError> {
+    engine(config, http, host, pdp, Some(presentation), None, issuance)
+}
+
+/// Creates the engine as [`create_engine_with_presentation`] does, with
+/// `proofs` answering the `zkp_req` format's asks: the seed of a held
+/// nym_auth credential, and the proof of a job the app's prover makes.
+/// The presentation core's path then registers the `zkp_req` format.
+///
+/// # Errors
+///
+/// As [`create_engine`].
+#[uniffi::export(default(issuance = None))]
+pub fn create_engine_with_proofs(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Box<dyn PresentationHost>,
+    proofs: Box<dyn ProofHost>,
+    issuance: Option<Box<dyn IssuanceHost>>,
+) -> Result<Arc<WmpEngine>, SdkError> {
+    engine(
+        config,
+        http,
+        host,
+        pdp,
+        Some(presentation),
+        Some(proofs),
+        issuance,
+    )
+}
+
+/// The engine over the callbacks.
+fn engine(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Option<Box<dyn PresentationHost>>,
+    proofs: Option<Box<dyn ProofHost>>,
+    issuance: Option<Box<dyn IssuanceHost>>,
+) -> Result<Arc<WmpEngine>, SdkError> {
+    let consent_check =
+        engine_ports::ConsentCheckMode::parse(&config.consent_check).ok_or_else(|| {
+            SdkError::Cannot(format!(
+                "the engine config's consent_check names no mode: {:?}",
+                config.consent_check
+            ))
+        })?;
     let store = Arc::new(MemorySessionStore::new());
 
     // The tokio runtime the engine's async work runs on: the flow
     // dispatch blocks the foreign caller's thread on it (the callbacks
     // answer from the app's own dispatchers).
-    let tokio_runtime = Arc::new(new_tokio_runtime());
-    let handle = tokio_runtime.handle().clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| SdkError::Cannot(format!("the async runtime: {err}")))?;
+    let handle = runtime.handle().clone();
+    let executor = Arc::new(Executor {
+        handle: handle.clone(),
+        runtime: Some(runtime),
+    });
 
     // The session service: the entropy and clock are the device's own,
     // the capability advert the SDK's session create negotiates against
@@ -179,9 +287,9 @@ pub fn create_engine(
         Arc::new(|bytes: &mut [u8]| engine_ports::Rng::fill(&OsRng, bytes));
     let clock: wmp_core::sessionservice::Clock =
         Arc::new(|| <SystemClock as engine_ports::Clock>::now_unix(&SystemClock));
-    let supported = session_capabilities(config.max_concurrent_flows);
+    let supported = session_capabilities(config.max_concurrent_flows)?;
 
-    let service = match wmp_core::sessionservice::SessionService::new(
+    let service = wmp_core::sessionservice::SessionService::new(
         wmp_core::sessionservice::SessionServiceConfig {
             store: Some(store.clone()),
             entropy: Some(entropy),
@@ -189,19 +297,13 @@ pub fn create_engine(
             supported,
             ..wmp_core::sessionservice::SessionServiceConfig::default()
         },
-    ) {
-        Ok(service) => Arc::new(service),
-        Err(_) => {
-            // The config is a constant here: the store and entropy are
-            // always present. If it fails, the SDK cannot create
-            // sessions — the fallback engine answers the service's
-            // errors and -31005 for every flow.
-            return fallback_engine(store, config, tokio_runtime);
-        }
-    };
+    )
+    .map(Arc::new)
+    .map_err(|err| SdkError::Cannot(format!("the session service: {err}")))?;
 
     let session_handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
-        service, clock,
+        service,
+        clock.clone(),
     ));
 
     // The notification channel: the peer's outbound messages (the flow
@@ -215,110 +317,71 @@ pub fn create_engine(
         http: Arc::new(HttpClientBridge(http)),
         clock: Arc::new(SystemClock),
         rng: Arc::new(OsRng),
-        host: Arc::new(HostBridge(host)),
+        host: Arc::new(HostBridge {
+            host,
+            presentation,
+            proofs,
+            proof_systems: config.proof_systems,
+            issuance,
+        }),
         pdp: Arc::new(PdpBridge(pdp)),
         kv: Arc::new(InMemoryKv::default()),
         telemetry: Arc::new(NoopTelemetry),
-        consent_check: engine_ports::ConsentCheckMode::parse(&config.consent_check),
+        consent_check,
         registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
+        metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+        issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
         ),
     });
 
-    // The peer ↔ runtime cycle, the same break the server adapter
-    // makes: the runtime over a placeholder peer, the handler (the
-    // session methods + the flow dispatch) over it, the real peer over
-    // the handler, then the real peer swapped in — no flow can start
-    // before the swap, and every notification reaches the channel.
-    let placeholder_peer = wmp_core::peer::PeerBuilder::new(Arc::new(PlaceholderHandler))
-        .session_store(store.clone())
-        .max_message_size(config.max_message_size as usize)
-        .build();
-    let runtime = Arc::new(FlowRuntime::new(ports, placeholder_peer));
-    let handler = Arc::new(SdkHandler {
-        session: session_handler,
-        runtime: runtime.clone(),
-        handle: handle.clone(),
+    // The engine owns the runtime, which owns the peer. The peer's handler
+    // borrows the runtime only while dispatching, so dropping the last engine
+    // also releases the foreign callbacks held by the ports.
+    let runtime = Arc::new_cyclic(|weak| {
+        let handler = Arc::new(SdkHandler {
+            session: session_handler,
+            runtime: weak.clone(),
+            handle,
+            clock: clock.clone(),
+        });
+        let peer = wmp_core::peer::PeerBuilder::new(handler)
+            .session_store(store.clone())
+            .clock(clock)
+            .max_message_size(config.max_message_size as usize)
+            .transport(channel.clone())
+            .build();
+        FlowRuntime::new(ports, peer)
     });
-    let peer = wmp_core::peer::PeerBuilder::new(handler)
-        .session_store(store.clone())
-        .max_message_size(config.max_message_size as usize)
-        .transport(channel.clone())
-        .build();
-    runtime.set_peer(peer.clone());
+    let peer = runtime.peer();
 
     // The flow families (the drop-in engine: a flow type nobody
     // registered answers -31005, core §10.3). The three own disjoint
-    // flow types; the registration cannot collide.
-    let _ = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow));
-    let _ = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow));
-    let _ = runtime.register(Arc::new(
-        engine_core::oid4vci::notification::CredentialNotificationFlow,
-    ));
-
-    Arc::new(WmpEngine {
-        peer,
-        store,
-        channel,
-        _runtime: runtime,
-        _tokio: tokio_runtime,
-    })
-}
-
-/// The fallback engine, for a construction that should not fail: no
-/// session service, no families — the session methods answer the
-/// service's errors, every flow answers -31005 (nothing registered).
-fn fallback_engine(
-    store: Arc<MemorySessionStore>,
-    config: EngineConfig,
-    tokio_runtime: Arc<tokio::runtime::Runtime>,
-) -> Arc<WmpEngine> {
-    struct FallbackHandler;
-    impl wmp_core::handler::Handler for FallbackHandler {}
-    let channel = Arc::new(wmp_core::channel_transport::ChannelTransport::new(64, 1024));
-    let peer = wmp_core::peer::PeerBuilder::new(Arc::new(FallbackHandler))
-        .session_store(store.clone())
-        .max_message_size(config.max_message_size as usize)
-        .transport(channel.clone())
-        .build();
-    let ports = Arc::new(engine_core::Ports {
-        http: Arc::new(UnusedHttp),
-        clock: Arc::new(SystemClock),
-        rng: Arc::new(OsRng),
-        host: Arc::new(UnusedHost),
-        pdp: Arc::new(PdpBridge(None)),
-        kv: Arc::new(InMemoryKv::default()),
-        telemetry: Arc::new(NoopTelemetry),
-        consent_check: engine_ports::ConsentCheckMode::Warn,
-        registration_policy: engine_ports::RegistrationPolicyMode::Notify,
-        require_authorization_response_issuer: false,
-        notifications: Arc::new(
-            engine_core::oid4vci::notification::NotificationContexts::default(),
-        ),
-    });
-    let runtime = Arc::new(FlowRuntime::new(ports, peer.clone()));
-    Arc::new(WmpEngine {
-        peer,
-        store,
-        channel,
-        _runtime: runtime,
-        _tokio: tokio_runtime,
-    })
-}
-
-/// The multi-threaded tokio runtime the engine runs its async work on.
-fn new_tokio_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap_or_else(|_| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap_or_else(|_| std::process::exit(1))
+    // flow types. The OpenID4VP flow's core path asks the PDP port.
+    runtime
+        .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
+        .and_then(|()| {
+            runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+                engine_oid4vp::PdpTrust,
+            )))))
         })
+        .and_then(|()| {
+            runtime.register(Arc::new(
+                engine_core::oid4vci::notification::CredentialNotificationFlow,
+            ))
+        })
+        .map_err(|err| SdkError::Cannot(format!("a flow family's registration: {err}")))?;
+
+    Ok(Arc::new(WmpEngine {
+        peer,
+        store,
+        channel,
+        runtime,
+        executor,
+    }))
 }
 
 /// The capabilities the engine's session create advertises (core
@@ -326,7 +389,7 @@ fn new_tokio_runtime() -> tokio::runtime::Runtime {
 /// credential_notification capability the notification flow gates on —
 /// the same shape the server's and the wasm dispatcher's session
 /// creates advertise.
-fn session_capabilities(max_concurrent: u64) -> wmp_core::types::Capabilities {
+fn session_capabilities(max_concurrent: u64) -> Result<wmp_core::types::Capabilities, SdkError> {
     serde_json::from_value(serde_json::json!({
         "flows": { "max_concurrent": max_concurrent },
         "credential_notification": {
@@ -334,7 +397,7 @@ fn session_capabilities(max_concurrent: u64) -> wmp_core::types::Capabilities {
             "context_ttl_seconds": 300,
         },
     }))
-    .unwrap_or_default()
+    .map_err(|err| SdkError::Cannot(format!("the session capabilities: {err}")))
 }
 
 /// The SDK's handler: the session methods over the session service, the
@@ -344,8 +407,18 @@ fn session_capabilities(max_concurrent: u64) -> wmp_core::types::Capabilities {
 /// so `block_on` is safe).
 struct SdkHandler {
     session: Arc<wmp_core::sessionservice::SessionHandler>,
-    runtime: Arc<FlowRuntime>,
+    runtime: Weak<FlowRuntime>,
     handle: tokio::runtime::Handle,
+    /// The session clock: the flow-start gate judges a session's expiry by it.
+    clock: wmp_core::sessionservice::Clock,
+}
+
+impl SdkHandler {
+    fn runtime(&self) -> Result<Arc<FlowRuntime>, HandlerError> {
+        self.runtime
+            .upgrade()
+            .ok_or_else(|| HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR)))
+    }
 }
 
 impl wmp_core::handler::Handler for SdkHandler {
@@ -382,11 +455,9 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowStartParams,
     ) -> Result<FlowStartResult, HandlerError> {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.start_flow(&ctx, &params).await })
+        let runtime = self.runtime()?;
+        runtime.admit_start(ctx, params, (self.clock)())?;
+        self.handle.block_on(runtime.start_flow(ctx, params))
     }
 
     fn flow_action(
@@ -394,38 +465,29 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowActionParams,
     ) -> Result<FlowActionResult, HandlerError> {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.handle_action(&ctx, &params).await })
+        let runtime = self.runtime()?;
+        self.handle.block_on(runtime.handle_action(ctx, params))
     }
 
     fn flow_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_progress(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_progress(ctx, params));
     }
 
     fn flow_complete(&self, ctx: &RequestContext, params: &FlowCompleteParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_complete(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_complete(ctx, params));
     }
 
     fn flow_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle.block_on(async move {
-            runtime.handle_error(&ctx, &params).await;
-        });
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        self.handle.block_on(runtime.handle_error(ctx, params));
     }
 
     fn flow_cancel(
@@ -433,26 +495,7 @@ impl wmp_core::handler::Handler for SdkHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        let runtime = self.runtime.clone();
-        let ctx = ctx.clone();
-        let params = params.clone();
-        self.handle
-            .block_on(async move { runtime.handle_cancel(&ctx, &params).await })
-    }
-}
-
-/// A handler that answers nothing — the placeholder the runtime is
-/// constructed over before the real peer exists.
-struct PlaceholderHandler;
-
-impl wmp_core::handler::Handler for PlaceholderHandler {
-    fn flow_start(
-        &self,
-        _ctx: &RequestContext,
-        _params: &FlowStartParams,
-    ) -> Result<FlowStartResult, HandlerError> {
-        Err(HandlerError::Rpc(RpcError::code(
-            wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED,
-        )))
+        let runtime = self.runtime()?;
+        self.handle.block_on(runtime.handle_cancel(ctx, params))
     }
 }

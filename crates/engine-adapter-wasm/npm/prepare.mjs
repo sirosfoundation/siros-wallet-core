@@ -62,6 +62,19 @@ if (!wasm || !fs.existsSync(path.join(pkgDir, wasm))) {
   process.exit(1);
 }
 
+// Keep presentation wording in a separate module so a standalone matcher never loads it.
+const sources = ['en', 'de'].flatMap(language =>
+  ['formats', 'openid4vp', 'paso', 'qes', 'zkp'].map(name =>
+    fs.readFileSync(path.join(pkgDir, 'locales', language, name + '.mf2'), 'utf8')));
+fs.writeFileSync(path.join(pkgDir, 'wording.js'),
+  `const sources = ${JSON.stringify(sources)};
+export function wording(locales = []) {
+  return { locales: [...new Set([...locales, 'en'])], sources: [...sources] };
+}
+`);
+fs.writeFileSync(path.join(pkgDir, 'wording.d.ts'),
+  "export function wording(locales?: readonly string[]): import('./engine_adapter_wasm.js').Wording;\n");
+
 // The merge: the template's identity, the generated's build facts.
 const pkg = {
   ...template,
@@ -69,7 +82,7 @@ const pkg = {
   collaborators: generated.collaborators,
   main: generated.main,
   types: generated.types,
-  files: generated.files,
+  files: [...new Set([...generated.files, 'wording.js', 'wording.d.ts'])],
   sideEffects: generated.sideEffects,
   version: version || generated.version,
 };

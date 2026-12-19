@@ -23,6 +23,7 @@ RUN rustup target add x86_64-unknown-linux-musl \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY xtask/ xtask/
 RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl
 
 # Scratch has no loader: refuse a binary that needs one.
@@ -53,6 +54,11 @@ COPY --from=builder /rootfs/ /
 # call. The production volume overlays this with its own ownership.
 COPY --from=builder --chown=65532:65532 /holder-data /data/holder
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/engine-adapter-headless /usr/local/bin/headless-holder
+# Deployment-owned MessageFormat resources. The generated CLDR 49 tables are
+# shared with the test wallet. Override HOLDER_WORDING_PATH and HOLDER_LOCALE
+# to load a different set, formats first.
+COPY crates/siros-testkit/locales/cldr/en.mf2 /usr/local/share/headless/cldr.mf2
+COPY deploy/headless/wallet.mf2 /usr/local/share/headless/wallet.mf2
 USER 65532:65532
 
 EXPOSE 8780 8781

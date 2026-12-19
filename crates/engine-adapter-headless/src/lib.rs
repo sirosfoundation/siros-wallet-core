@@ -27,8 +27,10 @@
 
 pub mod admin_auth;
 pub mod api;
+mod consent;
 pub mod host;
 pub mod policy;
+mod presentation;
 pub mod store;
 pub mod wscd;
 
@@ -52,7 +54,7 @@ pub struct HolderConfig {
     /// The admin/presenter API's listen address.
     pub api_addr: String,
     /// Base64url HS256 key for the admin API's short-lived bearer tokens.
-    /// Required: the holder refuses to assemble without at least 32 bytes.
+    /// The admin API remains disabled without at least 32 bytes.
     pub admin_auth_key: String,
     /// The `aud` every admin bearer must carry.
     pub admin_audience: String,
@@ -80,19 +82,33 @@ pub struct HolderConfig {
     pub seal_path: String,
     /// The standing amr policy (EC TS12 v1.0.1 §3.6):
     /// comma-separated `category:method` pairs naming the factors the
-    /// deployment's custody and policy posture back — a TS12
-    /// presentation claims them in its KB-JWT. Empty (the default) is
-    /// the unconfigured state: every TS12 presentation refuses
-    /// (fail-closed — the holder claims no factor it cannot back).
+    /// deployment accepts. Strong authentication also requires the policy
+    /// endpoint's evidence of those factors for this flow. Empty disables it.
     pub amr_factors: String,
+    /// Deployment-provided language and MessageFormat resources for the consent plan.
+    pub wording: engine_ports::Wording,
 }
 
 impl HolderConfig {
     /// From the environment, with the given defaults.
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let env =
             |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
-        Self {
+        let files = env(
+            "HOLDER_WORDING_PATH",
+            "/usr/local/share/headless/cldr.mf2:/usr/local/share/headless/wallet.mf2",
+        );
+        let sources = std::env::split_paths(&files)
+            .map(|path| {
+                std::fs::read_to_string(&path)
+                    .map_err(|error| format!("HOLDER_WORDING_PATH: {}: {error}", path.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            wording: engine_ports::Wording {
+                locales: vec![env("HOLDER_LOCALE", "en")],
+                sources,
+            },
             listen_addr: env("HOLDER_LISTEN_ADDR", "0.0.0.0:8780"),
             api_addr: env("HOLDER_API_ADDR", "127.0.0.1:8781"),
             admin_auth_key: env("HOLDER_ADMIN_AUTH_KEY", ""),
@@ -114,7 +130,7 @@ impl HolderConfig {
                 ),
             ),
             amr_factors: env("HOLDER_AMR_FACTORS", ""),
-        }
+        })
     }
 }
 
@@ -261,9 +277,10 @@ impl Holder {
             wscd.clone(),
             policy,
             amr,
+            config.wording,
         ));
 
-        let mut server_config = ServerConfig::from_env();
+        let mut server_config = ServerConfig::from_env().map_err(|e| e.to_string())?;
         server_config.listen_addr = config.listen_addr.clone();
         if !config.engine_pdp_url.is_empty() {
             server_config.pdp_url = config.engine_pdp_url.clone();

@@ -1,0 +1,25 @@
+[package]
+name = "siros-direct-post"
+version = "0.1.0"
+description = "Plain direct_post for the SIROS wallet core: the Authorization Response in the clear, a form POSTed to the response_uri (OpenID4VP 1.0 §8.2)"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["uri"] }
+siros-explain = { workspace = true }
+siros-syntax = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+siros-testkit = { workspace = true }
+siros-i18n = { workspace = true }
+serde_json = { workspace = true }
+serde_urlencoded = { workspace = true }
+
+[lints]
+workspace = true

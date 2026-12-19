@@ -175,7 +175,9 @@ pub trait Profile: Send + Sync {
         false
     }
 
-    /// Called when a session is being closed.
+    /// Called after `wmp.session.close` closed a session, with the session
+    /// as the store held it before the close. A refused close calls no
+    /// hook.
     fn on_session_close(
         &self,
         _ctx: &RequestContext,

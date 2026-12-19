@@ -1,0 +1,26 @@
+[package]
+name = "engine-trust-map"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The wallet core's trust questions put to the engine's PDP port, under the deployment's registration policy"
+
+[dependencies]
+engine-ports = { path = "../engine-ports" }
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+async-trait = "0.1"
+# The core reads a decision as its vocabulary (`authenticate::Vocabulary`) under `signed`.
+siros-openid4vp = { workspace = true, features = ["signed"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,93 @@
+//! View §4: the locale of a transaction's texts. For each tag of the End-User's priority list in
+//! order, every display array takes the entry RFC 4647 §3.4's Lookup finds with the tag as the
+//! range over its tagged entries, else its first entry without a locale; the first tag whose every
+//! array matches is selected. An entry a template with an absent claim discards takes no part
+//! (View §3).
+
+use rustc_hash::FxHashSet;
+use siros_openid4vp::ids::LocaleTag;
+
+use crate::conform::ClaimIndex;
+use crate::metadata::{DisplayArray, EntryLocale, LabelForm, Localized, UiKey};
+
+/// A display array by what it labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ArrayKey {
+    /// A claim's `display`.
+    Claim(ClaimIndex),
+    /// A UI label's entries.
+    Ui(UiKey),
+}
+
+/// The entries a template whose claim is absent discards (View §3 template).
+#[derive(Debug, Default)]
+pub(crate) struct Discarded(FxHashSet<(ArrayKey, usize)>);
+
+impl Discarded {
+    /// Discards an array's entry at a position.
+    pub(crate) fn discard(&mut self, key: ArrayKey, position: usize) {
+        self.0.extend([(key, position)]);
+    }
+
+    /// Whether an array's entry at a position is discarded.
+    pub(crate) fn holds(&self, key: ArrayKey, position: usize) -> bool {
+        self.0.contains(&(key, position))
+    }
+}
+
+/// An entry of an array, with its position in the array.
+pub(crate) type Placed<'a, 'm> = (usize, &'a Localized<'m>);
+
+/// The entries View §4 tries for `tag` in an array, in order: for each range Lookup tries, the
+/// entries whose tag equals it, compared case-insensitively, in the array's order; then the
+/// entries without a locale. The list ends with the first label other than a template, which no
+/// absent claim discards.
+pub(crate) fn chain<'a, 'm>(array: &'a DisplayArray<'m>, tag: &LocaleTag) -> Vec<Placed<'a, 'm>> {
+    let entries: Vec<Placed<'a, 'm>> = array.entries().iter().enumerate().collect();
+    let looked_up = tag.truncations().into_iter().flat_map(|range| {
+        entries.iter().filter(move |(_, entry)| match entry.locale {
+            EntryLocale::Tagged(written) => written.eq_ignore_ascii_case(range.as_str()),
+            EntryLocale::Default => false,
+        })
+    });
+    let default = entries
+        .iter()
+        .filter(|(_, entry)| entry.locale == EntryLocale::Default);
+    let mut out = Vec::new();
+    for entry in looked_up.chain(default) {
+        out.push(*entry);
+        if !matches!(entry.1.label, LabelForm::Template(_)) {
+            break;
+        }
+    }
+    out
+}
+
+/// The entry View §4 matches for `tag` in an array: the first of its [`chain`] that `discarded`
+/// leaves.
+pub(crate) fn matched<'a, 'm>(
+    key: ArrayKey,
+    array: &'a DisplayArray<'m>,
+    tag: &LocaleTag,
+    discarded: &Discarded,
+) -> Option<Placed<'a, 'm>> {
+    chain(array, tag)
+        .into_iter()
+        .find(|(position, _)| !discarded.holds(key, *position))
+}
+
+/// View §4: the first tag of the priority list for which every array matches.
+pub(crate) fn select(
+    arrays: &[(ArrayKey, &DisplayArray<'_>)],
+    priority: &[LocaleTag],
+    discarded: &Discarded,
+) -> Option<LocaleTag> {
+    priority
+        .iter()
+        .find(|tag| {
+            arrays
+                .iter()
+                .all(|(key, array)| matched(*key, array, tag, discarded).is_some())
+        })
+        .cloned()
+}

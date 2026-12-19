@@ -6,6 +6,7 @@
 //! group create demanded the `group_info` member the provider never
 //! minted.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use wmp_core::mls::MlsProvider;
 use wmp_mls::OpenMlsProvider;
 
@@ -17,7 +18,7 @@ fn the_group_info_exports_and_parses() {
 
     // The wire: base64url of an MlsMessageOut wrapping the GroupInfo —
     // parse it back at the same entry point the peer's resolve served.
-    let bytes = decode(&info);
+    let bytes = URL_SAFE_NO_PAD.decode(&info).expect("unpadded base64url");
     assert!(!bytes.is_empty(), "the export carries bytes");
     assert!(
         info.chars()
@@ -37,25 +38,4 @@ fn the_group_info_exports_and_parses() {
         .export_group_info("no-such-group")
         .expect_err("an unknown group refuses");
     assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
-}
-
-/// base64url decode — the test-side twin of the provider's own codec.
-fn decode(encoded: &str) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = Vec::with_capacity(encoded.len() * 3 / 4);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for byte in encoded.bytes() {
-        if byte == b'=' {
-            break;
-        }
-        let value = ALPHABET.iter().position(|&a| a == byte).unwrap() as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    out
 }

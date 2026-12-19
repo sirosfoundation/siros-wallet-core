@@ -177,13 +177,11 @@ Three pieces; the ports were built for exactly this:
    `request_sign` — the proof JWTs the OID4VCI plans verify — and the
    compose stack's `go-trust-allow` behind `pdp.evaluate`. No engine
    changes; the sub-flows are answered, the protocol is the engine's.
-3. **The one real gap: `request_vp`.** The OID4VP wallet plans need a
-   real VP the suite can verify, and VP construction is host-side by
-   design. The presentation crates (`siros-sdjwt`, `siros-mdoc`,
-   `siros-presentation` — pure Rust, already in the workspace) build
-   those; they are not yet exposed through the wasm adapter. Wiring them
-   is the only substantive new work, and it is work the real SDK needs
-   anyway.
+3. **OpenID4VP through the presentation core.** The page loads its
+   English formats and consent wording from `en.mf2` and `openid4vp.mf2`
+   bundled by `make wasm-page`. The mini host supplies credentials, consent decisions,
+   authentication and the user's act on a held error. The presentation
+   core checks the request, matches, builds the VP and verifies signatures.
 
 ## The phases
 
@@ -191,10 +189,12 @@ Three pieces; the ports were built for exactly this:
   both grants, proofs, deferred, notification — all engine-side already;
   the mini host only signs. Objective evidence for the entire issuance
   half, fast.
-- **Phase 2 — the OID4VP wallet plans.** The presentation crates land in
-  the wasm adapter as the VP builder; the suite issues test credentials
-  to the mini-wallet through Phase 1's path, then verifies what it
-  presents.
+- **Phase 2 — the OID4VP wallet plans.** The suite issues test
+  credentials to the mini-wallet through Phase 1's path, then verifies
+  what it presents. The mini host registers its PID and mDL through
+  siros-sdjwt and siros-mdoc. OpenID4VP uses the core for every request
+  (design §10.4). A missing wallet stops the flow before any request
+  fetch. Results from older runs need repeating on this path.
 - **Phase 3 — the Phase B milestone.** Both agreed plans green; the
   go-observed hard sunset can fire; the runs (plan links, suite
   versions) are recorded as `oidf`-provenance vectors, promoting the

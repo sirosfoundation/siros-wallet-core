@@ -32,6 +32,9 @@
 )]
 
 pub mod anchor;
+pub mod authzen;
+#[cfg(feature = "binding")]
+pub mod binding;
 pub mod channel_transport;
 pub mod context;
 pub mod discovery;
@@ -45,6 +48,7 @@ pub mod jsonrpc;
 pub mod methods;
 pub mod mls;
 pub mod peer;
+mod persistence;
 pub mod principal;
 pub mod principal_gate;
 pub mod profile;

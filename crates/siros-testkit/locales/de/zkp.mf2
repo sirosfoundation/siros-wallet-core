@@ -1,0 +1,16 @@
+# The test app's German wording of siros-zkp-catalogues' statements.
+@locale de
+@dir ltr
+---
+
+[zkp.card]
+title = Pseudonymer Nachweis
+pseudonym = Pseudonym
+pseudonym_value = Ein Pseudonym, das nur dieser Dienst erhält
+age = Alter
+age_between = Zwischen {$min} und {$max} Jahre alt
+age_at_least = {$min} Jahre oder älter
+age_at_most = {$max} Jahre oder jünger
+born_between = Geboren zwischen {$earliest} und {$cutoff}
+born_from = Geboren am {$earliest} oder später
+born_until = Geboren am {$cutoff} oder früher

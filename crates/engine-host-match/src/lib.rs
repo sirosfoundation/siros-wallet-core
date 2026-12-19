@@ -1,55 +1,44 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
-//! The engine `Host` port's match half, shared by the adapter hosts — the
-//! headless holder and the CLI wallet — over the presentation core's own
-//! matching.
+//! A host's stored credentials as the presentation core's wallet: the credentials of the engine's
+//! `request_wallet` answer (design §10.4), for the hosts that keep their credentials in a store or
+//! in the private data container's wallet state (privatedata 3.1 §6).
 //!
-//! # The contract
+//! Each credential registers through its format's plug-in, as the core reads it:
+//! - `dc+sd-jwt`, and `vc+sd-jwt` as wallet states name it: siros-sdjwt's registration, and the
+//!   `ts12` document siros-ts12 writes for an SCA attestation from its Type Metadata (TS12 §3,
+//!   §4.1);
+//! - `mso_mdoc` of the nym_auth `docType`: the `zkp_req` plug-in's registration, under the
+//!   format `zkp_req` alone (nym_auth rulebook, "Non-disclosure");
+//! - an item-layout `mso_mdoc` of another `docType`, such as a PID that carries `bsc` and `psc`:
+//!   siros-mdoc's registration and the `zkp_req` plug-in's, both under the store's id. The
+//!   rulebook lets it present its other data elements in its own format, and siros-mdoc refuses
+//!   a query for `bsc` or `psc`;
+//! - any other `mso_mdoc`: siros-mdoc's registration.
 //!
-//! `MatchParams` in → `siros-dcql` parse → `siros-presentation`'s
-//! `Matching` over `MatchCredential`s projected from the wallet state →
-//! `MatchResult` out. The `Sign` effects never cross: they stay behind
-//! the WSCD/`Host` port, as both designs demand (the headless design §5,
-//! the CLI wallet's M2 contract).
+//! The core holds no plug-in for another format, so no such credential registers. A credential of
+//! the formats above that its plug-in refuses is unusable ([`Registration::Unusable`]). The
+//! registration reports it with its reason, and the other credentials register (design, decision
+//! 22).
 //!
-//! The wallet side runs the real admission (TR3): the projected
-//! credentials carry their issuer chains, and the host provisions ONE
-//! global trust store (the architecture's "the host provisions one
-//! global store" line) — the same store every wallet host provisions.
-//! An unprovisioned store admits nothing; the glue never falls back to
-//! a storage-time verdict, because the wallet, unlike the picker's
-//! version-1 blob, holds the credential bytes and the clock.
+//! A bound credential registers when the engine verifies a signature under its holder key
+//! ([`signature`]): its presentation asks the host's signature, which the engine checks after the
+//! End-User's consent. Another holder key makes the credential unusable
+//! ([`ProjectionError::HolderKey`]). An item-layout credential's `zkp_req` form asks an ES256
+//! signature of its device key. Another device key leaves that form out
+//! ([`RefusedForm::ZkpReq`]), and the credential registers under `mso_mdoc`.
 //!
-//! # What the host configures
+//! Beside the view and the document, the registration records:
+//! - whether the credential is bound: the store names a key for it, and the credential binds one
+//!   (OpenID4VP §6.1);
+//! - the Trusted Authorities values siros-trust resolves from its issuer chain against the
+//!   provisioned trust store (OpenID4VP §6.1.1);
+//! - whether it is usable now: inside its `nbf` and `exp`, or its MSO's `validFrom` and
+//!   `validUntil`.
 //!
-//! - **The trust store** — [`MatchConfig::trust`]: the provisioned
-//!   global store; its admission is the offer's gate.
-//! - **The proof date** — [`MatchConfig::date`]: the wallet's now; the
-//!   `zkp_req` age bounds read it.
-//! - **The nym systems** — [`MatchConfig::systems`]: the in-code systems
-//!   the wallet can prove with.
-//! - **The nym policy verdict** — [`MatchConfig::policy`]: the wallet's
-//!   `zkp_req` policy check (`Ok(())` when the request passes it).
-//! - **The proof choice** — [`MatchConfig::choose`]: the wallet's
-//!   credential test (A2) naming the `zkp_req` option a credential
-//!   answers; the headless hosts answer deterministically, the
-//!   interactive ones ask.
-//! - **The transaction-data source** — [`MatchConfig::source`]: the
-//!   host's [`TransactionSource`], the typed inputs the consent shows.
-//! - **The presentation history** — [`MatchConfig::records`]: the C5
-//!   least-used rule's records; empty where the host keeps none.
-//!
-//! # What the host gets back
-//!
-//! [`Match::offers`] answers the combinations the user may present, and
-//! [`Match::pick`] turns the host's [`Pick`]s into the engine's
-//! [`MatchResult`] — one [`VpSelection`] per answered query, the
-//! credential ids the `request_vp` ask then presents, the disclosed
-//! claims as full DCQL claim paths (the same shape the engine gave the
-//! match ask — the convention the presenter's disclosure selection
-//! reads).
+//! The wallet-state path registers one instance per batch, the least used (C5). A host with resolved
+//! documents uses [`Registrar::project`] for a batch or [`Registrar::register`] for one record.
+//! For repeated requests keep an [`Inventory`] per unlocked wallet and supply [`Documents`].
 
-// Nothing panics outside the tests. scripts/check_panic_sites.py refuses an
-// allow of these lints there and finds the panics they cannot see.
 #![cfg_attr(
     not(test),
     deny(
@@ -64,575 +53,964 @@
     )
 )]
 
-use engine_ports::{MatchParams, MatchResult, VerifierInfo, VpSelection};
-use siros_credential::{Credential, Instance};
-use siros_dcql::{DcqlQuery, QueryId};
-use siros_oid4vp::TransactionDataItem;
-use siros_presentation::{Answer, Asked, MatchRequest, Matching, Offer, Offers, Transactions};
-use siros_transaction_data::TransactionDataError;
-use siros_trust::{ChainRefusal, Unadmitted};
-use siros_wallet_state::{CredentialEntry, PresentationRecord};
-use siros_zkp_catalogues::policy::RequestRefusal;
-use siros_zkp_catalogues::system::NymAuthSystem;
+mod inventory;
+pub mod signature;
+#[cfg(feature = "status-list")]
+pub mod status;
 
-// The consumer names every type of this crate's signatures through this
-// crate alone: the re-exports below are the cross-repo API's surface, so
-// a consumer's manifest lists engine-host-match and nothing else of the
-// presentation stack.
-pub use siros_codec::date::DateTime;
-pub use siros_credential::UsableCredential;
-pub use siros_oid4vp::RequestSignature;
-pub use siros_presentation::{
-    OfferIndex, Pick, PickFault, ProofChoice, TransactionSource, ZkpQuery,
+pub use inventory::{
+    Binding, Change, Documents, Inventory, InventoryError, Record, RecordRevision, Refusal,
+    StatusCheck, Unavailable,
 };
-pub use siros_transaction_data::Channel;
-pub use siros_trust::TrustStore;
 
-/// Why the match refused: the request's shape, a transaction-data entry
-/// that does not read, or no offer over the wallet state.
-#[derive(Debug, thiserror::Error)]
-pub enum MatchError {
-    /// The request arrived as `scope`; the presentation core's matching
-    /// reads DCQL (OpenID4VP 1.0, Section 6). The engine resolves scopes
-    /// upstream of the host; one reaching the host is a protocol fault
-    /// to refuse, not to guess around.
-    #[error("the request carries a scope, not a DCQL query — refuse it")]
-    Scope,
-    /// No query at all.
-    #[error("the request carries no query")]
-    NoQuery,
-    /// The query does not parse.
-    #[error("the DCQL query does not parse: {0}")]
-    Query(#[source] siros_dcql::QueryError),
-    /// A transaction-data entry does not read.
-    #[error("a transaction-data entry does not read: {0}")]
-    TransactionData(#[source] TransactionDataError),
-    /// No offer: nothing in the wallet state answers the query, or the
-    /// query's authorities refuse every issuer the wallet holds.
-    #[error("no offer over the wallet state: {0}")]
-    NoOffer(#[source] NoOfferError),
-}
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use engine_ports::{
+    CredentialRegistration, HeldAuthority, RegisteredCredential, RegisteredDocument,
+    StoredCredential,
+};
+use siros_mdoc::stored::{Curve, StoredMdoc};
+use siros_openid4vp::claims::kit::IssuedMetadata;
+use siros_openid4vp::host::{HolderKey, Timestamp};
+use siros_openid4vp::ids::AuthorityType;
+use siros_openid4vp::jose::{PublicJwk, VerificationKey};
+use siros_openid4vp::json::{Node, Object};
+use siros_openid4vp::wallet::{DerCertificate, Holder};
+use siros_syntax::Keyed;
+use siros_trust::{ChainError, IssuerChain, IssuerFacts, StoreType, TrustStore};
+use siros_wallet_state::{CredentialEntry, Instance, WalletState};
+use siros_zkp_catalogues::plugin as nym_auth;
 
-/// The `NoOffer` the presentation core answers, its credential type
-/// fixed to the wallet's.
-pub type NoOfferError = siros_presentation::NoOffer<Unadmitted<ChainRefusal>, String>;
+/// The Credential Format Identifiers of OpenID4VP 1.0 B.3, B.2 and `zkp_req` §2.
+const SD_JWT_VC: &str = "dc+sd-jwt";
+const MSO_MDOC: &str = "mso_mdoc";
+const ZKP_REQ: &str = "zkp_req";
 
-/// The request as the matching reads it: the engine's `MatchParams`
-/// with its query parsed once, plus the signature and the channel the
-/// host knows (the engine's match ask carries neither; the host that
-/// saw the request intake does).
-pub struct EngineMatchRequest {
-    query: DcqlQuery,
-    client_metadata: Option<serde_json::Value>,
-    transaction_data: Vec<TransactionDataItem>,
-    signature: RequestSignature,
-    channel: Channel,
-    verifier: VerifierInfo,
-}
-
-impl EngineMatchRequest {
-    /// The request of `params`, which arrived `signature` over
-    /// `channel`.
-    ///
-    /// # Errors
-    ///
-    /// [`MatchError::Scope`] when the engine handed a scope; the
-    /// matching reads DCQL and the host refuses the ask rather than
-    /// guessing a query. [`MatchError::Query`] when the query does not
-    /// parse.
-    pub fn of(
-        params: &MatchParams,
-        signature: RequestSignature,
-        channel: Channel,
-    ) -> Result<Self, MatchError> {
-        if !params.scope.is_empty() {
-            return Err(MatchError::Scope);
-        }
-        let raw = params.dcql_query.as_ref().ok_or(MatchError::NoQuery)?;
-        let query = DcqlQuery::parse(raw).map_err(MatchError::Query)?;
-        Ok(Self {
-            query,
-            client_metadata: params.client_metadata.clone(),
-            transaction_data: params
-                .transaction_data
-                .iter()
-                .map(|raw| TransactionDataItem::new(raw.clone()))
-                .collect(),
-            signature,
-            channel,
-            verifier: params.verifier.clone(),
-        })
-    }
-
-    /// The verifier as the engine's ask carries it — the consent UI's
-    /// display (the headless design's "verifier-info rendering" config
-    /// surface).
-    #[must_use]
-    pub fn verifier(&self) -> &VerifierInfo {
-        &self.verifier
-    }
-
-    /// The request's raw transaction-data strings, for the host's own
-    /// summary rendering.
-    #[must_use]
-    pub fn transaction_data(&self) -> &[TransactionDataItem] {
-        &self.transaction_data
-    }
-}
-
-impl MatchRequest for EngineMatchRequest {
-    fn dcql_query(&self) -> &DcqlQuery {
-        &self.query
-    }
-
-    fn client_metadata(&self) -> Option<&serde_json::Value> {
-        self.client_metadata.as_ref()
-    }
-
-    fn transaction_data(&self) -> &[TransactionDataItem] {
-        &self.transaction_data
-    }
-
-    fn signature(&self) -> RequestSignature {
-        self.signature
-    }
-
-    fn channel(&self) -> Channel {
-        self.channel
-    }
-}
-
-/// The wallet's credential test (A2): the `zkp_req` option a candidate
-/// answers, or why it answers none.
-pub type ProofChoiceFn<'a> =
-    Box<dyn FnMut(&UsableCredential<'_>, &ZkpQuery) -> Result<ProofChoice, String> + 'a>;
-
-/// The wallet's now: the system clock as the matching's usability
-/// instant and proof date. `None` when the clock is before the epoch
-/// (the codec's own refusal, kept rather than guessed).
-///
-/// A host with its own clock passes its [`DateTime`] directly; this is
-/// the convenience for the hosts that read the wall clock.
-#[must_use]
-pub fn now() -> Option<DateTime> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    DateTime::from_unix(secs)
-}
-
-/// A transaction-data source that serves nothing: the honest answer for
-/// a request with no `transaction_data` (the pipeline never asks it)
-/// and the walking skeleton's stand-in until the host wires its real
-/// sources. A source that IS asked — a request that carried entries —
-/// refuses (the entries cannot be served, and a silent success would
-/// present without them).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoTransactions;
-
-impl TransactionSource<UsableCredential<'_>> for NoTransactions {
-    type Deferral = std::convert::Infallible;
-
-    fn first_match(
-        &self,
-        _entries: &[&siros_transaction_data::Entry],
-        _credential: &UsableCredential<'_>,
-    ) -> Result<siros_transaction_data::Selection, TransactionDataError> {
-        Err(TransactionDataError::TypeUnknown(
-            siros_transaction_data::EntryPosition::new(0),
-            Vec::new(),
-        ))
-    }
-
-    fn knows(
-        &self,
-        _entry: &siros_transaction_data::Entry,
-        _credential: &UsableCredential<'_>,
-    ) -> bool {
-        false
-    }
-}
-
-/// The match's configuration: everything the host provisions that the
-/// matching reads.
-pub struct MatchConfig<'a, S> {
-    /// The provisioned global trust store (TR3's gate).
-    pub trust: &'a TrustStore,
-    /// The wallet's now: the usability instant, and the proof date
-    /// (its calendar date) of the `zkp_req` age bounds.
-    pub now: DateTime,
-    /// The in-code nym systems the wallet can prove with.
-    pub systems: &'a [NymAuthSystem],
-    /// The wallet's `zkp_req` policy verdict: `Ok(())` when the request
-    /// passes the catalogues' policy, the refusal otherwise.
-    pub policy: Result<(), RequestRefusal>,
-    /// The wallet's credential test (A2): the `zkp_req` option a
-    /// credential answers. The headless hosts answer deterministically
-    /// from the credential's own capability; the interactive ones ask.
-    pub choose: ProofChoiceFn<'a>,
-    /// The transaction-data source: the typed inputs the consent shows.
-    pub source: &'a S,
-    /// The wallet's presentation history (C5's least-used rule); empty
-    /// where the host keeps none.
-    pub records: &'a [PresentationRecord],
-}
-
-/// Why the picks do not answer the match: a pick names an offer, a
-/// query or a credential the match's own answers do not carry.
-#[derive(Debug, thiserror::Error)]
-pub enum PickError {
-    /// The pick names an offer the match did not answer.
-    #[error("the pick names an offer the match did not answer: {0}")]
-    Offer(usize),
-    /// The pick names a query the offer's members do not answer.
-    #[error("the pick names a query the offer's members do not answer: {0}")]
-    Query(String),
-    /// The pick names a credential the offer's member does not carry.
-    #[error("the pick names a credential the offer's member does not carry: {0}")]
-    Credential(String),
-}
-
-/// One candidate an offer's member names, with what the presentation
-/// discloses for it — the data the pick resolves into the engine's
-/// answer.
-struct CandidateData {
-    /// The DCQL query's position among the request's queries.
-    query_index: usize,
-    /// The DCQL query's `id` (the `vp_token` object's key).
-    query_id: String,
-    /// The candidate's position among the query's candidates.
-    candidate_index: usize,
-    /// The wallet credential's id as the answer names it: the store's
-    /// own identifier on the store path, the state's numeric id on the
-    /// wallet-state path.
-    credential_id: String,
-    /// The pick-side id on the store path: the numeric id the
-    /// projection assigned, the one the [`Pick`] carries. `None` on
-    /// the wallet-state path, where the credential id and the pick id
-    /// are the same.
-    pick_credential: Option<siros_wallet_state::CredentialId>,
-    /// The claims the presentation discloses, each a full DCQL claim
-    /// path as JSON — the convention the presenter's disclosure
-    /// selection reads.
-    disclosed_claims: Vec<String>,
-}
-
-/// The match: the offers over the wallet state, and the pick back into
-/// the engine's answer.
-pub struct Match {
-    offers: Offers,
-    candidates: Vec<CandidateData>,
-}
-
-impl Match {
-    /// The combinations the user may present, in the request's order.
-    #[must_use]
-    pub fn offers(&self) -> &[Offer] {
-        self.offers.offers()
-    }
-
-    /// The offer's members for rendering: for each member, the query it
-    /// answers and the credential ids its candidates name — the
-    /// decision model the host's UI renders (the same data both shells
-    /// show).
-    #[must_use]
-    pub fn members(&self, offer: usize) -> Vec<(String, Vec<String>)> {
-        let Some(offer) = self.offers.offers().get(offer) else {
-            return Vec::new();
-        };
-        offer
-            .members()
-            .iter()
-            .map(|member| {
-                let query_id = self
-                    .candidates
-                    .iter()
-                    .find(|data| data.query_index == member.query().value())
-                    .map(|data| data.query_id.clone())
-                    .unwrap_or_default();
-                let credentials = member
-                    .candidates()
-                    .iter()
-                    .filter_map(|index| {
-                        self.candidates
-                            .iter()
-                            .find(|data| {
-                                data.query_index == member.query().value()
-                                    && data.candidate_index == index.value()
-                            })
-                            .map(|data| data.credential_id.clone())
-                    })
-                    .collect();
-                (query_id, credentials)
-            })
-            .collect()
-    }
-
-    /// The store-path pick: the Pick for the candidate the store names
-    /// by its own identifier — the numeric id the [`Pick`] carries never
-    /// reaches the store-path consumer, so the glue builds the Pick
-    /// itself. Feed the results to [`Match::pick`] with the other picks.
-    ///
-    /// # Errors
-    ///
-    /// [`PickError`] when no candidate of the offer answers `query`
-    /// under the store id.
-    pub fn pick_of(&self, offer: usize, query: &str, store_id: &str) -> Result<Pick, PickError> {
-        let offer_ref = self
-            .offers
-            .offers()
-            .get(offer)
-            .ok_or(PickError::Offer(offer))?;
-        for member in offer_ref.members() {
-            for candidate in member.candidates() {
-                let Some(data) = self.candidates.iter().find(|data| {
-                    data.query_index == member.query().value()
-                        && data.candidate_index == candidate.value()
-                }) else {
-                    continue;
-                };
-                if data.query_id != query || data.credential_id != store_id {
-                    continue;
-                }
-                let numeric = data
-                    .pick_credential
-                    .ok_or_else(|| PickError::Credential(store_id.to_owned()))?;
-                let query_id =
-                    QueryId::parse(query).map_err(|_| PickError::Query(query.to_owned()))?;
-                return Ok(Pick::new(OfferIndex::new(offer), query_id, numeric));
-            }
-        }
-        Err(PickError::Credential(store_id.to_owned()))
-    }
-
-    /// The picks turned into the engine's answer: one `VpSelection` per
-    /// answered query — the query it answers, the wallet credential to
-    /// present, and the claims the presentation discloses.
-    ///
-    /// # Errors
-    ///
-    /// [`PickError`] when a pick names an offer, a query or a
-    /// credential the match's own answers do not carry.
-    pub fn pick(&self, picks: &[Pick]) -> Result<MatchResult, PickError> {
-        let mut selections: Vec<VpSelection> = Vec::new();
-        for pick in picks {
-            let offer = self
-                .offers
-                .offers()
-                .get(pick.offer().value())
-                .ok_or_else(|| PickError::Offer(pick.offer().value()))?;
-            // The member that answers the picked query.
-            let member = offer
-                .members()
-                .iter()
-                .find(|member| {
-                    self.candidates.iter().any(|data| {
-                        data.query_index == member.query().value()
-                            && data.query_id == pick.query().as_str()
-                    })
-                })
-                .ok_or_else(|| PickError::Query(pick.query().as_str().to_owned()))?;
-            // The candidate the pick names, among the member's.
-            let candidate = member
-                .candidates()
-                .iter()
-                .filter_map(|index| {
-                    self.candidates.iter().find(|data| {
-                        data.query_index == member.query().value()
-                            && data.candidate_index == index.value()
-                    })
-                })
-                .find(|data| match data.pick_credential {
-                    // The store path: the pick names the projection's
-                    // numeric id; the answer names the store's own.
-                    Some(numeric) => numeric == pick.credential(),
-                    None => data.credential_id == pick.credential().to_string(),
-                })
-                .ok_or_else(|| PickError::Credential(pick.credential().to_string()))?;
-            // One selection per query: a repeated pick for the same
-            // query replaces, never duplicates.
-            selections.retain(|s| s.credential_query_id != candidate.query_id);
-            selections.push(VpSelection {
-                credential_query_id: candidate.query_id.clone(),
-                credential_id: candidate.credential_id.clone(),
-                disclosed_claims: candidate.disclosed_claims.clone(),
-            });
-        }
-        Ok(MatchResult { selections })
-    }
-}
-
-/// The glue's projection: the stored entries parsed into the
-/// wallet-state credentials. An entry that does not parse cannot match
-/// anything — skipped, the matching answers without it (a corrupt
-/// record is a storage matter, not a match refusal).
-#[must_use]
-pub fn parse_entries(entries: &[CredentialEntry]) -> Vec<Credential> {
-    entries
-        .iter()
-        .filter_map(|entry| Credential::parse(entry).ok())
-        .collect()
-}
-
-/// A credential as the wallet's own store holds it — the sealed store's
-/// record shape (the headless holder's, the CLI wallet's): the form the
-/// store projection reads. The store's own identifier is opaque — the
-/// id the `request_vp` ask and the [`VpSelection`] carry back — and the
-/// wallet state's numeric ids (which the projection assigns
-/// internally) never reach the caller.
-#[derive(Debug, Clone)]
+/// A credential as the host's store holds it.
+#[derive(Clone)]
 pub struct StoreCredential {
-    /// The store's identifier for the record: what the selection's
-    /// `credential_id` names and the presenter reads back.
+    /// The store's identifier: the credential's id in the wallet the core reads.
     pub store_id: String,
-    /// The format: `dc+sd-jwt` or `mso_mdoc`.
+    /// The Credential Format Identifier: `dc+sd-jwt` or `mso_mdoc`.
     pub format: String,
-    /// The credential's bytes, in the format's own serialization.
+    /// The credential, in its format's stored form: the compact SD-JWT, or the base64url of an
+    /// mdoc's IssuerSigned, Document or one-document DeviceResponse.
     pub data: String,
-    /// The binding key's id (the WSCD's `kid`), when the store
-    /// recorded one; a credential with none matches only the queries
-    /// that ask no holder binding.
+    /// The `kid` of the key the credential binds, when the host holds it.
     pub binding_kid: Option<String>,
 }
 
-/// The store projection: the wallet's own records, matched as the
-/// wallet state. Each record becomes its own batch with one instance
-/// (the numeric ids the state's types carry, assigned by position and
-/// invisible to the caller); the picks resolve to the store's own
-/// [`StoreCredential::store_id`] strings, so the `request_vp` ask reads
-/// the presenter's store unchanged.
-///
-/// # Errors
-///
-/// [`MatchError`] as [`match_request`] answers it.
-pub fn match_store<S>(
-    request: &EngineMatchRequest,
-    store: &[StoreCredential],
-    config: MatchConfig<'_, S>,
-) -> Result<Match, MatchError>
-where
-    S: for<'c> TransactionSource<UsableCredential<'c>>,
-{
-    let entries: Vec<CredentialEntry> = store
-        .iter()
-        .enumerate()
-        .map(|(at, record)| {
-            let index = (at + 1) as u64;
-            CredentialEntry::of(
-                siros_wallet_state::CredentialId::new(index),
-                record.format.clone(),
-                record.data.clone(),
-                record
-                    .binding_kid
-                    .clone()
-                    .and_then(siros_wallet_state::KeyId::known),
-                siros_wallet_state::InstanceId::new(index),
-                siros_wallet_state::BatchId::new(index),
-                None,
-                None,
-                Vec::new(),
-            )
-        })
-        .collect();
-    let credentials = parse_entries(&entries);
-    let matched = match_request(request, &credentials, config)?;
-    Ok(matched.with_store_ids(store))
+/// What the registration reads beside the credentials.
+#[derive(Debug, Clone, Copy)]
+pub struct Provisioned<'a> {
+    /// The host's trust store of credential issuers. An empty store admits no issuer.
+    pub trust: &'a TrustStore,
+    /// The time the registration resolves issuer chains and validity at.
+    pub now: Timestamp,
 }
 
-impl Match {
-    /// The store ids the projection assigned: each candidate's numeric
-    /// id (its position among the entries) becomes the store record's
-    /// own string, so the pick answers with what the presenter's store
-    /// reads. The wallet-state path never calls this.
-    fn with_store_ids(mut self, store: &[StoreCredential]) -> Self {
-        for data in &mut self.candidates {
-            let Ok(index) = data.credential_id.parse::<usize>() else {
-                continue;
-            };
-            if let Some(record) = store.get(index.wrapping_sub(1)) {
-                data.pick_credential = Some(siros_wallet_state::CredentialId::new(index as u64));
-                data.credential_id = record.store_id.clone();
-            }
+/// What the host resolved beside a stored credential, each document as JSON text. Each member is
+/// optional; the view's `metadata` merges those given (SD-JWT VC §8; OpenID4VCI 1.0 §12.2.4).
+#[derive(Clone, Copy, Default)]
+pub struct Resolved<'a> {
+    /// An SD-JWT VC's type document or partial display metadata (SD-JWT VC §6).
+    /// An SCA attestation's metadata holds its `transaction_data_types` (TS12 §4.1), each
+    /// `claims_uri` and `ui_labels_uri` resolved into its member.
+    pub type_metadata: Option<&'a str>,
+    /// When supplied, must agree with the verified type chain, nearest ancestor first (§6.4).
+    pub extends: &'a [String],
+    /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), an array.
+    pub issuer_display: Option<&'a str>,
+    /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), an
+    /// object.
+    pub configuration: Option<&'a str>,
+    /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), an object.
+    pub response: Option<&'a str>,
+}
+
+impl<'a> From<&'a StoredCredential> for Resolved<'a> {
+    fn from(record: &'a StoredCredential) -> Self {
+        Self {
+            type_metadata: record.type_metadata.as_deref(),
+            extends: &record.extends,
+            issuer_display: record.issuer_display.as_deref(),
+            configuration: record.configuration.as_deref(),
+            response: record.response.as_deref(),
         }
-        self
     }
 }
 
-/// The glue's entry: match the wallet state against the request.
-///
-/// `credentials` are the parsed entries ([`parse_entries`]), valid at the
-/// proof date; the source serves their transaction data.
-///
-/// # Errors
-///
-/// [`MatchError`] when the request does not parse, a transaction-data
-/// entry does not read, or nothing in the wallet state answers the
-/// query.
-pub fn match_request<'a, S>(
-    request: &EngineMatchRequest,
-    credentials: &'a [Credential],
-    mut config: MatchConfig<'a, S>,
-) -> Result<Match, MatchError>
-where
-    S: for<'c> TransactionSource<UsableCredential<'c>>,
-{
-    // The wallet state, valid at the proof date: an expired or
-    // not-yet-valid credential matches nothing.
-    let usable: Vec<UsableCredential<'a>> = credentials
-        .iter()
-        .filter_map(|credential| UsableCredential::at(credential, config.now).ok())
-        .collect();
+/// A stored credential as the core reads it, under each format it registers under. Each form is
+/// one member of the `credentials` of the host's `request_wallet` answer, all of the store's id.
+#[derive(Debug)]
+pub struct Forms {
+    /// The credential under the format its plug-in reads it in: `dc+sd-jwt`, `mso_mdoc`, or
+    /// `zkp_req` for a credential of the nym_auth `docType`.
+    pub credential: RegisteredCredential,
+    /// The same credential under `zkp_req`, beside its `mso_mdoc` form: an item-layout
+    /// credential of another `docType` (the module documentation).
+    pub zkp_req: Option<RegisteredCredential>,
+    /// The forms the registration leaves out, each with its reason. The credential registers
+    /// under the others.
+    pub refused: Vec<RefusedForm>,
+}
 
-    // The matching over the projected state (A1, A2, C5, TR3).
-    let asked = Asked::of(request);
-    let matching = Matching::new(
-        asked,
-        &usable,
-        config.trust,
-        config.records,
-        config.systems,
-        config.now.date(),
-        config.policy,
-    );
-    // The wallet's proof choices (A2): the choose closure names the
-    // `zkp_req` option each candidate answers, or why it answers none.
-    let answered = matching.answer(|credential, _admission, zkp| (config.choose)(credential, zkp));
+/// A form of a credential that the registration leaves out, with its reason.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum RefusedForm {
+    /// siros-ts12 writes no `ts12` document from the SCA attestation's Type Metadata: its
+    /// `transaction_data_types` break TS12 §3.3 or §4.1. The registration then holds siros-ts12's
+    /// reserving `ts12` document, which lists no type: the credential stays reserved for TS12's
+    /// entries and answers none (rb-sca-iban §9; TS12 §3.2 step 2).
+    #[error("credential {credential}: {cause}")]
+    Ts12 {
+        /// The credential.
+        credential: String,
+        /// siros-ts12's refusal.
+        #[source]
+        cause: siros_ts12::ComposeError,
+    },
+    /// The engine verifies no ES256 signature under the device key of an item-layout credential
+    /// of another `docType`, so its `zkp_req` form leaves. The nym_auth rulebook requires a P-256
+    /// device key of the item layout ("Item layout"). The credential registers under `mso_mdoc`.
+    #[error(
+        "credential {credential}: its zkp_req form needs a P-256 device key (nym_auth rulebook, \"Item layout\"): {cause}"
+    )]
+    ZkpReq {
+        /// The credential.
+        credential: String,
+        /// Why the engine verifies no ES256 signature under the device key.
+        #[source]
+        cause: signature::Unverifiable,
+    },
+}
 
-    // The transaction-data pipeline (PaSO Core §3, §7.4): the entries
-    // read against the query, the candidates' first matches through the
-    // host's source.
-    let transactions = Transactions::read(request, &answered, config.source)
-        .map_err(MatchError::TransactionData)?;
-    let offers = transactions
-        .offers(&answered)
-        .map_err(MatchError::NoOffer)?;
+impl RefusedForm {
+    /// The form's name: the `ts12` document, or the `zkp_req` format.
+    #[must_use]
+    pub const fn form(&self) -> &'static str {
+        match self {
+            Self::Ts12 { .. } => siros_ts12::DOCUMENT,
+            Self::ZkpReq { .. } => ZKP_REQ,
+        }
+    }
+}
 
-    // The candidates' side table: what the pick resolves from, indexed
-    // by the offers' own coordinates.
-    let mut candidates = Vec::new();
-    for (query_index, answers) in answered.indexed() {
-        for (candidate_index, candidate) in answers.candidates().iter().enumerate() {
-            let disclosed_claims = match candidate.answer() {
-                Answer::Claims(claims) => claims
-                    .pointers()
-                    .iter()
-                    .filter_map(|path| serde_json::to_string(path).ok())
+impl IntoIterator for Forms {
+    type Item = RegisteredCredential;
+    type IntoIter = std::iter::Chain<
+        std::iter::Once<RegisteredCredential>,
+        std::option::IntoIter<RegisteredCredential>,
+    >;
+
+    /// The forms, the credential's own first.
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(self.credential).chain(self.zkp_req)
+    }
+}
+
+/// What the registration makes of a stored credential of a format the core holds a plug-in for.
+#[derive(Debug)]
+pub enum Registration {
+    /// The credential as the core reads it, under each format it registers under.
+    Registered(Forms),
+    /// The registration refuses the credential, so it is unusable. The refusal names the
+    /// credential and gives the reason. The host leaves it out of its answer.
+    Unusable(ProjectionError),
+}
+
+impl Registration {
+    /// The registration of a credential that `registered` registered, refused, or left to no
+    /// plug-in.
+    fn of(registered: Result<Option<Forms>, ProjectionError>) -> Option<Self> {
+        match registered {
+            Ok(registered) => registered.map(Self::Registered),
+            Err(refusal) => Some(Self::Unusable(refusal)),
+        }
+    }
+}
+
+/// A host's stored credentials as the registration reads them, each in the store's order.
+#[derive(Debug, Default)]
+pub struct Projection {
+    /// The credentials that register, each under each format it registers under: the
+    /// `credentials` of the host's `request_wallet` answer.
+    pub credentials: Vec<RegisteredCredential>,
+    /// The credentials the registration refuses, each with its reason.
+    pub unusable: Vec<ProjectionError>,
+    /// The forms left out of credentials that register, each with its reason
+    /// ([`Forms::refused`]).
+    pub refused: Vec<RefusedForm>,
+}
+
+impl FromIterator<Registration> for Projection {
+    fn from_iter<I: IntoIterator<Item = Registration>>(registrations: I) -> Self {
+        let mut projection = Self::default();
+        for registration in registrations {
+            match registration {
+                Registration::Registered(mut forms) => {
+                    projection.refused.append(&mut forms.refused);
+                    projection.credentials.extend(forms);
+                }
+                Registration::Unusable(refusal) => projection.unusable.push(refusal),
+            }
+        }
+        projection
+    }
+}
+
+/// A credential the registration refuses, by its id in the wallet.
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectionError {
+    /// The store names `zkp_req` as the credential's format. `zkp_req` is a presentation format
+    /// (`zkp_req` §2): an issuer delivers a nym_auth credential as `mso_mdoc`, and the
+    /// registration finds its `zkp_req` form.
+    #[error("credential {credential}: zkp_req is a presentation format; store it as mso_mdoc")]
+    StoredAsZkpReq {
+        /// The credential.
+        credential: String,
+    },
+    /// The wallet state's entry names no format (privatedata 3.1 §6).
+    #[error("credential {credential}: the wallet state names no format")]
+    NoFormat {
+        /// The credential.
+        credential: String,
+    },
+    /// siros-sdjwt refuses the SD-JWT.
+    #[error("credential {credential}: {cause}")]
+    SdJwt {
+        /// The credential.
+        credential: String,
+        /// siros-sdjwt's refusal.
+        #[source]
+        cause: siros_sdjwt::RegistrationError,
+    },
+    /// siros-mdoc refuses the mdoc.
+    #[error("credential {credential}: {cause}")]
+    Mdoc {
+        /// The credential.
+        credential: String,
+        /// siros-mdoc's refusal.
+        #[source]
+        cause: siros_mdoc::registration::RegistrationError,
+    },
+    /// The `zkp_req` plug-in refuses the mdoc.
+    #[error("credential {credential}: {cause}")]
+    NymAuth {
+        /// The credential.
+        credential: String,
+        /// The plug-in's refusal.
+        #[source]
+        cause: nym_auth::RegistrationError,
+    },
+    /// A certificate of the issuer chain does not parse (RFC 5280).
+    #[error("credential {credential}: {cause}")]
+    Chain {
+        /// The credential.
+        credential: String,
+        /// siros-trust's refusal.
+        #[source]
+        cause: ChainError,
+    },
+    /// A resolved document is no JSON of its shape, or belongs to another format.
+    #[error("credential {credential}: the resolved {member}: {cause}")]
+    Resolved {
+        /// The credential.
+        credential: String,
+        /// The member of [`Resolved`].
+        member: &'static str,
+        /// The reason.
+        cause: String,
+    },
+    /// The metadata chain does not match the issuer's type or integrity references.
+    #[error("credential {credential}: {cause}")]
+    TypeMetadata {
+        /// The credential.
+        credential: String,
+        /// The document to fetch, or the rule that failed.
+        #[source]
+        cause: siros_sdjwt::type_metadata::ResolveError,
+    },
+    /// The engine verifies no signature of the credential's holder key: its algorithm, or its
+    /// key ([`signature::SignatureCheck::of`]). The host's signature would end its
+    /// presentation after the End-User's consent.
+    #[error("credential {credential}: its holder key: {cause}")]
+    HolderKey {
+        /// The credential.
+        credential: String,
+        /// The algorithm or the key the engine does not verify under.
+        #[source]
+        cause: signature::Unverifiable,
+    },
+    /// The view a plug-in wrote does not read.
+    #[error("credential {credential}: its view: {cause}")]
+    View {
+        /// The credential.
+        credential: String,
+        /// The reason.
+        cause: String,
+    },
+}
+
+/// A trust and time snapshot shared by all credentials of one registration pass (design §10.3).
+/// Each credential carries its own resolved metadata.
+pub struct Registrar {
+    trust: TrustStore,
+    now: Timestamp,
+}
+
+/// Why the host could not start a registration pass.
+#[derive(Debug, thiserror::Error)]
+pub enum ProvisionError {
+    /// The issuer trust store breaks a rule of TR1.
+    #[error("the trust store: {0}")]
+    TrustStore(#[from] siros_trust::StoreError),
+    /// The supplied Unix timestamp predates the epoch.
+    #[error("{0} lies before the Unix epoch")]
+    BeforeEpoch(i64),
+}
+
+impl Registrar {
+    /// Parse the host's trust store once. Without one no issuer chain reaches a Trusted List.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError`] for an invalid store or negative Unix timestamp.
+    pub fn new(trust_store: Option<&str>, now: i64) -> Result<Self, ProvisionError> {
+        Ok(Self {
+            trust: TrustStore::parse(trust_store.unwrap_or("[]"))?,
+            now: Timestamp(u64::try_from(now).map_err(|_| ProvisionError::BeforeEpoch(now))?),
+        })
+    }
+
+    /// Register the store in order. Unsupported formats are skipped. A refusal affects only
+    /// that credential or form (design, decision 22).
+    pub fn project(&self, store: &[StoredCredential]) -> Projection {
+        store.iter().filter_map(|record| self.one(record)).collect()
+    }
+
+    /// The registration returned by both host adapters, or `None` for an unsupported format.
+    pub fn register(&self, record: &StoredCredential) -> Option<CredentialRegistration> {
+        Some(match self.one(record)? {
+            Registration::Registered(mut forms) => CredentialRegistration::Registered {
+                refused: std::mem::take(&mut forms.refused)
+                    .into_iter()
+                    .map(|error| engine_ports::RefusedForm {
+                        form: error.form().to_owned(),
+                        reason: error.to_string(),
+                    })
                     .collect(),
-                // A proof answer discloses no claims: the `zkp_req`
-                // presentation is the proof, not a disclosure.
-                Answer::Proof(_) => Vec::new(),
-            };
-            candidates.push(CandidateData {
-                query_index: query_index.value(),
-                query_id: answers.id().to_string(),
-                candidate_index,
-                credential_id: candidate.credential().entry().credential_id().to_string(),
-                pick_credential: None,
-                disclosed_claims,
+                registered: forms.into_iter().collect(),
+            },
+            Registration::Unusable(error) => CredentialRegistration::Unusable {
+                unusable: error.to_string(),
+            },
+        })
+    }
+
+    fn one(&self, record: &StoredCredential) -> Option<Registration> {
+        Registration::of(registered(
+            &record.id,
+            &record.format,
+            &record.data,
+            record.key_id.as_deref().is_some_and(|id| !id.is_empty()),
+            &Resolved::from(record),
+            Provisioned {
+                trust: &self.trust,
+                now: self.now,
+            },
+        ))
+    }
+}
+
+/// The store's credentials as the core's wallet, each its own batch. A credential that does not
+/// register is unusable, and the others register.
+pub fn store_wallet(store: &[StoreCredential], provisioned: Provisioned<'_>) -> Projection {
+    store
+        .iter()
+        .filter_map(|record| register(record, &Resolved::default(), provisioned))
+        .collect()
+}
+
+/// Register each eligible instance before applying C5. An unusable instance
+/// cannot hide another in its batch. Selections made later pin the exact instance.
+pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projection {
+    struct Candidate<'a>(&'a CredentialEntry, Forms);
+    impl Instance for Candidate<'_> {
+        fn entry(&self) -> &CredentialEntry {
+            self.0
+        }
+    }
+
+    let keys: rustc_hash::FxHashSet<_> = state.key_ids().iter().collect();
+    let mut unusable = Vec::new();
+    let candidates = state.credentials().iter().filter_map(|entry| {
+        let id = entry.credential_id().to_string();
+        let Some(format) = entry.format() else {
+            unusable.push(ProjectionError::NoFormat { credential: id });
+            return None;
+        };
+        let response = response_metadata(entry).map_err(|error| ProjectionError::Resolved {
+            credential: id.clone(),
+            member: "response",
+            cause: error.to_string(),
+        });
+        let result = response.and_then(|response| {
+            registered(
+                &id,
+                format.as_str(),
+                entry.data().as_str(),
+                entry.key_id().is_some_and(|kid| keys.contains(kid)),
+                &Resolved {
+                    response: response.as_deref(),
+                    ..Resolved::default()
+                },
+                provisioned,
+            )
+        });
+        match result {
+            Ok(Some(forms)) if forms.credential.usable => Some(Candidate(entry, forms)),
+            Err(error) => {
+                unusable.push(error);
+                None
+            }
+            _ => None,
+        }
+    });
+    let mut projection: Projection = state
+        .least_used(candidates)
+        .into_iter()
+        .map(|candidate| Registration::Registered(candidate.1))
+        .collect();
+    projection.unusable = unusable;
+    projection
+}
+
+/// Privatedata §6 stores one credential_metadata member per entry. Read only the
+/// fields used by the display and TS12 adapters. Secret entries stay in custody.
+fn response_metadata(
+    entry: &CredentialEntry,
+) -> Result<Option<String>, siros_openid4vp::json::JsonError> {
+    use siros_openid4vp::json::Member;
+    let members = entry
+        .metadata()
+        .iter()
+        .filter_map(|member| {
+            let name = member.kind().as_str();
+            matches!(
+                name,
+                "display" | "claims" | "category" | "transaction_data_types"
+            )
+            .then(|| {
+                Node::parse(member.value().json()).map(|value| Member {
+                    name: name.into(),
+                    value,
+                })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if members.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        Node::Object(Object::new(members)?)
+            .json_compact()
+            .to_string(),
+    ))
+}
+
+/// One format's registration of a credential: the format, the view, the documents, and the
+/// signature its presentation asks of a bound credential's key.
+struct Form {
+    format: &'static str,
+    view: Vec<u8>,
+    documents: Vec<(&'static str, Vec<u8>)>,
+    signs: Option<Signs>,
+}
+
+/// The signature a presentation asks of the holder key: its algorithm, and the key it verifies
+/// under, as the format's `SignAsk` names them.
+struct Signs {
+    alg: String,
+    key: HolderKey,
+}
+
+/// A registration's parts: its forms, and what its stored form states.
+struct Parts {
+    form: Form,
+    zkp_req: Option<Form>,
+    refused: Vec<RefusedForm>,
+    holder: Holder,
+    chain: Option<IssuerChain>,
+    validity: (Option<f64>, Option<f64>),
+}
+
+/// The store's credential as its format's plug-in registers it, with what the host resolved
+/// beside it: the registration of the module documentation. The credential is unusable when it,
+/// or a resolved document, does not register. `None` for a format the core holds no plug-in for.
+pub fn register(
+    credential: &StoreCredential,
+    resolved: &Resolved<'_>,
+    provisioned: Provisioned<'_>,
+) -> Option<Registration> {
+    Registration::of(registered(
+        &credential.store_id,
+        &credential.format,
+        &credential.data,
+        credential
+            .binding_kid
+            .as_deref()
+            .is_some_and(|id| !id.is_empty()),
+        resolved,
+        provisioned,
+    ))
+}
+
+/// The credential `id` as its format's plug-in registers it, `None` for a format the core holds
+/// no plug-in for. `key`: the host holds the key the credential binds.
+fn registered(
+    id: &str,
+    format: &str,
+    data: &str,
+    key: bool,
+    resolved: &Resolved<'_>,
+    provisioned: Provisioned<'_>,
+) -> Result<Option<Forms>, ProjectionError> {
+    let Some(parsed) = Parsed::read(id, format, data)? else {
+        return Ok(None);
+    };
+    let parts = parsed.parts(id, data, resolved, None)?;
+    let prepared = parts.prepare(id)?;
+    Ok(Some(prepared.forms(id, provisioned, key)))
+}
+
+/// The format parser runs once per stored revision. A metadata update only rebuilds the view.
+enum Parsed {
+    SdJwt(siros_sdjwt::SdJwt),
+    Mdoc(Box<StoredMdoc>),
+}
+
+impl Parsed {
+    fn read(id: &str, format: &str, data: &str) -> Result<Option<Self>, ProjectionError> {
+        match format {
+            SD_JWT_VC | "vc+sd-jwt" => siros_sdjwt::SdJwt::parse(data)
+                .map(|parsed| Some(Self::SdJwt(parsed)))
+                .map_err(|cause| ProjectionError::SdJwt {
+                    credential: id.to_owned(),
+                    cause: cause.into(),
+                }),
+            MSO_MDOC => StoredMdoc::parse(data)
+                .map(|parsed| Some(Self::Mdoc(Box::new(parsed))))
+                .map_err(|cause| ProjectionError::Mdoc {
+                    credential: id.to_owned(),
+                    cause: siros_mdoc::registration::RegistrationError::Stored(cause),
+                }),
+            ZKP_REQ => Err(ProjectionError::StoredAsZkpReq {
+                credential: id.to_owned(),
+            }),
+            _ => Ok(None),
+        }
+    }
+
+    fn parts(
+        &self,
+        id: &str,
+        data: &str,
+        resolved: &Resolved<'_>,
+        documents: Option<&Documents>,
+    ) -> Result<Parts, ProjectionError> {
+        match self {
+            Self::SdJwt(parsed) => sd_jwt(id, data, parsed, resolved, documents),
+            Self::Mdoc(stored) => mdoc(id, stored, resolved),
+        }
+    }
+}
+
+/// A view and its documents are safe to reuse. Usability and authority matches expire.
+struct EncodedForm {
+    algorithm: Option<String>,
+    format: &'static str,
+    view: String,
+    documents: Vec<RegisteredDocument>,
+}
+
+struct Prepared {
+    credential: EncodedForm,
+    zkp_req: Option<EncodedForm>,
+    refused: Vec<RefusedForm>,
+    holder: Holder,
+    chain: Option<IssuerChain>,
+    validity: (Option<f64>, Option<f64>),
+}
+
+impl Parts {
+    fn prepare(self, id: &str) -> Result<Prepared, ProjectionError> {
+        let holder = self.holder;
+        // A bound credential's presentation asks the host's signature, which the engine verifies
+        // under the holder key after the consent: a key it cannot verify under is refused here. The
+        // credential's own form decides whether it registers. An item-layout credential's `zkp_req`
+        // form leaves alone, and the credential registers under `mso_mdoc`.
+        let mut refused = self.refused;
+        let mut zkp_req = self.zkp_req;
+        if holder == Holder::Bound {
+            if let Some(signs) = self.form.signs.as_ref() {
+                signature::SignatureCheck::of(&signs.alg, &signs.key).map_err(|cause| {
+                    ProjectionError::HolderKey {
+                        credential: id.to_owned(),
+                        cause,
+                    }
+                })?;
+            }
+            let unverifiable = zkp_req
+                .as_ref()
+                .and_then(|form| form.signs.as_ref())
+                .and_then(|signs| signature::SignatureCheck::of(&signs.alg, &signs.key).err());
+            if let Some(cause) = unverifiable {
+                zkp_req = None;
+                refused.push(RefusedForm::ZkpReq {
+                    credential: id.to_owned(),
+                    cause,
+                });
+            }
+        }
+        let encode = |form: Form| -> Result<EncodedForm, ProjectionError> {
+            let view = String::from_utf8(form.view).map_err(|e| ProjectionError::View {
+                credential: id.to_owned(),
+                cause: e.to_string(),
+            })?;
+            Ok(EncodedForm {
+                algorithm: form.signs.map(|signature| signature.alg),
+                format: form.format,
+                view,
+                documents: form
+                    .documents
+                    .into_iter()
+                    .map(|(key, document)| RegisteredDocument {
+                        key: key.to_owned(),
+                        content: URL_SAFE_NO_PAD.encode(document),
+                    })
+                    .collect(),
+            })
+        };
+        Ok(Prepared {
+            credential: encode(self.form)?,
+            zkp_req: zkp_req.map(encode).transpose()?,
+            refused,
+            holder,
+            chain: self.chain,
+            validity: self.validity,
+        })
+    }
+}
+
+fn current((not_before, not_after): (Option<f64>, Option<f64>), now: u64) -> bool {
+    let now = now as f64;
+    !not_before.is_some_and(|at| now < at) && !not_after.is_some_and(|at| now >= at)
+}
+
+impl Prepared {
+    fn forms(&self, id: &str, provisioned: Provisioned<'_>, key: bool) -> Forms {
+        let holder = if key { self.holder } else { Holder::Unbound };
+        let facts =
+            IssuerFacts::at(self.chain.as_ref(), provisioned.trust, provisioned.now).facts(holder);
+        let kinds = std::iter::once("aki")
+            .chain([StoreType::EtsiTl, StoreType::OpenidFederation].map(StoreType::as_str));
+        let authorities: Vec<HeldAuthority> = kinds
+            .filter_map(|kind| facts.authority(&AuthorityType::of(kind)))
+            .map(|held| HeldAuthority {
+                kind: held.kind.to_string(),
+                values: held.values.iter().map(ToString::to_string).collect(),
+            })
+            .collect();
+        let usable = holder == self.holder && current(self.validity, provisioned.now.0);
+        let project = |form: &EncodedForm| RegisteredCredential {
+            id: id.to_owned(),
+            format: form.format.to_owned(),
+            view: form.view.clone(),
+            documents: form.documents.clone(),
+            bound: holder == Holder::Bound,
+            authorities: authorities.clone(),
+            usable,
+        };
+        Forms {
+            credential: project(&self.credential),
+            zkp_req: self.zkp_req.as_ref().map(project),
+            refused: self.refused.clone(),
+        }
+    }
+}
+
+/// The parsed document of a [`Resolved`] member.
+fn resolved_node<'d>(
+    id: &str,
+    member: &'static str,
+    text: Option<&'d str>,
+) -> Result<Option<Node<'d>>, ProjectionError> {
+    text.map(|text| {
+        Node::parse(text).map_err(|e| ProjectionError::Resolved {
+            credential: id.to_owned(),
+            member,
+            cause: e.to_string(),
+        })
+    })
+    .transpose()
+}
+
+/// The object of a [`Resolved`] member.
+fn resolved_object<'d>(
+    id: &str,
+    member: &'static str,
+    text: Option<&'d str>,
+) -> Result<Option<Object<'d>>, ProjectionError> {
+    match resolved_node(id, member, text)? {
+        None => Ok(None),
+        Some(Node::Object(object)) => Ok(Some(object)),
+        Some(_) => Err(ProjectionError::Resolved {
+            credential: id.to_owned(),
+            member,
+            cause: "no JSON object".to_owned(),
+        }),
+    }
+}
+
+/// OpenID4VCI's display metadata of `resolved`, which both formats' views merge.
+fn issued<'d>(id: &str, resolved: &Resolved<'d>) -> Result<IssuedMetadata<'d>, ProjectionError> {
+    Ok(IssuedMetadata {
+        issuer_display: resolved_node(id, "issuer_display", resolved.issuer_display)?,
+        configuration: resolved_object(id, "configuration", resolved.configuration)?,
+        response: resolved_object(id, "response", resolved.response)?,
+    })
+}
+
+/// The SD-JWT VC registration, its `x5c` chain and the `validity` of its view.
+fn sd_jwt(
+    id: &str,
+    data: &str,
+    parsed: &siros_sdjwt::SdJwt,
+    resolved: &Resolved<'_>,
+    documents: Option<&Documents>,
+) -> Result<Parts, ProjectionError> {
+    let refused = |cause: siros_sdjwt::RegistrationError| ProjectionError::SdJwt {
+        credential: id.to_owned(),
+        cause,
+    };
+    let issued = issued(id, resolved)?;
+    let effective =
+        siros_sdjwt::type_metadata::for_registration(parsed, resolved.type_metadata, |kind| {
+            documents.and_then(|docs| docs.type_bytes(kind))
+        })
+        .map_err(|cause| ProjectionError::TypeMetadata {
+            credential: id.to_owned(),
+            cause,
+        })?;
+    let (metadata, extends) = effective
+        .map(|value| {
+            let (metadata, extends) = value.into_parts();
+            (Some(metadata), extends)
+        })
+        .unwrap_or_default();
+    if !resolved.extends.is_empty()
+        && extends
+            .iter()
+            .map(|kind| kind.as_str())
+            .ne(resolved.extends.iter().map(String::as_str))
+    {
+        return Err(ProjectionError::Resolved {
+            credential: id.to_owned(),
+            member: "extends",
+            cause: "does not match the credential's type metadata chain".to_owned(),
+        });
+    }
+    let resolved = siros_sdjwt::Resolved {
+        metadata,
+        issued,
+        extends,
+        issuer_curve: None,
+    };
+    let registered = parsed.registration(&resolved).map_err(refused)?;
+    let chain = match parsed.x5c() {
+        Some(certificates) => chain(id, certificates)?,
+        None => None,
+    };
+
+    let empty = Keyed::empty();
+    let fetched = documents.map_or(&empty, |docs| &docs.transactions);
+    let mut documents = vec![(siros_sdjwt::DOCUMENT, data.as_bytes().to_vec())];
+    let mut refused = Vec::new();
+    let sources = resolved.issued.sources(resolved.metadata.as_ref());
+    if let Some(sca) = siros_ts12::document::register(sources, fetched) {
+        documents.push((siros_ts12::DOCUMENT, sca.content().as_bytes().to_vec()));
+        if let siros_ts12::document::Registration::Refused(cause) = sca {
+            refused.push(RefusedForm::Ts12 {
+                credential: id.to_owned(),
+                cause,
             });
         }
     }
+    let signs = registered
+        .key
+        .as_ref()
+        .map(|key| {
+            let jwk = PublicJwk::parse(key.jwk()).map_err(|e| ProjectionError::View {
+                credential: id.to_owned(),
+                cause: e.to_string(),
+            })?;
+            Ok::<_, ProjectionError>(Signs {
+                alg: key.algorithm.to_owned(),
+                key: HolderKey::Jwk(VerificationKey::of(jwk)),
+            })
+        })
+        .transpose()?;
+    Ok(Parts {
+        form: Form {
+            format: SD_JWT_VC,
+            documents,
+            view: registered.view.json_compact().to_string().into_bytes(),
+            signs,
+        },
+        zkp_req: None,
+        refused,
+        holder: registered.holder(),
+        chain,
+        validity: (registered.not_before, registered.not_after),
+    })
+}
 
-    Ok(Match { offers, candidates })
+/// The mdoc registration (the module documentation): the `zkp_req` plug-in's for a nym_auth
+/// attestation, siros-mdoc's for every mdoc that may present in its own format; the MSO's
+/// validity and the `x5chain`. An mdoc binds its device key (ISO/IEC 18013-5 §9.1.2.4). SD-JWT
+/// VC's Type Metadata and `extends` belong to no mdoc. The `zkp_req` view holds the docType
+/// alone, so the display metadata registers with the `mso_mdoc` form, and a credential of the
+/// nym_auth `docType` takes none.
+fn mdoc(id: &str, stored: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Parts, ProjectionError> {
+    let misplaced = |member: &'static str| ProjectionError::Resolved {
+        credential: id.to_owned(),
+        member,
+        cause: "an SD-JWT VC's, given for an mdoc".to_owned(),
+    };
+    if resolved.type_metadata.is_some() {
+        return Err(misplaced("type_metadata"));
+    }
+    if !resolved.extends.is_empty() {
+        return Err(misplaced("extends"));
+    }
+    let validity = stored.mso().validity();
+    let validity = (
+        Some(validity.valid_from().seconds() as f64),
+        Some(validity.valid_until().seconds() as f64),
+    );
+    let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
+    // A polymorphic COSE algorithm alone cannot establish the Document Signer's curve.
+    let issuer_curve = chain.as_ref().and_then(|chain| {
+        let signer = chain.leaf();
+        match (signer.p256_key(), signer.p384_key()) {
+            (Some(_), _) => Some(Curve::P256),
+            (None, Some(_)) => Some(Curve::P384),
+            (None, None) => None,
+        }
+    });
+    let (form, zkp_req) = match nym_auth::Registered::from_parsed(stored) {
+        Ok(nym) if nym.registers_in_own_format() => (
+            own_mdoc(id, resolved, stored, issuer_curve)?,
+            Some(nym_form(&nym, stored)),
+        ),
+        Ok(nym) => {
+            let displayed = [
+                ("issuer_display", resolved.issuer_display),
+                ("configuration", resolved.configuration),
+                ("response", resolved.response),
+            ];
+            if let Some((member, _)) = displayed.iter().find(|(_, text)| text.is_some()) {
+                return Err(ProjectionError::Resolved {
+                    credential: id.to_owned(),
+                    member,
+                    cause: "display metadata, given for a nym_auth credential".to_owned(),
+                });
+            }
+            (nym_form(&nym, stored), None)
+        }
+        Err(nym_auth::RegistrationError::NoLayout) => {
+            (own_mdoc(id, resolved, stored, issuer_curve)?, None)
+        }
+        Err(cause) => {
+            return Err(ProjectionError::NymAuth {
+                credential: id.to_owned(),
+                cause,
+            })
+        }
+    };
+    Ok(Parts {
+        form,
+        zkp_req,
+        refused: Vec::new(),
+        holder: Holder::Bound,
+        chain,
+        validity,
+    })
+}
+
+/// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.
+fn own_mdoc(
+    id: &str,
+    resolved: &Resolved<'_>,
+    stored: &StoredMdoc,
+    issuer_curve: Option<Curve>,
+) -> Result<Form, ProjectionError> {
+    let resolved = siros_mdoc::registration::Resolved {
+        issued: issued(id, resolved)?,
+        issuer: None,
+        issuer_curve,
+    };
+    let registered =
+        siros_mdoc::registration::Registered::from_parsed(stored, &resolved).map_err(|cause| {
+            ProjectionError::Mdoc {
+                credential: id.to_owned(),
+                cause,
+            }
+        })?;
+    let device_key = stored.mso().device_key();
+    Ok(Form {
+        format: MSO_MDOC,
+        view: registered.view().as_bytes().to_vec(),
+        documents: vec![(
+            siros_mdoc::issuer_signed::DOCUMENT,
+            registered.document().as_bytes().to_vec(),
+        )],
+        // ISO/IEC 18013-5 §9.1.3.6: the device signature, under the algorithm the device key
+        // signs with; a key that signs nothing authenticates by device MAC (§9.1.3.5).
+        signs: device_key.algorithm().map(|alg| Signs {
+            alg: alg.name().to_owned(),
+            key: HolderKey::Cose(device_key.encoded().to_vec()),
+        }),
+    })
+}
+
+/// The `zkp_req` plug-in's registration of a nym_auth credential. Its presentation asks an ES256
+/// signature of the MSO's device key (nym_auth rulebook, "Device binding").
+fn nym_form(nym: &nym_auth::Registered, stored: &StoredMdoc) -> Form {
+    Form {
+        format: ZKP_REQ,
+        view: nym.view().as_bytes().to_vec(),
+        documents: vec![(nym_auth::DOCUMENT, nym.document().as_bytes().to_vec())],
+        signs: Some(Signs {
+            alg: "ES256".to_owned(),
+            key: HolderKey::Cose(stored.mso().device_key().encoded().to_vec()),
+        }),
+    }
+}
+
+/// The issuer chain of `certificates`, the signer's first; `None` without one.
+fn chain<'c>(
+    id: &str,
+    mut certificates: impl Iterator<Item = DerCertificate<'c>>,
+) -> Result<Option<IssuerChain>, ProjectionError> {
+    let Some(leaf) = certificates.next() else {
+        return Ok(None);
+    };
+    IssuerChain::parse(leaf.as_bytes(), certificates.map(DerCertificate::as_bytes))
+        .map(Some)
+        .map_err(|cause| ProjectionError::Chain {
+            credential: id.to_owned(),
+            cause,
+        })
 }

@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use siros_wscd_manager::plugins::softkey::SoftkeyPlugin;
 use siros_wscd_manager::{
-    Algorithm, AuthCallback, KeyId, OperationProgress, ProgressCallback, WscdManager, WscdPlugin,
+    Algorithm, AuthCallback, KeyId, KeyInfo, OperationProgress, ProgressCallback, WscdManager,
+    WscdPlugin,
 };
 
 /// The custody error surface.
@@ -90,12 +91,18 @@ impl Wscd {
         Ok((generated.kid.0.clone(), generated.public_key_jwk))
     }
 
-    /// The algorithm the named key was generated for.
-    pub async fn key_algorithm(&self, kid: &str) -> Result<Algorithm, WscdError> {
+    /// One listing per registration pass, shared by every candidate.
+    pub(crate) async fn keys(&self) -> Result<Vec<KeyInfo>, WscdError> {
         self.plugin
             .list_keys()
             .await
-            .map_err(|e| WscdError::Plugin(format!("the key list: {e}")))?
+            .map_err(|e| WscdError::Plugin(format!("the key list: {e}")))
+    }
+
+    /// The algorithm the named key was generated for.
+    pub async fn key_algorithm(&self, kid: &str) -> Result<Algorithm, WscdError> {
+        self.keys()
+            .await?
             .into_iter()
             .find(|k| k.kid.0 == kid)
             .map(|k| k.algorithm)

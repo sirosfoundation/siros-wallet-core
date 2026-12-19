@@ -3,14 +3,15 @@
 
 use std::sync::Arc;
 
+use engine_core::authzen;
 use engine_ports::{
-    Clock, ConsentParams, ConsentResult, EvaluationRequest, EvaluationResponse, Host, HostError,
-    HttpClient, HttpError, HttpRequest, HttpResponse, KeyValue, KeyValueEntry, MatchResult, Pdp,
-    PdpError, ResolveRequest, ResolveResponse, Rng, SignParams, SignResult, Telemetry,
-    TelemetryEvent,
+    Clock, EvaluationRequest, EvaluationResponse, Host, HostError, HttpClient, HttpError,
+    HttpRequest, HttpResponse, KeyValue, KeyValueEntry, Pdp, PdpError, ResolveRequest,
+    ResolveResponse, Rng, SignParams, SignResult, Telemetry, TelemetryEvent,
 };
 
 use crate::config::Config;
+use crate::host_bridge::HostBridgeError;
 
 // ─── HttpClient: the server's HTTP client ─────────────────────────────────
 
@@ -392,8 +393,8 @@ impl Rng for OsRng {
 // ─── Host: the remote WMP peer ────────────────────────────────────────────
 
 /// The remote wallet host: the WMP client on the other side of the
-/// transport. The engine's sub-flow asks (sign, match, consent, tx_code,
-/// presentation, DPoP, attestation, the authorization navigation) go to
+/// transport. The engine's issuance asks (sign, tx_code,
+/// DPoP, attestation, the authorization navigation) go to
 /// the client as **child flows** through the
 /// [`WmpHostBridge`](crate::host_bridge::WmpHostBridge) — a
 /// `wmp.flow.start` for the ask, the client's `wmp.flow.complete` the
@@ -404,7 +405,9 @@ impl Rng for OsRng {
 /// runtime, the runtime the ports), so the host starts empty and is
 /// wired once the peer exists. Before the wiring, every ask refuses —
 /// the engine's flows see a host that cannot answer, never a panic.
+#[derive(Clone)]
 pub struct RemoteHost {
+    bound_session: Option<String>,
     bridge: std::sync::OnceLock<Arc<crate::host_bridge::WmpHostBridge>>,
     /// The flow→session notes the handler keeps (the flow start's
     /// `wmp.session_id`): the asks start under their flow's session.
@@ -415,6 +418,7 @@ impl RemoteHost {
     /// An unwired host: every ask refuses until the bridge is set.
     pub fn new(sessions: Arc<crate::host_bridge::FlowSessions>) -> Self {
         Self {
+            bound_session: None,
             bridge: std::sync::OnceLock::new(),
             sessions,
         }
@@ -432,15 +436,17 @@ impl RemoteHost {
         })
     }
 
-    /// The session a flow's asks start under: the flow's own, else the
-    /// empty key (the asks still route — the child ids are unique, and
-    /// the session names the envelope). A poisoned note map refuses the
-    /// ask (issue #295): an ask that cannot name its session would
-    /// leave under the empty key and the client could not group it —
-    /// never silently.
+    /// WMP Core §§6.2 and 8.7.1 scope each ask and progress event to
+    /// its own session. An ambiguous or missing note cannot route either.
     fn session(&self, flow_id: &str) -> Result<String, HostError> {
+        if let Some(session) = &self.bound_session {
+            return Ok(session.clone());
+        }
         match self.sessions.session_of(flow_id) {
-            Ok(session) => Ok(session.unwrap_or_default()),
+            Ok(Some(session)) if !session.is_empty() => Ok(session),
+            Ok(_) => Err(HostError::Cannot(
+                "the flow has no unambiguous session".to_owned(),
+            )),
             Err(crate::PoisonedLock) => Err(HostError::Cannot(
                 "the flow's session notes are unreadable".to_owned(),
             )),
@@ -448,8 +454,46 @@ impl RemoteHost {
     }
 }
 
+/// The `params` of the `sign` child flow that `RemoteHost` starts: `main`'s members, in `main`'s
+/// order and form. WMP Core §6.4 defines the `sign` flow's params as `action`, `nonce`,
+/// `audience` and `payload`. No WMP document defines these members. The ask's `purpose` stays
+/// off the wire: a new member of a WMP message is the WMP owner's decision.
+#[derive(serde::Serialize)]
+struct WmpSignAsk<'a> {
+    flow_id: &'a str,
+    to_sign: &'a [u8],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_configuration_id: Option<&'a str>,
+    key_id: Option<&'a str>,
+    algorithm: &'a str,
+}
+
+impl<'a> WmpSignAsk<'a> {
+    /// The wire form of `params`.
+    fn of(params: &'a SignParams) -> Self {
+        Self {
+            flow_id: &params.flow_id,
+            to_sign: &params.to_sign,
+            credential_configuration_id: params.credential_configuration_id.as_deref(),
+            key_id: params.key_id.as_deref(),
+            algorithm: &params.algorithm,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Host for RemoteHost {
+    // WMP Core §6.2: a second session can use the same flow id. Follow
+    // the runtime's scoped key for each callback, including redirects.
+    fn for_session(&self, session: &str) -> Option<Arc<dyn Host>> {
+        (!session.is_empty()).then(|| {
+            Arc::new(Self {
+                bound_session: Some(session.to_owned()),
+                ..self.clone()
+            }) as Arc<dyn Host>
+        })
+    }
+
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
@@ -460,7 +504,7 @@ impl Host for RemoteHost {
                 &params.flow_id,
                 &session,
                 "sign",
-                &params,
+                &WmpSignAsk::of(&params),
                 crate::host_bridge::ask::SIGN,
             )
             .await
@@ -476,6 +520,8 @@ impl Host for RemoteHost {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
         let session = self.session(&params.flow_id)?;
+        // Every error the client answers offers no key, as on `main`. A transport failure is no
+        // answer and fails the ask.
         let answer = bridge
             .request(
                 &ctx,
@@ -486,7 +532,15 @@ impl Host for RemoteHost {
                 crate::host_bridge::ask::MATCH,
             )
             .await
-            .map_err(|err| err.into_host_error())?;
+            .map_err(|err| match err {
+                HostBridgeError::Rejected
+                | HostBridgeError::Failed { .. }
+                | HostBridgeError::Cancelled => HostError::Declined,
+                HostBridgeError::Invalid(_)
+                | HostBridgeError::Send
+                | HostBridgeError::Timeout
+                | HostBridgeError::Unreadable => err.into_host_error(),
+            })?;
         serde_json::from_str(answer.get())
             .map_err(|_| HostError::Cannot("the signing-key answer does not parse".to_owned()))
     }
@@ -568,47 +622,6 @@ impl Host for RemoteHost {
         })
     }
 
-    async fn request_match(
-        &self,
-        params: engine_ports::MatchParams,
-    ) -> Result<MatchResult, HostError> {
-        let bridge = self.bridge()?;
-        let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id)?;
-        let answer = bridge
-            .request(
-                &ctx,
-                &params.flow_id,
-                &session,
-                "match",
-                &params,
-                crate::host_bridge::ask::MATCH,
-            )
-            .await
-            .map_err(|err| err.into_host_error())?;
-        serde_json::from_str(answer.get())
-            .map_err(|_| HostError::Cannot("the match answer does not parse".to_owned()))
-    }
-
-    async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
-        let bridge = self.bridge()?;
-        let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id)?;
-        let answer = bridge
-            .request(
-                &ctx,
-                &params.flow_id,
-                &session,
-                "consent",
-                &params,
-                crate::host_bridge::ask::CONSENT,
-            )
-            .await
-            .map_err(|err| err.into_host_error())?;
-        serde_json::from_str(answer.get())
-            .map_err(|_| HostError::Cannot("the consent answer does not parse".to_owned()))
-    }
-
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
@@ -660,28 +673,6 @@ impl Host for RemoteHost {
             .await
             .map_err(|err| err.into_host_error())?;
         Ok(())
-    }
-
-    async fn request_vp(
-        &self,
-        params: engine_ports::VpParams,
-    ) -> Result<engine_ports::VpResult, HostError> {
-        let bridge = self.bridge()?;
-        let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id)?;
-        let answer = bridge
-            .request(
-                &ctx,
-                &params.flow_id,
-                &session,
-                "presentation",
-                &params,
-                crate::host_bridge::ask::PRESENTATION,
-            )
-            .await
-            .map_err(|err| err.into_host_error())?;
-        serde_json::from_str(answer.get())
-            .map_err(|_| HostError::Cannot("the presentation answer does not parse".to_owned()))
     }
 
     async fn request_dpop_proof(
@@ -818,198 +809,45 @@ impl BackendProxyPdp {
         self.token = Some(token);
         self
     }
+
+    async fn post(
+        &self,
+        route: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, PdpError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(PdpError::Error(
+                "the PDP client is not built (the startup log names the failure)".to_owned(),
+            ));
+        };
+        let mut builder = client
+            .post(format!("{}/v1/{route}", self.proxy_url))
+            .json(&body);
+        if let Some(token) = &self.token {
+            builder = builder.bearer_auth(token);
+        }
+        let response = builder.send().await.map_err(|_| PdpError::Unreachable)?;
+        if !response.status().is_success() {
+            return Err(PdpError::Error(format!(
+                "{route} answered {}",
+                response.status()
+            )));
+        }
+        let body = read_body_bounded(response, PDP_MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|err| PdpError::Error(err.to_string()))?;
+        serde_json::from_slice(&body).map_err(|err| PdpError::Error(err.to_string()))
+    }
 }
 
 #[async_trait::async_trait]
 impl Pdp for BackendProxyPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        // The AuthZEN Trust Registry Profile's request shape (what the
-        // backend's proxy route binds and forwards to the PDP): the
-        // subject as {type,id}, the resource as {type,id,key} (the
-        // key material the engine extracted), the action as {name}
-        // (credential-issuer / credential-verifier — one of the
-        // proxy's default SPOCP rules' allowed set). The evaluation's
-        // context rides as the optional top-level member the profile
-        // leaves to the deployment.
-        //
-        // The subject type mirrors the SDK's own evaluation
-        // (siros-sdk-kotlin's evaluateTrust: subject {type "key", id
-        // subjectId}): the trust decision is about the KEY HOLDER the
-        // subject names, so the routed policy (go-wallet-backend's
-        // DefaultWalletRules Rule 1: subject type must be "key")
-        // matches whatever scheme the id carries — url or did: — under
-        // the one type the rule allows.
-        let body = serde_json::json!({
-            "subject": {
-                "type": "key",
-                "id": request.subject,
-            },
-            "resource": {
-                // The key material's form: the JWK the DID resolution
-                // matched or the metadata's inline jwks, the x5c chain
-                // the JAR header carried, the x509_san_dns client_id's
-                // own chain — the proxy's allowed resource types.
-                "type": key_material_type(&request.key_material),
-                "id": request.subject,
-                "key": key_material_value(&request.key_material),
-            },
-            "action": {
-                "name": request.resource_type.as_deref().unwrap_or("credential-issuer"),
-            },
-            "context": request.context,
-        });
-        let url = format!("{}/v1/evaluate", self.proxy_url);
-        // The client that never built refuses by name (issue #237): the
-        // engine fails closed on the error.
-        let Some(client) = self.client.as_ref() else {
-            return Err(PdpError::Error(
-                "the PDP client is not built (the startup log names the failure)".to_owned(),
-            ));
-        };
-        let mut builder = client.post(&url).json(&body);
-        if let Some(token) = &self.token {
-            builder = builder.bearer_auth(token);
-        }
-        let response = builder.send().await.map_err(|_| PdpError::Unreachable)?;
-        if !response.status().is_success() {
-            return Err(PdpError::Error(format!(
-                "evaluate answered {}",
-                response.status()
-            )));
-        }
-        // The AuthZEN response: {decision, context} — the engine's
-        // EvaluationResponse {trusted, decision, context}.
-        let body = read_body_bounded(response, PDP_MAX_RESPONSE_BYTES)
-            .await
-            .map_err(|err| PdpError::Error(err.to_string()))?;
-        let answer: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|err| PdpError::Error(err.to_string()))?;
-        Ok(EvaluationResponse {
-            trusted: answer
-                .get("decision")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or_default(),
-            decision: answer
-                .pointer("/context/reason/0/message")
-                .or_else(|| answer.pointer("/context/reason/message"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-            // The PDP's context, verbatim — display_name (the registry's own
-            // name for the subject) rides it to the verifier info.
-            context: answer.get("context").cloned(),
-        })
+        authzen::decision(self.post("evaluate", authzen::evaluation(&request)).await?)
     }
 
     async fn resolve(&self, request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
-        // The backend's resolve route binds subject_id/subject_type/
-        // resource_type (+ credential_types) and returns the resolved
-        // metadata under context.trust_metadata.
-        let url = format!("{}/v1/resolve", self.proxy_url);
-        // The client that never built refuses by name (issue #237): the
-        // engine fails closed on the error.
-        let Some(client) = self.client.as_ref() else {
-            return Err(PdpError::Error(
-                "the PDP client is not built (the startup log names the failure)".to_owned(),
-            ));
-        };
-        // The wire shape the wallet FRONTEND's AuthZENClient sends
-        // (wallet-common): subject_id + subject_type, and the
-        // resource_type ONLY when the caller named one - the proxy
-        // defaults an absent one to "resolution" for key subjects.
-        let mut body = serde_json::Map::new();
-        body.insert("subject_id".to_owned(), serde_json::json!(request.uri));
-        body.insert(
-            "subject_type".to_owned(),
-            serde_json::json!(if request.uri.starts_with("did:") {
-                "key"
-            } else {
-                "url"
-            }),
-        );
-        if !request.resource_type.is_empty() {
-            body.insert(
-                "resource_type".to_owned(),
-                serde_json::json!(request.resource_type),
-            );
-        }
-        let mut builder = client.post(&url).json(&serde_json::Value::Object(body));
-        if let Some(token) = &self.token {
-            builder = builder.bearer_auth(token);
-        }
-        let response = builder.send().await.map_err(|_| PdpError::Unreachable)?;
-        if !response.status().is_success() {
-            return Err(PdpError::Error(format!(
-                "resolve answered {}",
-                response.status()
-            )));
-        }
-        let body = read_body_bounded(response, PDP_MAX_RESPONSE_BYTES)
-            .await
-            .map_err(|err| PdpError::Error(err.to_string()))?;
-        let answer: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|err| PdpError::Error(err.to_string()))?;
-        Ok(ResolveResponse {
-            // The resolved document rides context.trust_metadata (the
-            // backend's composite resolve response); a plain PDP's own
-            // metadata member is read too.
-            metadata: answer
-                .pointer("/context/trust_metadata")
-                .or_else(|| answer.get("metadata"))
-                .cloned()
-                .map(|metadata| {
-                    // A `Value` serialises infallibly, so this branch is
-                    // unreachable — but the impossible failure is named
-                    // (issue #237's `.ok()` family), never a silent
-                    // empty member the caller reads as "no metadata".
-                    serde_json::to_vec(&metadata).unwrap_or_else(|err| {
-                        eprintln!(
-                            "engine-server: the resolved trust metadata does not \
-                             serialise ({err}); the resolve answers without it"
-                        );
-                        Vec::new()
-                    })
-                })
-                .unwrap_or_default(),
-            trust_info: None,
-        })
-    }
-}
-
-/// The resource type the backend's proxy accepts for the key material:
-/// `jwk` for a JWK (the DID-resolved or metadata-inline key), `x5c` for a
-/// JWS/JWT's embedded chain, `kid` when the engine carried no material
-/// (the resolver's question, not an answer) — the proxy's allowed set.
-fn key_material_type(key_material: &[u8]) -> &'static str {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(key_material) else {
-        return "x5c";
-    };
-    if value.is_object() {
-        // A JWK (the DID document's publicKeyJwk, the metadata's inline
-        // key): the object itself.
-        return "jwk";
-    }
-    if value.is_string() && value.as_str().unwrap_or_default().starts_with("did:") {
-        return "kid";
-    }
-    "x5c"
-}
-
-/// The resource key the proxy forwards — the AuthZEN Trust Registry Profile's
-/// shape: an ARRAY (go-trust's golden testdata: `key: [ {...the JWK...} ]`,
-/// `key: ["<x5c cert>", ...]`; the backend proxy binds `[]interface{}` and a
-/// bare object fails it with a 400, found driving a JWK-keyed issuer through
-/// the same route the app-side adapter hit on-device). Empty/unparseable
-/// material stays null — go-trust treats a null key as a resolution-only
-/// request (the registry question), which is the adapter's own answer for
-/// material it could not extract.
-fn key_material_value(key_material: &[u8]) -> serde_json::Value {
-    match serde_json::from_slice::<serde_json::Value>(key_material) {
-        Ok(serde_json::Value::Array(items)) => serde_json::Value::Array(items),
-        Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::String(_))) => {
-            serde_json::Value::Array(vec![value])
-        }
-        Ok(_) => serde_json::Value::Null,
-        Err(_) => serde_json::Value::Null,
+        authzen::resolved(self.post("resolve", authzen::resolution(&request)).await?)
     }
 }
 
@@ -1026,28 +864,36 @@ pub struct InMemoryKv {
 
 #[async_trait::async_trait]
 impl KeyValue for InMemoryKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
         let entries = self.entries.read();
-        let (entry, expires) = entries.get(key)?;
+        let Some((entry, expires)) = entries.get(key) else {
+            return Ok(None);
+        };
         if let Some(expires) = expires {
             if std::time::Instant::now() > *expires {
-                return None;
+                return Ok(None);
             }
         }
-        Some(entry.clone())
+        Ok(Some(entry.clone()))
     }
 
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         let expires = entry
             .ttl_secs
             .map(|ttl| std::time::Instant::now() + std::time::Duration::from_secs(ttl));
         self.entries
             .write()
             .insert(key.to_owned(), (entry, expires));
+        Ok(())
     }
 
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         self.entries.write().remove(key);
+        Ok(())
     }
 }
 
@@ -1059,58 +905,4 @@ pub struct NoopTelemetry;
 
 impl Telemetry for NoopTelemetry {
     fn event(&self, _event: TelemetryEvent) {}
-}
-
-// ─── Tests: the AuthZEN key shapes ────────────────────────────────────────
-
-#[cfg(test)]
-mod key_shape_tests {
-    use super::key_material_type;
-    use super::key_material_value;
-    use serde_json::json;
-
-    /// The profile's array contract (go-trust's golden testdata), found
-    /// driving a JWK-keyed issuer through the backend proxy: the bare
-    /// object failed the `[]interface{}` bind with a 400 and every
-    /// evaluate fail-closed untrusted.
-    #[test]
-    fn a_jwk_rides_one_element_wrapped() {
-        let jwk = json!({"kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"});
-        assert_eq!(
-            key_material_value(jwk.to_string().as_bytes()),
-            json!([{"kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"}]),
-        );
-        assert_eq!(key_material_type(jwk.to_string().as_bytes()), "jwk");
-    }
-
-    #[test]
-    fn an_x5c_chain_rides_as_the_array_it_is() {
-        let chain = json!(["MIIBxxx", "MIIByyy"]);
-        assert_eq!(
-            key_material_value(chain.to_string().as_bytes()),
-            json!(["MIIBxxx", "MIIByyy"]),
-        );
-        assert_eq!(key_material_type(chain.to_string().as_bytes()), "x5c");
-    }
-
-    #[test]
-    fn a_did_kid_rides_one_element_wrapped() {
-        // The engine hands a kid's material as a JSON string (quoted); an
-        // unquoted raw string is unparseable and rides null.
-        assert_eq!(
-            key_material_value(br#""did:example:123""#),
-            json!(["did:example:123"]),
-        );
-        assert_eq!(key_material_value(b"did:example:123"), json!(null));
-    }
-
-    /// Empty/unparseable material is null — go-trust's resolution-only
-    /// request (the registry question), the shape an mdoc issuer with no
-    /// inline JWKs needs.
-    #[test]
-    fn empty_or_unparseable_material_is_null() {
-        assert_eq!(key_material_value(b""), json!(null));
-        assert_eq!(key_material_value(b"not json at all"), json!(null));
-        assert_eq!(key_material_value(br#"34"#), json!(null));
-    }
 }

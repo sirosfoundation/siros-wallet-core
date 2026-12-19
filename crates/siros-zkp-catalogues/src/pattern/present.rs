@@ -7,23 +7,20 @@
 //! derivations ([`Rulebook::verifier_input`], [`Rulebook::pseudonym_value`]); the
 //! [`Rulebook::job`] closure assembles the prover interface's job from the rulebook's
 //! witness instances. The prover itself stays outside (a host implements
-//! [`Prover`](crate::prover::Prover) for the rulebook).
+//! [`Prover`] for the rulebook).
 
 use std::fmt;
 
-use siros_codec::cbor::Value as Cbor;
-use siros_codec::signature::Signature;
-use siros_codec::signature::SignatureAlgorithm;
-use siros_dcql::DocType;
-use siros_mdoc::{device_signing_input, signature_verifies, DeviceNameSpaces, SessionTranscript};
-use siros_zkp_req::{
-    PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
-};
+use crate::signature::verifies;
+use crate::signature::Signature;
+use siros_mdoc::stored::DocType;
+use siros_openid4vp::cbor::Value as Cbor;
+use siros_zkp_req::{PairRefusal, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation};
 
 use crate::age::Unencodable;
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::presenter::{ProveError, Session};
-use crate::prover::{ProofJob, ProofOutput, Prover, ProverFailure, Statement};
+use crate::prover::{ProofJob, ProofOutput, Prover, Statement};
 use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 
@@ -39,7 +36,7 @@ pub struct Prepared<R: Rulebook + ?Sized> {
     statement: Statement<R::System>,
     attestation: Usable<R>,
     seed: Opened,
-    data_to_sign: siros_mdoc::SigStructure,
+    data_to_sign: siros_mdoc::stored::SigStructure,
     req_set: Option<ReqSetIndex>,
     results: Vec<(ResultKey, Cbor)>,
     pseudonym: PseudonymValue,
@@ -67,28 +64,20 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     pub fn in_session(answer: Answer<'_, R>, session: &Session) -> Result<Self, ProveError> {
         let (pair, attestation, seed) = answer.into_parts();
         let pseudonym_item = pair.pseudonym();
-        let session_transcript = SessionTranscript::new(session.handover.session_transcript());
-        let data_to_sign = device_signing_input(
-            &session_transcript,
-            &DocType::new(R::DOCTYPE),
-            &DeviceNameSpaces::empty(),
-            SignatureAlgorithm::Es256,
-        );
-        let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
+        let dates = pair.bounds().dates().map_err(|Unencodable| {
             ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
         })?;
         let verifier_input = R::verifier_input(pseudonym_item.pseudonym, &session.verifier_id);
-        let statement = Statement {
-            system: pair.spec().tag,
-            proof_backend: pair.backend().clone(),
-            issuer: attestation.tested().signer().clone(),
-            proof_time: attestation.tested().proof_time(),
-            earliest,
-            cutoff,
-            verifier_input,
-            session_transcript,
-            challenge_digest: data_to_sign.digest(),
-        };
+        let (statement, data_to_sign) = Statement::for_mdoc(
+            (pair.spec().tag, pair.backend().clone()),
+            attestation.tested().signer().clone(),
+            attestation.tested().proof_time(),
+            dates,
+            Some(verifier_input),
+            session.transcript.clone(),
+            &DocType::new(R::DOCTYPE),
+        )
+        .map_err(|_| ProveError::Encoding)?;
         let pseudonym = R::pseudonym_value(
             pseudonym_item.pseudonym,
             seed.secret_seed(),
@@ -110,7 +99,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
 
     /// The data the device key signs with ES256: the COSE `Sig_structure` of Section 5.
     #[must_use]
-    pub fn data_to_sign(&self) -> &siros_mdoc::SigStructure {
+    pub fn data_to_sign(&self) -> &siros_mdoc::stored::SigStructure {
         &self.data_to_sign
     }
 
@@ -135,7 +124,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// `device_binding` for a signature that does not verify.
     pub fn job(&self, device_signature: &Signature) -> Result<ProofJob<R>, ProveError> {
         let device_key = &self.attestation.tested().parts().device_key;
-        if !signature_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
+        if !verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
                 CredentialCode::DeviceBinding,
             )]));
@@ -156,37 +145,21 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// [`ProveError::PseudonymMismatch`] when the prover's pseudonym is not the derivation's,
     /// and [`ProveError::ZkProofLength`] for a `zk_proof` the backend would refuse.
     pub fn assemble(&self, output: &ProofOutput) -> Result<ZkpPresentation, ProveError> {
-        if output.pseudonym != self.pseudonym {
+        if output.pseudonym.as_ref() != Some(&self.pseudonym) {
             return Err(ProveError::PseudonymMismatch);
         }
         if !self.spec.admits_zk_proof(&output.zk_proof) {
             return Err(ProveError::ZkProofLength);
         }
-        let envelope = ProofEnvelope {
-            inputs: vec![
-                (
-                    R::issuer_key_set(),
-                    Cbor::Array(vec![Cbor::Bytes(
-                        self.statement.issuer.certificate().der().to_vec(),
-                    )]),
-                ),
-                (
-                    R::proof_time_input(),
-                    Cbor::Tag(
-                        0,
-                        Box::new(Cbor::Text(self.statement.proof_time.to_string())),
-                    ),
-                ),
-            ],
-            zk_proof: output.zk_proof.clone(),
-        };
-        Ok(ZkpPresentation {
-            system_id: self.spec.id.clone(),
-            proof_backend: self.statement.proof_backend.clone(),
-            req_set: self.req_set,
-            proof: envelope.encode(),
-            results: self.results.clone(),
-        })
+        self.statement
+            .presentation(
+                self.spec.id.clone(),
+                (R::issuer_key_set(), R::proof_time_input()),
+                self.req_set,
+                &self.results,
+                &output.zk_proof,
+            )
+            .map_err(|_| ProveError::Encoding)
     }
 
     /// The job, the prover and `assemble`, for a host that links a prover.
@@ -200,14 +173,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
         prover: &dyn Prover<R>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
-        let output = prover.prove(&job).map_err(|failure| match failure {
-            ProverFailure::CredentialForm => {
-                ProveError::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
-            }
-            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
-                ProveError::Prover(failure)
-            }
-        })?;
+        let output = prover.prove(&job)?;
         self.assemble(&output)
     }
 }

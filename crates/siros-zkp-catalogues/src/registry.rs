@@ -8,7 +8,7 @@
 //! The three layers the architecture fixes, as this crate carries them:
 //!
 //! 1. **The primitives** — the raw tools: [`catalogue`](crate::catalogue)'s query rules,
-//!    [`mdoc`](crate::mdoc)'s form, [`attestation`](crate::attestation)'s witness types,
+//!    [`mdoc`](crate::mdoc)'s form, [`attestation`]'s witness types,
 //!    [`verifier_id`](crate::verifier_id)'s derivations, [`prover`](crate::prover)'s job.
 //!    Public, composable.
 //! 2. **The standard pattern** — [`pattern`](crate::pattern): the parameterized flow
@@ -19,15 +19,15 @@
 //!
 //! The registry is the fourth piece, the one the directive adds: the table that names both
 //! **shapes** a rulebook ships in and the dispatch that composes either. The hand-written
-//! modules — [`attestation`](crate::attestation) (the witness chain),
-//! [`presenter`](crate::presenter) (the answer, the statement, the job, the presentation)
+//! modules — [`attestation`] (the witness chain),
+//! [`presenter`] (the answer, the statement, the job, the presentation)
 //! and [`verify`](crate::verify) (the Verifier's checks) — are the **native plugin**: a
 //! rulebook implemented in Rust over the primitives, the escape-hatch form. They stay
 //! in-tree, load-bearing as the equivalence tests' oracle.
 //!
 //! | Entry | Shape | The 80/20 |
 //! | --- | --- | --- |
-//! | [`entry::CONFIG_NYM_AUTH`] (`config nym_auth`) | [`Shape::Config`] | The standard pattern over [`NymAuthRulebook`](crate::rulebook::NymAuthRulebook): the 80% form. **The default** ([`Shape::DEFAULT`]) — validated live as the default (v0.12.0, #198's cutover), and unchanged here. |
+//! | [`entry::CONFIG_NYM_AUTH`] (`config nym_auth`) | [`Shape::Config`] | The standard pattern over [`NymAuthRulebook`]: the 80% form. **The default** ([`Shape::DEFAULT`]) — validated live as the default (v0.12.0, #198's cutover), and unchanged here. |
 //! | [`entry::NATIVE_NYM_AUTH`] (`native nym_auth`) | [`Shape::Native`] | The hand-written chain: the 20% form (the escape hatch), selectable, never the default. |
 //!
 //! Both entries prove the *same* rulebook (nym_auth) over the *same* primitives;
@@ -37,29 +37,28 @@
 //! implementation over the pattern; a native entry is another chain over the primitives.
 //! The dispatch serves both identically.
 //!
-//! The composition points, where [`pattern`] hard-wired its driver and this module selects:
+//! The composition points, where [`pattern`](crate::pattern) hard-wired its driver and this module selects:
 //! the system lookup (`SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>` for the config
 //! shape, [`NymAuthSystem::from_id`] for the native), the query read
 //! ([`grammar::Query::read`](crate::pattern::grammar::Query::read) against
 //! [`NymAuthQuery::from_query`]), the pair ([`OptionView::pair`](crate::pattern::pair::OptionView::pair)
 //! against [`NymAuthOption::pair`](crate::pair::NymAuthOption::pair)), the witness
-//! ([`pattern::witness`] against [`attestation`]), the answer and the statement
-//! ([`pattern::answer`] and [`pattern::present`] against [`presenter`]). The verifier-side
-//! stays per shape ([`verify`](crate::verify) and [`pattern::verify`]): the hosts that
+//! ([`pattern::witness`](crate::pattern::witness) against [`attestation`]), the answer and the statement
+//! ([`pattern::answer`](crate::pattern::answer) and [`pattern::present`](crate::pattern::present) against [`presenter`]). The verifier-side
+//! stays per shape ([`verify`](crate::verify) and [`pattern::verify`](crate::pattern::verify)): the hosts that
 //! verify name their chain as they always did.
 
-use siros_codec::date::DateTime;
-use siros_mdoc::{Mdoc, SigStructure};
+use crate::date::DateTime;
+use siros_mdoc::stored::{SigStructure, StoredMdoc as Mdoc};
 use siros_trust::AdmittedIssuer;
 use siros_zkp_req::{PairRefusal, SystemId, ZkpFormats, ZkpReqQuery};
 
 use crate::attestation::{self, TestedAttestation, UsableAttestation};
 use crate::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
+use crate::layout::{Layout, Selection};
 use crate::outcome::CredentialCode;
-use crate::pair::NymAuthOption;
 use crate::pattern::answer::Answer as ConfigAnswer;
-use crate::pattern::grammar::{self};
-use crate::pattern::pair::OptionView;
+use crate::pattern::grammar;
 use crate::pattern::present::Prepared as ConfigPrepared;
 use crate::pattern::systems::SystemSpec;
 use crate::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
@@ -140,9 +139,7 @@ pub enum Refusal {
     OtherType,
     /// The query breaks a rule of the rulebook's catalogue: the rule's own code.
     Rule(#[from] CatalogueRule),
-    /// No option of the query has a usable pair for the system: `no_usable_pair`. Only
-    /// [`present`] (which selects the first usable pair) reports it; [`prepare`] takes its
-    /// choice's pair.
+    /// No option of the query has a usable pair for the system: `no_usable_pair`.
     NoUsablePair,
     /// The choice's pair is not usable: the matching refusal's own code.
     Pair(#[from] PairRefusal<Unsupported>),
@@ -155,9 +152,42 @@ pub enum Refusal {
     Unanswerable(#[from] presenter::Unanswerable),
     /// The statement does not prepare in the session: the prove error's own code.
     Prove(#[from] ProveError),
+    /// No system reads the credential's layout for the Verifier: the selection's own code
+    /// (`system_not_listed`).
+    Selection(#[from] Selection),
 }
 
 impl Refusal {
+    /// The error the Verifier receives when no other credential answers (`zkp_req`, Section 5),
+    /// as the `zkp_req` plug-in's flow sends it:
+    /// - `invalid_request` for a query that breaks the catalogue;
+    /// - `vp_formats_not_supported` when no system proves over the query's type, the credential
+    ///   holds no attestation of the rulebook, no listed system reads the credential, or no
+    ///   option has a usable pair. The plug-in excludes such a credential by its format
+    ///   (`plugin::Unpaired`).
+    /// - `access_denied` for a credential that fails at the proof time. The flow then shows the
+    ///   consent again without it.
+    /// - the prove error's code ([`ProveError::error_code`]).
+    ///
+    /// `None` for the host's own choice of a system or an option, and for a broken contract.
+    #[must_use]
+    pub fn error_code(&self) -> Option<siros_zkp_req::ErrorCode> {
+        use siros_zkp_req::ErrorCode;
+        match self {
+            Self::UnknownSystem | Self::OptionUnknown => None,
+            Self::Rule(_) => Some(ErrorCode::InvalidRequest),
+            Self::OtherType
+            | Self::Unusable(Unusable::OtherDocType)
+            | Self::Selection(_)
+            | Self::NoUsablePair => Some(ErrorCode::VpFormatsNotSupported),
+            Self::Pair(_)
+            | Self::Unusable(Unusable::Unreadable(_) | Unusable::Fails(_))
+            | Self::Issuer(_)
+            | Self::Unanswerable(_) => Some(ErrorCode::AccessDenied),
+            Self::Prove(prove) => prove.error_code(),
+        }
+    }
+
     /// A stable identifier: `unknown_system`, `choice_option_unknown`,
     /// `not_a_nym_auth_query`, the pair refusal's, `no_usable_pair`, the tests', the
     /// admission's, the answer's or the prove error's own code.
@@ -174,6 +204,7 @@ impl Refusal {
             Self::Issuer(issuer) => issuer.code(),
             Self::Unanswerable(unanswerable) => unanswerable.code(),
             Self::Prove(prove) => prove.code(),
+            Self::Selection(selection) => selection.code(),
         }
     }
 }
@@ -279,9 +310,9 @@ impl Prepared {
 
     /// The pseudonym the rulebook's derivation gives for the session.
     #[must_use]
-    pub fn pseudonym(&self) -> &PseudonymValue {
+    pub fn pseudonym(&self) -> Option<&PseudonymValue> {
         match self {
-            Self::Config(prepared) => prepared.pseudonym(),
+            Self::Config(prepared) => Some(prepared.pseudonym()),
             Self::Native(prepared) => prepared.pseudonym(),
         }
     }
@@ -293,7 +324,7 @@ impl Prepared {
     /// [`ProveError`]: the signature does not verify (`device_binding`).
     pub fn job(
         &self,
-        device_signature: &siros_codec::signature::Signature,
+        device_signature: &crate::signature::Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         match self {
             Self::Config(prepared) => prepared.job(device_signature),
@@ -324,7 +355,7 @@ impl Prepared {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &siros_codec::signature::Signature,
+        device_signature: &crate::signature::Signature,
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<siros_zkp_req::ZkpPresentation, ProveError> {
         match self {
@@ -334,21 +365,158 @@ impl Prepared {
     }
 }
 
-/// The presentation of a credential's answer in a session — the full composition the wasm
-/// host drives: the **first option with a usable pair** for the system the host named, the
-/// attestation the seed opens, the statement in the session. The selection picks the chain
-/// that composes it (#198's cutover made the config-composed chain this default; the native
-/// plugin is the selectable example beside it).
-///
-/// The phases, in the order the selection composes them: the system's table row, the query
-/// the chain's catalogue reads, the pair over the verifier's advertised formats, the
-/// credential's tests, the admission against the query's authorities, the answer, the
-/// statement.
+/// A credential and the catalogue reading of the query it will answer. Reading first
+/// lets a host reject malformed requests before asking about trust or selecting a
+/// system. The same typed query drives proof preparation.
+pub struct Presentation<'a> {
+    credential: &'a Mdoc,
+    read: Read,
+}
+
+enum Read {
+    Config(Box<grammar::Query<NymAuthRulebook>>),
+    Native(NymAuthQuery),
+}
+
+impl<'a> Presentation<'a> {
+    /// Read the query under the rulebook for the credential's layout. Both shapes
+    /// handle v1. The native chain also handles nym_auth 0.7's layouts.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::OtherType`] for another credential type or [`Refusal::Rule`] for
+    /// a query that breaks the catalogue.
+    pub fn read(shape: Shape, credential: &'a Mdoc, query: ZkpReqQuery) -> Result<Self, Refusal> {
+        let read = match chain(shape, credential) {
+            Shape::Config => match grammar::Query::<NymAuthRulebook>::read(query)? {
+                grammar::Read::Query(read) => Read::Config(read),
+                grammar::Read::OtherType => return Err(Refusal::OtherType),
+            },
+            Shape::Native => match NymAuthQuery::from_query(query)? {
+                Catalogued::NymAuth(read) => Read::Native(read),
+                Catalogued::OtherType(_) => return Err(Refusal::OtherType),
+            },
+        };
+        Ok(Self { credential, read })
+    }
+
+    /// The query whose catalogue rules have passed.
+    #[must_use]
+    pub fn query(&self) -> &ZkpReqQuery {
+        match &self.read {
+            Read::Config(read) => read.query(),
+            Read::Native(read) => read.query(),
+        }
+    }
+
+    /// Choose a listed circuit that reads this credential and supports the selected
+    /// option. An age-only request cannot silently acquire a pseudonym.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`] if the option is unknown or no circuit pairs with it.
+    pub fn select(
+        &self,
+        formats: &ZkpFormats,
+        option: Option<usize>,
+    ) -> Result<NymAuthSystem, Refusal> {
+        if option.is_some_and(|index| index >= self.query().options().len()) {
+            return Err(Refusal::OptionUnknown);
+        }
+        match &self.read {
+            Read::Config(_) => select(self.credential, formats),
+            Read::Native(read) => {
+                let layout =
+                    Layout::of(self.credential).ok_or(Refusal::Unusable(Unusable::OtherDocType))?;
+                let listed = layout.select(formats)?;
+                if layout == Layout::V1Items {
+                    return Ok(listed);
+                }
+                read.options()
+                    .enumerate()
+                    .filter(|(index, _)| option.is_none_or(|selected| selected == *index))
+                    .find_map(|(_, candidate)| {
+                        layout
+                            .for_option(self.credential, formats, candidate, None)
+                            .ok()
+                    })
+                    .ok_or(Refusal::NoUsablePair)
+            }
+        }
+    }
+
+    /// Prepare the chosen option, or the first usable pair in verifier order if
+    /// the host delegates the choice. Never substitute another option for a choice.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`] for a failed pairing, credential test, admission, answer or statement.
+    #[allow(clippy::too_many_arguments)] // shared inputs of both rulebook implementations
+    pub fn prepare(
+        &self,
+        system: NymAuthSystem,
+        option: Option<usize>,
+        formats: &ZkpFormats,
+        issuer: &AdmittedIssuer,
+        seed: &crate::attestation::SecretSeed,
+        session: &Session,
+        now: DateTime,
+    ) -> Result<Prepared, Refusal> {
+        let date = now.date();
+        match &self.read {
+            Read::Config(read) => {
+                let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id())
+                    .ok_or(Refusal::UnknownSystem)?;
+                let pair = choose(read.options().map(|o| o.pair(formats, spec, date)), option)?;
+                let attestation = attest_config(read, self.credential, issuer, now)?;
+                let answer = ConfigAnswer::new(pair, attestation, seed)?;
+                let prepared = ConfigPrepared::<NymAuthRulebook>::in_session(answer, session)?;
+                Ok(Prepared::Config(Box::new(prepared)))
+            }
+            Read::Native(read) => {
+                let pair = choose(
+                    read.options().map(|o| o.pair(formats, system, date)),
+                    option,
+                )?;
+                let attestation = attest_native(read, self.credential, issuer, now)?;
+                let answer = NativeAnswer::new(pair, attestation, seed)?;
+                let prepared = presenter::Prepared::in_session(answer, session)?;
+                Ok(Prepared::Native(Box::new(prepared)))
+            }
+        }
+    }
+}
+
+/// A failed choice and a request without any usable option have different wire
+/// errors. Only return a pair authorized by the host.
+fn choose<P>(
+    pairs: impl Iterator<Item = Result<P, PairRefusal<Unsupported>>>,
+    chosen: Option<usize>,
+) -> Result<P, Refusal> {
+    let mut another = false;
+    let mut rejected = None;
+    for (index, pair) in pairs.enumerate() {
+        match pair {
+            Ok(pair) if chosen.is_none() || chosen == Some(index) => return Ok(pair),
+            Ok(_) => another = true,
+            Err(reason) if chosen == Some(index) => rejected = Some(reason),
+            Err(_) => {}
+        }
+    }
+    match (chosen, rejected) {
+        (Some(_), None) => Err(Refusal::OptionUnknown),
+        (_, Some(reason)) if another => Err(Refusal::Pair(reason)),
+        _ => Err(Refusal::NoUsablePair),
+    }
+}
+
+/// The first option with a usable pair for the system the host named. Use
+/// [`Presentation::read`] when admitting the issuer after reading the catalogue.
 ///
 /// # Errors
 ///
 /// [`Refusal`]: the first failing phase, either shape.
-#[allow(clippy::too_many_arguments)] // the flow's own fact set; the dispatch takes what the chains compose
+#[allow(clippy::too_many_arguments)] // the flow's own fact set
 pub fn present(
     shape: Shape,
     system: &SystemId,
@@ -360,50 +528,17 @@ pub fn present(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
-        Shape::Config => {
-            let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(system)
-                .ok_or(Refusal::UnknownSystem)?;
-            let read = read_config(query.clone())?;
-            let date = now.date();
-            let pair = read
-                .options()
-                .map(|option| option.pair(formats, spec, date))
-                .find_map(Result::ok)
-                .ok_or(Refusal::NoUsablePair)?;
-            let attestation = attest_config(&read, credential, issuer, now)?;
-            let answer = ConfigAnswer::new(pair, attestation, seed)?;
-            let prepared = ConfigPrepared::<NymAuthRulebook>::in_session(answer, session)?;
-            Ok(Prepared::Config(Box::new(prepared)))
-        }
-        Shape::Native => {
-            let system = NymAuthSystem::from_id(system).ok_or(Refusal::UnknownSystem)?;
-            let read = read_native(query.clone())?;
-            let date = now.date();
-            let pair = read
-                .options()
-                .map(|option| option.pair(formats, system, date))
-                .find_map(Result::ok)
-                .ok_or(Refusal::NoUsablePair)?;
-            let attestation = attest_native(&read, credential, issuer, now)?;
-            let answer = NativeAnswer::new(pair, attestation, seed)?;
-            let prepared = presenter::Prepared::in_session(answer, session)?;
-            Ok(Prepared::Native(Box::new(prepared)))
-        }
-    }
+    let system = NymAuthSystem::from_id(system).ok_or(Refusal::UnknownSystem)?;
+    Presentation::read(shape, credential, query.clone())?
+        .prepare(system, None, formats, issuer, seed, session, now)
 }
 
-/// The presentation of a **chosen option** — the native respond flow's composition (A2's
-/// phase 2): the matching layer picked the option at `option` and the `system` (one of the
-/// systems the wallet's host supplied); the selection picks the chain that composes the
-/// attestation, the pair, the answer and the statement in `session`. The config shape pairs
-/// through the systems table — the `SystemSpec` lookup of the choice's system, the matching
-/// policy #203 deferred to this port; the native shape pairs through the enum's own table.
+/// The presentation of the chosen option and system.
 ///
 /// # Errors
 ///
 /// [`Refusal`]: the first failing phase, either shape.
-#[allow(clippy::too_many_arguments)] // the flow's own fact set; the dispatch takes what the chains compose
+#[allow(clippy::too_many_arguments)] // the flow's own fact set
 pub fn prepare(
     shape: Shape,
     system: NymAuthSystem,
@@ -416,61 +551,37 @@ pub fn prepare(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
-        Shape::Config => {
-            let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id())
-                .ok_or(Refusal::UnknownSystem)?;
-            let read = read_config(query.clone())?;
-            let attestation = attest_config(&read, credential, issuer, now)?;
-            let date = now.date();
-            let option = nth_config(&read, option)?;
-            let pair = option.pair(formats, spec, date)?;
-            let answer = ConfigAnswer::new(pair, attestation, seed)?;
-            let prepared = ConfigPrepared::<NymAuthRulebook>::in_session(answer, session)?;
-            Ok(Prepared::Config(Box::new(prepared)))
-        }
-        Shape::Native => {
-            let read = read_native(query.clone())?;
-            let attestation = attest_native(&read, credential, issuer, now)?;
-            let date = now.date();
-            let option = nth_native(&read, option)?;
-            let pair = option.pair(formats, system, date)?;
-            let answer = NativeAnswer::new(pair, attestation, seed)?;
-            let prepared = presenter::Prepared::in_session(answer, session)?;
-            Ok(Prepared::Native(Box::new(prepared)))
-        }
+    Presentation::read(shape, credential, query.clone())?.prepare(
+        system,
+        Some(option),
+        formats,
+        issuer,
+        seed,
+        session,
+        now,
+    )
+}
+
+/// The chain that composes `credential`: the selected shape for the v1 items, and the native
+/// chain for nym_auth 0.7's layouts, which only it reads.
+fn chain(selected: Shape, credential: &Mdoc) -> Shape {
+    match Layout::of(credential) {
+        Some(Layout::DecoyDigest | Layout::Item) => Shape::Native,
+        Some(Layout::V1Items) | None => selected,
     }
 }
 
-/// The query as the config-driven chain reads it.
-fn read_config(query: ZkpReqQuery) -> Result<Box<grammar::Query<NymAuthRulebook>>, Refusal> {
-    match grammar::Query::<NymAuthRulebook>::read(query) {
-        Ok(grammar::Read::Query(query)) => Ok(query),
-        Ok(grammar::Read::OtherType) => Err(Refusal::OtherType),
-        Err(rule) => Err(Refusal::Rule(rule)),
-    }
-}
-
-/// The query as the native chain reads it.
-fn read_native(query: ZkpReqQuery) -> Result<NymAuthQuery, Refusal> {
-    match NymAuthQuery::from_query(query) {
-        Ok(Catalogued::NymAuth(query)) => Ok(query),
-        Ok(Catalogued::OtherType(_)) => Err(Refusal::OtherType),
-        Err(rule) => Err(Refusal::Rule(rule)),
-    }
-}
-
-/// The option at `index` of the config-driven chain's read query.
-fn nth_config<'q>(
-    read: &'q grammar::Query<NymAuthRulebook>,
-    index: usize,
-) -> Result<OptionView<'q, NymAuthRulebook>, Refusal> {
-    read.options().nth(index).ok_or(Refusal::OptionUnknown)
-}
-
-/// The option at `index` of the native chain's read query.
-fn nth_native<'q>(read: &'q NymAuthQuery, index: usize) -> Result<NymAuthOption<'q>, Refusal> {
-    read.options().nth(index).ok_or(Refusal::OptionUnknown)
+/// The system that proves over `credential` for the Verifier of `formats`: the first listed
+/// system that reads the credential's layout (nym_auth 0.7, "Systems"). The v1 items select
+/// the v1 systems, the decoy-digest layout the 0.7 system.
+///
+/// # Errors
+///
+/// [`Refusal::Unusable`] with `other_doc_type` for an mdoc that holds no nym_auth attestation,
+/// and [`Refusal::Selection`] when no listed system reads its layout.
+pub fn select(credential: &Mdoc, formats: &ZkpFormats) -> Result<NymAuthSystem, Refusal> {
+    let layout = Layout::of(credential).ok_or(Refusal::Unusable(Unusable::OtherDocType))?;
+    Ok(layout.select(formats)?)
 }
 
 /// The attestation of `credential` as the config-driven chain tests and admits it: the form,

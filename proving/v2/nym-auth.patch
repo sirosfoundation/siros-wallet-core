@@ -1,0 +1,442 @@
+diff --git a/rust/src/lib.rs b/rust/src/lib.rs
+--- a/rust/src/lib.rs
++++ b/rust/src/lib.rs
+@@ -12,8 +12,6 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+
+-#![deny(unreachable_pub)]
+-#![deny(unused_imports)]
+
+ /// Conditionally includes items when `feature = "compiler"` (or `test`) is active.
+ macro_rules! cfg_compiler {
+diff --git a/rust/src/mdoc/runtime/v2.rs b/rust/src/mdoc/runtime/v2.rs
+--- a/rust/src/mdoc/runtime/v2.rs
++++ b/rust/src/mdoc/runtime/v2.rs
+@@ -28,6 +28,8 @@
+ mod key;
+ #[cfg(any(test, feature = "prover", feature = "verifier"))]
+ mod link;
++#[cfg(any(test, feature = "prover", feature = "verifier"))]
++pub mod nym;
+ mod proto;
+ #[cfg(any(test, feature = "prover", feature = "verifier"))]
+ mod request;
+diff --git a/rust/src/mdoc/runtime/v2/inputs.rs b/rust/src/mdoc/runtime/v2/inputs.rs
+--- a/rust/src/mdoc/runtime/v2/inputs.rs
++++ b/rust/src/mdoc/runtime/v2/inputs.rs
+@@ -16,9 +16,9 @@
+
+ mod builder;
+ mod public;
+-pub(super) use public::PublicInputs;
++pub(super) use public::{push_input_sig, PublicInputs};
+
+ cfg_prover! {
+     mod private;
+-    pub(super) use private::{push_witness_hash, push_witness_sig};
++    pub(super) use private::{push_signature_pair, push_witness_hash, push_witness_sig, SignedDigest};
+ }
+diff --git a/rust/src/mdoc/runtime/v2/inputs/private.rs b/rust/src/mdoc/runtime/v2/inputs/private.rs
+--- a/rust/src/mdoc/runtime/v2/inputs/private.rs
++++ b/rust/src/mdoc/runtime/v2/inputs/private.rs
+@@ -264,6 +264,41 @@
+     request: &Request<'_>,
+     parsed: &ParsedMdoc<RuntimeNat<4>>,
+ ) -> Result<Vec<P256Element>, MdocProverErrorCode> {
++    push_signature_pair(
++        runtime_field,
++        q256,
++        secp256r1,
++        request.issuer_pk(),
++        SignedDigest {
++            digest: &parsed.issuer_sig_digest,
++            r: &parsed.issuer_sig_r,
++            s: &parsed.issuer_sig_s,
++        },
++        &parsed.device_pk,
++        SignedDigest {
++            digest: &parsed.device_sig_digest,
++            r: &parsed.device_sig_r,
++            s: &parsed.device_sig_s,
++        },
++    )
++}
++
++/// The native signature circuit is shared between mdoc and the nym_auth experiment.
++pub(in crate::mdoc::runtime::v2) struct SignedDigest<'a> {
++    pub digest: &'a RuntimeNat<4>,
++    pub r: &'a RuntimeNat<4>,
++    pub s: &'a RuntimeNat<4>,
++}
++
++pub(in crate::mdoc::runtime::v2) fn push_signature_pair(
++    runtime_field: &P256Field,
++    q256: &Q256Field,
++    secp256r1: &Secp256r1<P256Field>,
++    issuer_pk: &(P256Element, P256Element),
++    issuer: SignedDigest<'_>,
++    device_pk: &(RuntimeNat<4>, RuntimeNat<4>),
++    device: SignedDigest<'_>,
++) -> Result<Vec<P256Element>, MdocProverErrorCode> {
+     // A signature without a witness (an exceptional point of the affine
+     // layout) is a witness failure; one the circuit would reject is the
+     // circuit's own `GeneralFailure`, found here before any randomness.
+@@ -279,20 +314,16 @@
+             Err(MdocProverErrorCode::GeneralFailure)
+         }
+     };
+-    let (issuer_sig_given, issuer_sig_derived) = witness(
+-        request.issuer_pk(),
+-        &parsed.issuer_sig_digest,
+-        &parsed.issuer_sig_r,
+-        &parsed.issuer_sig_s,
+-    )?;
++    let (issuer_sig_given, issuer_sig_derived) =
++        witness(issuer_pk, issuer.digest, issuer.r, issuer.s)?;
+     let (device_sig_given, device_sig_derived) = witness(
+         &(
+-            runtime_field.reduce_nat(&parsed.device_pk.0),
+-            runtime_field.reduce_nat(&parsed.device_pk.1),
++            runtime_field.reduce_nat(&device_pk.0),
++            runtime_field.reduce_nat(&device_pk.1),
+         ),
+-        &parsed.device_sig_digest,
+-        &parsed.device_sig_r,
+-        &parsed.device_sig_s,
++        device.digest,
++        device.r,
++        device.s,
+     )?;
+
+     let mut builder = AssignmentBuilder::new(runtime_field);
+@@ -305,13 +336,13 @@
+
+     // 1. issuer_sig_digest
+     at(builder.buffer.len(), &layout::sig::ISSUER_DIGEST)?;
+-    builder.push_nat_256_bits(&parsed.issuer_sig_digest);
++    builder.push_nat_256_bits(issuer.digest);
+
+     // 2. device_pk
+     at(builder.buffer.len(), &layout::sig::DEVICE_X)?;
+-    builder.push_nat_256_bits(&parsed.device_pk.0);
++    builder.push_nat_256_bits(&device_pk.0);
+     at(builder.buffer.len(), &layout::sig::DEVICE_Y)?;
+-    builder.push_nat_256_bits(&parsed.device_pk.1);
++    builder.push_nat_256_bits(&device_pk.1);
+     at(
+         builder.buffer.len(),
+         &(layout::SHARED_BITS..layout::SHARED_BITS),
+diff --git a/rust/src/mdoc/runtime/v2/inputs/public.rs b/rust/src/mdoc/runtime/v2/inputs/public.rs
+--- a/rust/src/mdoc/runtime/v2/inputs/public.rs
++++ b/rust/src/mdoc/runtime/v2/inputs/public.rs
+@@ -140,7 +140,7 @@
+     builder.buffer
+ }
+
+-fn push_input_sig<N: Nat<4>>(
++pub(in crate::mdoc::runtime::v2) fn push_input_sig<N: Nat<4>>(
+     p256: &P256Field,
+     issuer_pk: &(P256Element, P256Element),
+     device_sig_e: &N,
+diff --git a/rust/src/mdoc/runtime/v2/nym.rs b/rust/src/mdoc/runtime/v2/nym.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/src/mdoc/runtime/v2/nym.rs
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: Apache-2.0
++//! Experimental nym_auth item proof using the Longfellow v2 joint commitment.
++//!
++//! The application must supply its trusted, pinned *uncompressed* LFA2 bytes.
++//! Internal circuit-ID checks detect corruption but do not grant trust to an
++//! archive chosen by a peer. Both parties derive the full public input vector
++//! locally, including the session-bound device digest and, where requested,
++//! the pseudonym.
++use sha2::{Digest, Sha256};
++
++use super::{archive::circuit_entries, inputs::push_input_sig, ZkSpecStruct, MDOC_JOINT_PROFILE};
++use crate::{
++    core::{
++        algebra::{Nat, SerializableField},
++        proto::v2::{archive, limits::MAX_ARCHIVE_BYTES, Circuit, CircuitReader},
++    },
++    mdoc::proto::layout,
++    runtime::{
++        algebra::{
++            gf2_128::Gf2_128Field,
++            p256::{P256Element, P256Field},
++            RuntimeNat,
++        },
++        v2::{
++            proto::tags::Tag,
++            transcript::{Encoder, Message, SetupMessage},
++        },
++    },
++};
++
++cfg_prover! { mod prover; pub use prover::{prove, Private}; }
++cfg_verifier! { mod verifier; pub use verifier::verify; }
++
++/// Public inputs. Coordinates are canonical 32-byte big-endian integers.
++pub struct Public {
++    /// Trusted issuer key, x followed by y.
++    pub issuer: [u8; 64],
++    /// SHA-256 digest of the bytes signed by the device in this session.
++    pub e2: [u8; 32],
++    /// Public bits of the nym_auth hash circuit in allocation order.
++    pub hash: Vec<bool>,
++}
++
++struct Identity([u8; 32], u32);
++
++impl Message for Identity {
++    const TAG: Tag = Tag::MdocStatement;
++
++    fn encode(&self, encoder: &mut Encoder<'_>) {
++        // The composition separately absorbs the circuit identities, layouts,
++        // protocol geometry and each complete public vector before commitment.
++        encoder.bytes(match self.1 {
++            0x7002 => b"siros/nym_auth/0.7/item/longfellow-v2/experiment/1",
++            0x7003 => b"siros/nym_auth/0.7/compact/longfellow-v2/experiment/1",
++            0x7004 => b"siros/nym_auth/0.7/item-age/longfellow-v2/experiment/1",
++            0x7005 => b"siros/nym_auth/0.7/compact-age/longfellow-v2/experiment/1",
++            _ => b"siros/nym_auth/joint-adapter/experiment/1",
++        });
++        encoder.bytes(&self.0);
++    }
++}
++
++impl SetupMessage for Identity {}
++
++fn coordinates(field: &P256Field, point: &[u8; 64]) -> Result<(P256Element, P256Element), String> {
++    let coordinate = |source: &[u8]| {
++        let le: [u8; 32] = std::array::from_fn(|i| source[31 - i]);
++        field.bytes_to_element(&le)
++    };
++    Ok((coordinate(&point[..32])?, coordinate(&point[32..])?))
++}
++
++struct Instance {
++    identity: Identity,
++    spec: ZkSpecStruct,
++    hash: Circuit<Gf2_128Field>,
++    signature: Circuit<P256Field>,
++    signature_public: Vec<P256Element>,
++}
++
++impl Instance {
++    fn load(
++        bytes: &[u8],
++        public: &Public,
++        gf: &Gf2_128Field,
++        p256: &P256Field,
++    ) -> Result<Self, String> {
++        if bytes.len() > MAX_ARCHIVE_BYTES {
++            return Err("nym_auth archive exceeds limit".into());
++        }
++        let issuer = coordinates(p256, &public.issuer)?;
++        let payload = archive::from_bytes(bytes)?;
++        let (sig_entry, hash_entry) = circuit_entries(&payload, None)?;
++        let (signature, sig_tail) = CircuitReader::new(p256).from_bytes(&sig_entry.payload)?;
++        let (hash, hash_tail) = CircuitReader::new(gf).from_bytes(&hash_entry.payload)?;
++        if !sig_tail.is_empty()
++            || !hash_tail.is_empty()
++            || signature.id != sig_entry.circuit_id
++            || hash.id != hash_entry.circuit_id
++        {
++            return Err("nym_auth circuit identity or length mismatch".into());
++        }
++        if signature.raw.npublic_input != layout::public::SIGNATURE
++            || hash.raw.npublic_input != public.hash.len()
++        {
++            return Err("nym_auth circuit public input count mismatch".into());
++        }
++        Ok(Self {
++            identity: Identity(Sha256::digest(bytes).into(), payload.circuit_version),
++            spec: ZkSpecStruct {
++                combined_hash: payload.combined_id,
++                version: payload.circuit_version as usize,
++                num_attributes: if matches!(payload.circuit_version, 0x7004 | 0x7005) {
++                    1
++                } else {
++                    2
++                },
++                polygero: MDOC_JOINT_PROFILE,
++            },
++            hash,
++            signature,
++            signature_public: push_input_sig(
++                p256,
++                &issuer,
++                &RuntimeNat::<4>::from_bytes_be(&public.e2),
++            ),
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/rust/src/mdoc/runtime/v2/nym/prover.rs b/rust/src/mdoc/runtime/v2/nym/prover.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/src/mdoc/runtime/v2/nym/prover.rs
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: Apache-2.0
++use super::{coordinates, Instance, Public};
++use crate::{
++    core::algebra::{ec::Curve, Nat},
++    mdoc::{
++        proto::layout,
++        v2::{
++            domains::with_domains,
++            inputs::{push_signature_pair, SignedDigest},
++            link,
++            proto::MdocProof,
++        },
++    },
++    runtime::{
++        algebra::{
++            gf2_128::Gf2_128Field, p256::P256Field, q256::Q256Field, secp256r1::Secp256r1,
++            RuntimeNat,
++        },
++        random::SecureRandomEngine,
++        v2::transcript::Opened,
++    },
++};
++
++/// Prover inputs. Coordinates, digests and signature components are big-endian.
++pub struct Private {
++    /// Device public key x || y.
++    pub device: [u8; 64],
++    /// Issuer signature r || s.
++    pub issuer_sig: [u8; 64],
++    /// Device signature r || s.
++    pub device_sig: [u8; 64],
++    /// SHA-256 of the issuer's Sig_structure.
++    pub digest: [u8; 32],
++}
++
++fn pair(bytes: &[u8; 64]) -> (RuntimeNat<4>, RuntimeNat<4>) {
++    (
++        RuntimeNat::from_bytes_be(&bytes[..32]),
++        RuntimeNat::from_bytes_be(&bytes[32..]),
++    )
++}
++
++/// Check the expected assignment order before committing. The joint proof
++/// independently enforces the shared bits via its storage map and adapter.
++fn matches_shared(hash: &[bool], private: &Private) -> bool {
++    let Some(prefix) = hash.get(..layout::SHARED_BITS) else {
++        return false;
++    };
++    let values = [
++        private.digest.as_slice(),
++        &private.device[..32],
++        &private.device[32..],
++    ];
++    let mut different = false;
++    for (&bit, expected) in prefix.iter().zip(values.into_iter().flat_map(|bytes| {
++        bytes
++            .iter()
++            .rev()
++            .flat_map(|byte| (0..8).map(move |i| (byte >> i) & 1 != 0))
++    })) {
++        different |= bit ^ expected;
++    }
++    !different
++}
++
++/// Prove using a locally pinned archive and independent private randomness.
++pub fn prove(
++    archive: &[u8],
++    public: &Public,
++    private: &Private,
++    hash_witness: Vec<bool>,
++) -> Result<Vec<u8>, String> {
++    let gf = Gf2_128Field::new();
++    let p256 = P256Field::new();
++    let instance = Instance::load(archive, public, &gf, &p256)?;
++    if instance.hash.raw.ninput.checked_sub(public.hash.len()) != Some(hash_witness.len())
++        || !matches_shared(&hash_witness, private)
++    {
++        return Err("invalid nym_auth witness layout".into());
++    }
++    let curve = Secp256r1::new(&p256);
++    let issuer_key = coordinates(&p256, &public.issuer)?;
++    // Reject noncanonical coordinates before the signature encoder reduces them.
++    coordinates(&p256, &private.device)?;
++    let (ir, is) = pair(&private.issuer_sig);
++    let (dr, ds) = pair(&private.device_sig);
++    let zero = RuntimeNat::from_u64(0);
++    let n = curve.order();
++    if [&ir, &is, &dr, &ds].iter().any(|&v| v == &zero || v >= &n) {
++        return Err("invalid signature scalar".into());
++    }
++    let signature_witness = push_signature_pair(
++        &p256,
++        &Q256Field::new(),
++        &curve,
++        &issuer_key,
++        SignedDigest {
++            digest: &RuntimeNat::from_bytes_be(&private.digest),
++            r: &ir,
++            s: &is,
++        },
++        &pair(&private.device),
++        SignedDigest {
++            digest: &RuntimeNat::from_bytes_be(&public.e2),
++            r: &dr,
++            s: &ds,
++        },
++    )
++    .map_err(|_| "invalid nym_auth signature witness")?;
++    with_domains(&gf, &p256, |domains| {
++        let composition =
++            link::composition(&instance.spec, &instance.signature, &instance.hash, domains)?;
++        let statement =
++            composition.statement(instance.identity, &public.hash, &instance.signature_public)?;
++        let (body, transcript) = link::Statement::prove(
++            Opened::new(&statement),
++            hash_witness,
++            signature_witness,
++            &mut SecureRandomEngine::new(),
++        )
++        .map_err(|_| "unsatisfied nym_auth proof")?;
++        MdocProof { body }
++            .write(statement.geometry(), &gf, &p256, transcript)
++            .map(|encoded| encoded.into_bytes())
++    })
++}
+diff --git a/rust/src/mdoc/runtime/v2/nym/verifier.rs b/rust/src/mdoc/runtime/v2/nym/verifier.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/src/mdoc/runtime/v2/nym/verifier.rs
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: Apache-2.0
++use super::{Instance, Public};
++use crate::{
++    mdoc::v2::{domains::with_domains, link, proto::MdocProof},
++    runtime::{
++        algebra::{gf2_128::Gf2_128Field, p256::P256Field},
++        v2::transcript::Opened,
++    },
++};
++
++/// Verify against the expected public inputs and a locally pinned archive.
++pub fn verify(archive: &[u8], public: &Public, proof: &[u8]) -> Result<(), String> {
++    let gf = Gf2_128Field::new();
++    let p256 = P256Field::new();
++    let instance = Instance::load(archive, public, &gf, &p256)?;
++    with_domains(&gf, &p256, |domains| {
++        let composition =
++            link::composition(&instance.spec, &instance.signature, &instance.hash, domains)?;
++        let statement =
++            composition.statement(instance.identity, &public.hash, &instance.signature_public)?;
++        let mut session = Opened::new(&statement);
++        let decoded = MdocProof::read(proof, &session.geometry(), &gf, &p256)?;
++        link::Statement::reduce_and_authenticate(session, decoded)?
++            .check_seal()
++            .map(|_| ())
++            .map_err(|_| "invalid nym_auth proof seal".into())
++    })
++}

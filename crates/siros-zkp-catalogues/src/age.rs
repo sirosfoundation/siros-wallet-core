@@ -1,8 +1,9 @@
 //! `age_check`'s `range` and its bounds E and C (nym_auth catalogue, `age_check`).
 
 use std::cmp::Ordering;
+use std::fmt;
 
-use siros_codec::date::{is_leap, Date};
+use crate::date::{is_leap, Date};
 
 /// An age in whole years: `1*DIGIT`, any base-10 integer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -29,6 +30,13 @@ impl Age {
     }
 }
 
+/// The age as `range` writes it, without leading zeros.
+impl fmt::Display for Age {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.digits)
+    }
+}
+
 impl Ord for Age {
     fn cmp(&self, other: &Self) -> Ordering {
         self.digits
@@ -44,16 +52,79 @@ impl PartialOrd for Age {
     }
 }
 
-/// A parsed `range`.
+/// An inclusive interval with at least one endpoint. An age check can
+/// constrain age in years or date of birth (nym_auth, `age_check`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AgeRange {
-    /// `A-B`: age A to B, A at most B.
-    Between(Age, Age),
-    /// `A+`: age A or more.
-    AtLeast(Age),
-    /// `B-`: age B or less.
-    AtMost(Age),
+pub enum Interval<T> {
+    /// Both endpoints, in ascending order.
+    Between(Endpoints<T>),
+    /// An inclusive lower bound.
+    AtLeast(T),
+    /// An inclusive upper bound.
+    AtMost(T),
 }
+
+/// A pair whose lower endpoint never exceeds its upper endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Endpoints<T> {
+    lower: T,
+    upper: T,
+}
+
+impl<T> Endpoints<T> {
+    /// Inclusive lower endpoint.
+    pub fn lower(&self) -> &T {
+        &self.lower
+    }
+    /// Inclusive upper endpoint.
+    pub fn upper(&self) -> &T {
+        &self.upper
+    }
+}
+
+impl<T> Interval<T> {
+    /// Inclusive lower endpoint, if present.
+    pub fn lower(&self) -> Option<&T> {
+        match self {
+            Self::Between(pair) => Some(pair.lower()),
+            Self::AtLeast(value) => Some(value),
+            Self::AtMost(_) => None,
+        }
+    }
+
+    /// Inclusive upper endpoint, if present.
+    pub fn upper(&self) -> Option<&T> {
+        match self {
+            Self::Between(pair) => Some(pair.upper()),
+            Self::AtLeast(_) => None,
+            Self::AtMost(value) => Some(value),
+        }
+    }
+}
+
+impl<T: Ord> Interval<T> {
+    pub(crate) fn from_bounds(
+        lower: Option<T>,
+        upper: Option<T>,
+    ) -> Result<Option<Self>, RangeError> {
+        match (lower, upper) {
+            (Some(from), Some(until)) => Self::between(from, until)
+                .map(Some)
+                .ok_or(RangeError::Inverted),
+            (Some(from), None) => Ok(Some(Self::AtLeast(from))),
+            (None, Some(until)) => Ok(Some(Self::AtMost(until))),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Form a closed interval, rejecting an inverted pair.
+    pub fn between(lower: T, upper: T) -> Option<Self> {
+        (lower <= upper).then_some(Self::Between(Endpoints { lower, upper }))
+    }
+}
+
+/// A parsed age in years, such as `18+`, `21-` or `18-21`.
+pub type AgeRange = Interval<Age>;
 
 /// Why a `range` is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -86,27 +157,14 @@ impl AgeRange {
             Age::parse(a).ok_or(RangeError::Syntax)?,
             Age::parse(b).ok_or(RangeError::Syntax)?,
         );
-        if a > b {
-            return Err(RangeError::Inverted);
-        }
-        Ok(Self::Between(a, b))
+        Self::between(a, b).ok_or(RangeError::Inverted)
     }
 
     /// E and C at the date `d`, the UTC date of the proof time.
     pub fn bounds(&self, d: Date) -> Bounds {
-        match self {
-            Self::Between(a, b) => Bounds {
-                earliest: Some(earliest(d, b)),
-                cutoff: Some(cutoff(d, a)),
-            },
-            Self::AtLeast(a) => Bounds {
-                earliest: None,
-                cutoff: Some(cutoff(d, a)),
-            },
-            Self::AtMost(b) => Bounds {
-                earliest: Some(earliest(d, b)),
-                cutoff: None,
-            },
+        Bounds {
+            earliest: self.upper().map(|age| earliest(d, age)),
+            cutoff: self.lower().map(|age| cutoff(d, age)),
         }
     }
 }
@@ -125,34 +183,53 @@ pub enum Bound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
     /// E, the earliest birth date.
-    pub earliest: Option<Bound>,
+    earliest: Option<Bound>,
     /// C, the latest birth date.
-    pub cutoff: Option<Bound>,
+    cutoff: Option<Bound>,
 }
 
 /// A bound more than `u64::MAX` years before the proof date: no system encodes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Unencodable;
 
+impl From<&Interval<Date>> for Bounds {
+    fn from(dates: &Interval<Date>) -> Self {
+        Self {
+            earliest: dates.lower().copied().map(Bound::Date),
+            cutoff: dates.upper().copied().map(Bound::Date),
+        }
+    }
+}
+
 impl Bounds {
+    /// Earliest permitted birth date.
+    pub fn earliest(&self) -> Option<Bound> {
+        self.earliest
+    }
+
+    /// Latest permitted birth date.
+    pub fn cutoff(&self) -> Option<Bound> {
+        self.cutoff
+    }
+
     /// The bounds of an option without `age_check`: none.
     pub const WIDEST: Self = Self {
         earliest: None,
         cutoff: None,
     };
 
-    /// E and C as calendar dates; `None` for a range without that bound.
+    /// The calendar interval, or `None` when the request has no age check.
     ///
     /// # Errors
     ///
     /// [`Unencodable`] for a bound no system encodes.
-    pub fn dates(&self) -> Result<(Option<Date>, Option<Date>), Unencodable> {
+    pub fn dates(&self) -> Result<Option<Interval<Date>>, Unencodable> {
         let date = |bound: Option<Bound>| match bound {
             None => Ok(None),
             Some(Bound::Date(d)) => Ok(Some(d)),
             Some(Bound::Unencodable) => Err(Unencodable),
         };
-        Ok((date(self.earliest)?, date(self.cutoff)?))
+        Interval::from_bounds(date(self.earliest)?, date(self.cutoff)?).map_err(|_| Unencodable)
     }
 
     /// Whether `birth_date` lies in `[E, C]`.

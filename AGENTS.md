@@ -2,20 +2,25 @@
 
 ## Scope and invariants
 
-This workspace holds the Rust wallet core: the presentation-side crates ported
-from siros-dc-matcher PRs #54/#55, and the planned WMP engine core. Keep changes
-small and protocol-specific.
+This workspace holds the Rust wallet core: the presentation core and the WMP
+engine core. Keep changes small and protocol-specific.
 
-- **`docs/wallet-core-architecture.md` is the contract** for the presentation
-  crates: responsibilities, requirements (A/K/D/M/N/P/Q/S/T/TR/W rules), the
-  layer table and the boundary contracts. Read it before touching a crate; when
-  a change contradicts it, fix the document in the same pull request or raise
-  it with the owner.
+- **`docs/wallet-core-design.md` is the contract** of the presentation core's
+  crates: who owns what, the signatures, the rules, the acceptance gates and the
+  decisions. Read it before touching a crate; when a change contradicts it, fix
+  the document in the same pull request or raise it with the owner.
+- **The core is modular** (decision 20). Each mechanism a specification leaves
+  open is an extension point: its inputs are core-made, the core checks its
+  outputs, and the core's own cases implement it as peers. A build compiles
+  what it uses: each mechanism sits behind a feature the crates that use it
+  turn on (design §4.11), a feature adds items and changes no signature, and a
+  plug-in gates its phase 2 on its own `resolve`. A new feature or dependency
+  edge updates `xtask/builds.json`. The core names no plug-in.
 - **Logic lives in the core.** Every rule about requests, credentials, matching,
   disclosure, proof choice, transaction data, display content and response
   construction has its only implementation here. Platforms must not keep a copy.
 - **The core is pure and offline.** No networking, storage, clock, randomness or
-  key operations inside; effects in, results out (R-G2). Every error carries a
+  key operations inside; effects in, results out. Every error carries a
   stable code.
 - **`zkp_req` is protocol; nym_auth is a credential capability.**
   `siros-zkp-req` extends DCQL so a verifier can state a zero-knowledge
@@ -46,21 +51,23 @@ small and protocol-specific.
   `scripts/check_panic_sites.py`.
 - **Multipaz is an oracle only.** See CONTRIBUTING.md §Provenance before
   writing matching code: no Apache-2.0 expression enters this tree.
-- **The engine crates are stubs.** Do not start them; the spike is gated on the
-  PR 163 rework landing on go-wallet-backend `main` (go-wmp v0.13.0 has
-  shipped). Library evaluation, spec verification and the UniFFI async
-  smoke test can proceed — see `docs/engine-spec.md` and the implementation
-  plan.
-- **Trust decisions.** The presentation core resolves `trusted_authorities`
-  locally (TR1–TR5); the engine core evaluates issuer and verifier trust through
-  the PDP. Keep both: the `Pdp` seam is shaped so a local evaluator can plug in
-  without a redesign.
+- **The engine performs the core's effects.** It keeps its runtime, ports and
+  transport; every OpenID4VP rule is the core's.
+- **Trust decisions.** The core matches `trusted_authorities` against
+  registered facts, which siros-trust computes locally at registration. A
+  Verifier's trust is an AuthZEN evaluation the caller answers.
 
 ## Tests
 
 - **Tests live outside the source files**, in each crate's `tests/` directory,
   and check the crate through its public API: no `#[test]` or `#[cfg(test)]`
   under `src/`, and no visibility widened for a test.
+- **A crate's `test-util` feature holds doubles of the extension points the
+  crate defines, written with its public API alone.** No constructor sits behind
+  `test-util`: tests reach restricted values through
+  `crates/siros-testkit/src/probe.rs`. `cargo xtask layout` refuses an inherent
+  `impl` of a type outside the gate, any item that makes a value of a type with
+  private fields, and a free `pub fn`, a `pub const` or a `pub static`.
 - **Every test enforces a source of truth outside the code it tests**: a
   specification, published vectors, an independent implementation, or a
   property that must hold. Delete a test whose expected value comes from the
@@ -90,14 +97,25 @@ small and protocol-specific.
 ## Wording
 
 - **The core gets no say on what gets said.** A crate ships no End-User text in
-  any language. It declares its messages (keys, typed arguments, the situation
-  each reports), and the wallet implementation provides every text. `#[error]`
-  templates stay English, for logs and the Verifier's `error_description`.
+  any language. It declares its errors (`#[derive(Explain)]`) and its statements
+  (`#[derive(Message)]`): each an id under the crate's one `scope!` and named
+  arguments, each argument's value its `Display`, with a doc comment naming the
+  situation it reports and its arguments. The wallet's MessageFormat 2 sources
+  give every text, and the wallet's test of `Context::check` (siros-i18n's
+  `check` feature) proves them complete. `#[error]` templates stay English, for
+  logs and the Verifier's `error_description`.
+- **An id is stable.** A message whose meaning changes takes a new id.
+- **A secret stays out of every message.** A secret type implements no
+  `Display`, so the derive cannot take it as an argument (E0277).
+- **The test app words every statement.** A new statement takes its English
+  and German text in siros-testkit's `locales/`: siros-integration's `texts.rs`
+  refuses a statement the test app does not word. The test words each error
+  row itself.
 
 ## Read first
 
-- `docs/wallet-core-architecture.md` — the contract, especially §3
-  (cross-cutting requirements), §4 (components) and §5 (boundary contracts).
+- `docs/wallet-core-design.md` — the contract, especially §4 (design), §8
+  (acceptance gates) and §10 (the repository).
 - `docs/engine-spec.md` — the WMP engine specification and spike plan.
 - `docs/zkp_req_core.md`, `docs/zkp_req_request.md`, `docs/zkp_req_response.md`
   — the `zkp_req` specifications.
@@ -109,12 +127,21 @@ Run all checks before committing:
 
 ```sh
 cargo fmt --all -- --check
+cargo xtask layout
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --lib --no-default-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --all-features
 cargo test --locked --workspace --all-features
-python3 scripts/check_panic_sites.py Cargo.toml
+cargo test --locked -p siros-paso -p siros-ts12 --no-default-features
+python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
+cargo metadata --locked --format-version 1 --manifest-path proving/Cargo.toml > /dev/null
+cargo xtask builds
+cargo xtask alone
 ```
 
-Rust 1.94 is the floor of every crate; the `msrv` CI job checks it.
+Rust 1.89 is the workspace's floor. A crate's manifest may raise its own floor,
+as wmp-mls does. The `msrv` CI job checks each crate on its floor, and each
+`mls` feature on wmp-mls's floor.
 The toolchain itself is pinned exactly in `rust-toolchain.toml`.
 
 ## Working rules
