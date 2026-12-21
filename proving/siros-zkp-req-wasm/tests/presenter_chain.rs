@@ -413,7 +413,6 @@ pub fn the_two_entries_are_the_one_config_composed_path() {
 #[ignore = "a real Longfellow proof: run with --release after proving/scripts/fetch-artifacts.sh"]
 pub fn assembles_answer_passes_through_vp_token_json_unchanged() {
     use serde_json::json;
-    use wasm_bindgen::JsValue;
 
     let query = query(Some("18+"), true);
     let data = issue(
@@ -445,13 +444,74 @@ pub fn assembles_answer_passes_through_vp_token_json_unchanged() {
     provers.load_longfellow(circuits).expect("the prover loads");
     let output = provers.prove_job(&job).expect("the proof");
     let presentation = presenter.assemble(&output).expect("the presentation");
+    assert!(siros_zkp_req::ZkpPresentation::decode(&presentation).is_err());
+    assert_token_preserves(&presentation);
+}
+
+#[cfg(feature = "v2")]
+#[wasm_bindgen_test]
+#[ignore = "a real Longfellow v2 proof: run with --release --features v2"]
+pub fn standalone_v2_uses_the_wallet_envelope() {
+    use siros_zkp_catalogues::testing::v07::{vectors, Channel07};
+    use siros_zkp_req_wasm::{load_prover, ZkpPresenter, ZkpProvers};
+
+    let [first, ..] = vectors();
+    let fixture = first.age_only();
+    let session = fixture.session(Channel07::Redirect);
+    let input = serde_json::json!({
+        "query": fixture.query(None).to_string(),
+        "clientMetadata": fixture.client_metadata().to_string(),
+        "credential": fixture.data(),
+        "seed": fixture.secret_seed(),
+        "handover": handover_of(&session),
+        "verifierIdForm": "x509_san_dns",
+        "verifierId": session.verifier_id.as_str(),
+    });
+    let input = js_sys::JSON::parse(&input.to_string()).unwrap();
+
+    // Keep the vector within its validity period while preparing.
+    let clock = js_sys::Function::new_with_args(
+        "ms",
+        "const now = Date.now; Date.now = () => ms; return () => { Date.now = now; };",
+    );
+    let restore = js_sys::Function::from(
+        clock
+            .call1(
+                &wasm_bindgen::JsValue::NULL,
+                &((fixture.proof_time().unix() * 1000) as f64).into(),
+            )
+            .unwrap(),
+    );
+    let presenter = ZkpPresenter::prepare(input);
+    restore.call0(&wasm_bindgen::JsValue::NULL).unwrap();
+    let presenter = presenter.unwrap();
+    assert_eq!(presenter.system(), fixture.system().id().as_str());
+    let signature = fixture.device_signature(Channel07::Redirect);
+    let job = presenter.job(signature.as_bytes().to_vec()).unwrap();
+    let circuits =
+        include_bytes!("../../artifacts/longfellow-v2/nym_auth_mdoc_v2_compact_age.lfa2.zst");
+    let mut provers = ZkpProvers::new();
+    provers.add(load_prover(&presenter.system(), circuits).unwrap());
+    let answer = presenter
+        .assemble(&provers.prove_job(&job).unwrap())
+        .unwrap();
+    let decoded = siros_zkp_req::ZkpPresentation::decode(&answer).unwrap();
+    assert_eq!(decoded.system_id, fixture.system().id());
+    assert!(fixture.system().runs_on(&decoded.proof_backend));
+    siros_zkp_req::presentation::ProofEnvelope::decode(&decoded.proof).unwrap();
+    assert_token_preserves(&answer);
+}
+
+fn assert_token_preserves(presentation: &[u8]) {
+    use serde_json::json;
+    use wasm_bindgen::JsValue;
 
     let entry = js_sys::Object::new();
     js_sys::Reflect::set(&entry, &"query_id".into(), &"nym".into()).expect("set query_id");
     js_sys::Reflect::set(
         &entry,
         &"presentations".into(),
-        &js_sys::Array::of1(&js_sys::Uint8Array::from(presentation.as_slice())),
+        &js_sys::Array::of1(&js_sys::Uint8Array::from(presentation)),
     )
     .expect("set presentations");
     let token = siros_zkp_req_wasm::vp_token_json(js_sys::Array::of1(&entry).into())
@@ -462,10 +522,7 @@ pub fn assembles_answer_passes_through_vp_token_json_unchanged() {
         "return Buffer.from(bytes).toString('base64url');",
     );
     let expected = base64url
-        .call1(
-            &JsValue::NULL,
-            &js_sys::Uint8Array::from(presentation.as_slice()),
-        )
+        .call1(&JsValue::NULL, &js_sys::Uint8Array::from(presentation))
         .expect("Buffer encodes")
         .as_string()
         .expect("a string");

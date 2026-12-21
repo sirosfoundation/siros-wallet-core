@@ -464,12 +464,11 @@ struct JsVpTokenEntry {
     presentations: Vec<ByteBuf>,
 }
 
-/// A presentation in the shape of the nym_auth rulebook's PR #12 (decision O7), which
-/// [`ZkpPresenter::assemble`] writes. It holds the bytes as read, which the `vp_token` carries.
+/// The exact bytes from [`ZkpPresenter::assemble`], checked before packing the token.
 struct RulebookPresentation(Vec<u8>);
 
 impl RulebookPresentation {
-    /// Reads `bytes` as one CBOR map of these members, each once:
+    /// Reads a standard v2 presentation or a v1 map of these members, each once:
     /// - `system_id`, a text;
     /// - `proof`, a byte string;
     /// - `issuer_key_set`, an array of one or more byte strings;
@@ -484,6 +483,22 @@ impl RulebookPresentation {
         let item = siros_zkp_req::read_item(&bytes).map_err(|_| host("presentation_not_cbor"))?;
         let member = || host("presentation_member");
         let entries = item.as_map().ok_or_else(member)?;
+        let system = entries.iter().find_map(|(key, value)| {
+            (key.as_text() == Some("system_id"))
+                .then(|| value.as_text())
+                .flatten()
+        });
+        if let Some(system) = system
+            .and_then(|id| system_of(id).ok())
+            .filter(|s| s.experimental())
+        {
+            let presentation =
+                siros_zkp_req::ZkpPresentation::decode(&bytes).map_err(|_| member())?;
+            if !system.runs_on(&presentation.proof_backend) {
+                return Err(member());
+            }
+            return Ok(Self(bytes));
+        }
         let mut read = Vec::with_capacity(entries.len());
         for (key, value) in entries {
             let name = key.as_text().ok_or_else(member)?;

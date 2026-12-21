@@ -243,20 +243,13 @@ impl ZkpPresenter {
         Ok(JsProofJob(job))
     }
 
-    /// The assembled presentation (CBOR) — the `vp_token`'s value, from
-    /// the prover's output. The nym_auth rulebook v0.4's
-    /// `ZkpPresentation` (nym_auth_rulebook.md, the Presentation
-    /// section's CDDL): `system_id`, `proof` as the proof system's raw
-    /// bytes, `issuer_key_set`, `? proof_time`, `results` — the shape
-    /// the deployed verifier's parser and the native SDK presenters
-    /// speak (found live in the realeyes demo: the draft-0.1 envelope
-    /// this crate used to emit carries `proof_backend`, an unknown
-    /// member the verifier refuses). The prover still produces the
-    /// draft-0.1 `ProofEnvelope` internally; this boundary promotes its
-    /// `inputs` to the rulebook's top level. The rest of the draft-0.1
-    /// lineage on this side (the typed `ZkpPresentation`, the
-    /// catalogues' verifier-side parser) is the zkp owners' alignment
-    /// follow-up. `vpTokenJson` takes these bytes unchanged.
+    /// Encodes the presentation for the selected system. Longfellow v2 uses
+    /// the wallet's standard envelope, including the backend and selected
+    /// request set. The v1 verifier expects flattened rulebook 0.4 members.
+    ///
+    /// # Errors
+    ///
+    /// Returns the presenter's refusal if the proof cannot be assembled or encoded.
     #[wasm_bindgen(js_name = assemble)]
     pub fn assemble(&self, output: &JsProofOutput) -> Result<Vec<u8>, JsValue> {
         use siros_zkp_req::presentation::ProofEnvelope;
@@ -265,7 +258,13 @@ impl ZkpPresenter {
             .prepared
             .assemble(&output.0)
             .map_err(|e| host(e.code()))?;
-        // Decode the envelope to promote the verifier's top-level members.
+        if self.prepared.statement().system().experimental() {
+            return presentation
+                .encode()
+                .map_err(|_| host("presentation_encode"));
+        }
+
+        // The v1 wire format promotes selected envelope members to the top level.
         let envelope =
             ProofEnvelope::decode(&presentation.proof).map_err(|_| host("envelope_decode"))?;
         let mut members: Vec<(Cbor, Cbor)> = vec![
