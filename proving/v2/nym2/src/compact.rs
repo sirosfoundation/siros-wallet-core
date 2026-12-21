@@ -72,11 +72,11 @@ pub fn prove_compact(
     let raw = unpack(archive, COMPACT_PIN)?;
     let public = public.public()?;
     let (private, witness) = private.encode(680)?;
-    nym::prove(&raw, &public, &private, witness)
+    nym::prove(raw, &public, &private, witness)
 }
 
 pub fn verify_compact(archive: &[u8], public: &Statement, proof: &[u8]) -> Result<(), String> {
-    nym::verify(&unpack(archive, COMPACT_PIN)?, &public.public()?, proof)
+    nym::verify(unpack(archive, COMPACT_PIN)?, &public.public()?, proof)
 }
 
 /// Prove only the inclusive birth-date bounds on the fixed-layout SSC.
@@ -88,7 +88,7 @@ pub fn prove_compact_age(
     let raw = unpack(archive, COMPACT_AGE_PIN)?;
     let public = public.public()?;
     let (private, witness) = private.encode(360)?;
-    nym::prove(&raw, &public, &private, witness)
+    nym::prove(raw, &public, &private, witness)
 }
 
 /// Verify a fixed-layout age-only proof with no pseudonym.
@@ -97,5 +97,5 @@ pub fn verify_compact_age(
     public: &AgeStatement,
     proof: &[u8],
 ) -> Result<(), String> {
-    nym::verify(&unpack(archive, COMPACT_AGE_PIN)?, &public.public()?, proof)
+    nym::verify(unpack(archive, COMPACT_AGE_PIN)?, &public.public()?, proof)
 }

@@ -13,7 +13,7 @@ DEST = RUNTIME / "upstream"
 UPSTREAM = "git@github.com:google/longfellow-zk.git"
 REV = "fde2947ad7d3b9a7ea603711da63739faf26ae21"
 # Combined digest of the patched Rust tree, including the 32/64-bit and ARM paths.
-EXPECTED = "6c5667a0b0f69c66a1541704cdc4a26f9cdba479d0e5b5d5de44a1b55bcc97a1"
+EXPECTED = "89f249617312cc8ec5c7409c118614398024f2b4fe4a4296248f7963aec9f8a3"
 
 
 def git(root, *args):

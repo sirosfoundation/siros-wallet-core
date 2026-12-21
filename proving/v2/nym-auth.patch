@@ -143,7 +143,7 @@ diff --git a/rust/src/mdoc/runtime/v2/nym.rs b/rust/src/mdoc/runtime/v2/nym.rs
 new file mode 100644
 --- /dev/null
 +++ b/rust/src/mdoc/runtime/v2/nym.rs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,133 @@
 +// SPDX-License-Identifier: Apache-2.0
 +//! Experimental nym_auth item proof using the Longfellow v2 joint commitment.
 +//!
@@ -226,11 +226,12 @@ new file mode 100644
 +
 +impl Instance {
 +    fn load(
-+        bytes: &[u8],
++        archive: impl AsRef<[u8]>,
 +        public: &Public,
 +        gf: &Gf2_128Field,
 +        p256: &P256Field,
 +    ) -> Result<Self, String> {
++        let bytes = archive.as_ref();
 +        if bytes.len() > MAX_ARCHIVE_BYTES {
 +            return Err("nym_auth archive exceeds limit".into());
 +        }
@@ -348,7 +349,7 @@ new file mode 100644
 +
 +/// Prove using a locally pinned archive and independent private randomness.
 +pub fn prove(
-+    archive: &[u8],
++    archive: impl AsRef<[u8]>,
 +    public: &Public,
 +    private: &Private,
 +    hash_witness: Vec<bool>,
@@ -423,7 +424,7 @@ new file mode 100644
 +};
 +
 +/// Verify against the expected public inputs and a locally pinned archive.
-+pub fn verify(archive: &[u8], public: &Public, proof: &[u8]) -> Result<(), String> {
++pub fn verify(archive: impl AsRef<[u8]>, public: &Public, proof: &[u8]) -> Result<(), String> {
 +    let gf = Gf2_128Field::new();
 +    let p256 = P256Field::new();
 +    let instance = Instance::load(archive, public, &gf, &p256)?;

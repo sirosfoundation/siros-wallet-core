@@ -240,7 +240,15 @@ fn unpack(archive: &[u8], pin: &[u8; 32]) -> Result<Vec<u8>, String> {
     if <[u8; 32]>::from(Sha256::digest(archive)) != *pin {
         return Err("untrusted nym2 circuit".into());
     }
-    zstd::bulk::decompress(archive, 16 * 1024 * 1024).map_err(|_| "invalid circuit".into())
+    // The compressed pin authenticates the frame length. Keep the safety limit
+    // separate from the allocation, since bulk::decompress reserves its argument.
+    let len = zstd::zstd_safe::get_frame_content_size(archive)
+        .ok()
+        .flatten()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n <= 16 * 1024 * 1024)
+        .ok_or("invalid circuit")?;
+    zstd::bulk::decompress(archive, len).map_err(|_| "invalid circuit".into())
 }
 
 /// Produce one proof of pseudonym, validity, date bounds, and device binding.
@@ -248,12 +256,12 @@ pub fn prove(archive: &[u8], public: &Statement, private: &Secrets<'_>) -> Resul
     let raw = unpack(archive, PIN)?;
     let public = public.public()?;
     let (private, witness) = private.encode()?;
-    nym::prove(&raw, &public, &private, witness)
+    nym::prove(raw, &public, &private, witness)
 }
 
 /// Use public values derived independently from the verifier's request and trust policy.
 pub fn verify(archive: &[u8], public: &Statement, proof: &[u8]) -> Result<(), String> {
-    nym::verify(&unpack(archive, PIN)?, &public.public()?, proof)
+    nym::verify(unpack(archive, PIN)?, &public.public()?, proof)
 }
 
 /// Prove the date bounds using only the private SSC opening in the bsc item.
@@ -265,12 +273,12 @@ pub fn prove_age(
     let raw = unpack(archive, AGE_PIN)?;
     let public = public.public()?;
     let (private, witness) = private.encode(None)?;
-    nym::prove(&raw, &public, &private, witness)
+    nym::prove(raw, &public, &private, witness)
 }
 
 /// Check the date bounds without a pseudonym input or output.
 pub fn verify_age(archive: &[u8], public: &AgeStatement, proof: &[u8]) -> Result<(), String> {
-    nym::verify(&unpack(archive, AGE_PIN)?, &public.public()?, proof)
+    nym::verify(unpack(archive, AGE_PIN)?, &public.public()?, proof)
 }
 
 mod compact;
