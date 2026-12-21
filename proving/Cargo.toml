@@ -26,7 +26,7 @@ siros-zkp-req = { path = "../crates/siros-zkp-req" }
 # "request": the presenter chain (Answer/Prepared) — the wasm presenter
 # surface (#45) builds on it; "credential" alone carried only the prover half.
 siros-zkp-catalogues = { path = "../crates/siros-zkp-catalogues", default-features = false, features = ["credential", "request"] }
-siros-zkp-backend-longfellow = { path = "siros-zkp-backend-longfellow" }
+siros-zkp-backend-longfellow = { path = "siros-zkp-backend-longfellow", default-features = false }
 siros-zkp-backend-vega = { path = "siros-zkp-backend-vega" }
 # Without the js feature: its wasm-bindgen API stays out of siros-zkp-req-wasm.
 zk-cred-longfellow = { git = "https://github.com/sirosfoundation/zk-cred-longfellow", rev = "9756a0d39310aede1a48bfdeb16fcfceee932921", default-features = false }

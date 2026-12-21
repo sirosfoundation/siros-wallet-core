@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["v1"]
-v1 = ["dep:siros-zkp-backend-vega"]
+v1 = ["dep:siros-zkp-backend-vega", "siros-zkp-backend-longfellow/v1"]
 v2 = ["siros-zkp-backend-longfellow/v2"]
 
 [dependencies]

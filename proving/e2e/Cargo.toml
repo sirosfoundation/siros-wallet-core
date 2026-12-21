@@ -18,7 +18,7 @@ siros-mdoc = { workspace = true }
 siros-trust = { workspace = true }
 siros-zkp-req = { workspace = true }
 siros-zkp-catalogues = { workspace = true, features = ["test-fixtures"] }
-siros-zkp-backend-longfellow = { workspace = true }
+siros-zkp-backend-longfellow = { workspace = true, features = ["v1"] }
 siros-zkp-backend-vega = { workspace = true }
 serde_json = { workspace = true }
 zeroize = "1.8.1"

@@ -10,6 +10,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["v1"]
+v1 = ["dep:zk-cred-longfellow"]
 v2 = ["dep:nym2"]
 
 [dependencies]
@@ -17,7 +19,7 @@ nym2 = { path = "../v2/nym2", optional = true }
 siros-zkp-req = { workspace = true }
 siros-zkp-catalogues = { workspace = true }
 thiserror = { workspace = true }
-zk-cred-longfellow = { workspace = true }
+zk-cred-longfellow = { workspace = true, optional = true }
 sha2 = { workspace = true }
 # P-256's scalars, points and ECDSA verification: the 0.7 witness program's tests and advice.
 p256 = { workspace = true }
