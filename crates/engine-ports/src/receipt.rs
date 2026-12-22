@@ -2,7 +2,7 @@
 //! Local issuance delivery to the unlocked wallet's protected store (OpenID4VCI §§8.3, 9.2).
 //! The receipt never travels through WMP, progress events or the user interface.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One successful issuance set. An encrypted store stages it before reporting completion.
@@ -38,7 +38,8 @@ pub struct ProtectedRenewal {
 
 /// Instances delivered by one configuration. The metadata sources stay separate so the
 /// wallet can resolve each localized property again when preferences or documents change.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IssuedBatch {
     /// The configuration the issuer actually served.
     pub credential_configuration_id: String,
@@ -59,30 +60,50 @@ pub struct IssuedBatch {
 }
 
 /// One issuer response object with its own protected openings (Credential Auxiliary Data §7).
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IssuedInstance {
     /// The issued credential in its stored format.
     pub data: String,
     /// Per-instance entries whose openings are checked before storage.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auxiliary_data: Option<Value>,
 }
 
 /// Response-level delivery (privatedata-spec §5A). Store separately from display metadata.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProtectedMetadata {
     /// Whether the credential response was encrypted.
     pub encrypted: bool,
     /// Shared entries delivered in credential metadata.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auxiliary_data: Option<Value>,
     /// Seeds delivered under the earlier `org.siros.secret_seed` member.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub secret_seed: Option<Value>,
 }
 
+// Preserve explicit null as a supplied entry so malformed protected material
+// cannot disappear when the wallet passes a batch back for verification.
+fn supplied<'de, D: serde::Deserializer<'de>>(field: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(field).map(Some)
+}
+
 /// Reference to a holder key offered to the issuer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProofKey {
     /// RFC 7638 SHA-256 thumbprint in unpadded base64url.
     pub thumbprint: String,

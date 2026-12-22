@@ -1,0 +1,112 @@
+// Copyright 2026 SIROS Foundation. BSD 2-Clause License.
+// A framework-free session example. Use only disposable keys and test data here.
+// Run from the repository root after make npm-pkg and make sdk-fixture.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import init from '../../../target/npm-pkg/engine_adapter_wasm.js';
+import { openWallet, consumePresentationSignature } from '../../../target/npm-pkg/session.js';
+
+const read = file => readFileSync('target/sdk-fixture/' + file);
+const data = read('personal-id.sd-jwt').toString();
+const query = JSON.parse(read('query.json'));
+const endpoint = 'https://verifier.example/response';
+const client = 'redirect_uri:' + endpoint;
+const account = 'alice';
+
+test('local and remote presentation use the same wallet, approval screen and key', async () => {
+  await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
+  const key = await crypto.subtle.importKey('pkcs8', read('test-signer.pk8'),
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const inventory = {
+    account,
+    read: () => ({ entries: [{
+      record: { id: '1', format: 'dc+sd-jwt', data, key_id: 'key' },
+      key: { status: 'signature', key_id: 'key', algorithm: 'ES256' },
+    }] }),
+  };
+  const reviewed = [], sent = [], saved = [];
+  const handlers = {
+    async review(screen) {
+      // A real wallet renders the disclosures and waits for explicit user consent.
+      reviewed.push(screen.verifier.id);
+      const [slot] = screen.plans[0].slots;
+      assert.equal(slot.options[0].credential_id, '1');
+      return { plan: 0, slots: [[0]] };
+    },
+    async heldError() { return { act: 'dismiss' }; },
+  };
+  let mode = 'local';
+  const session = openWallet({
+    account, inventory, check() {}, mode: () => mode,
+    network: () => ({
+      pdp: { evaluate: async () => ({ trusted: true }) },
+      async fetch(request) {
+        assert.equal(request.purpose, 'DirectPost');
+        assert.equal(request.url, endpoint);
+        sent.push('local');
+        return { status: 200, headers: ['Content-Type', 'application/json'], body: [123, 125] };
+      },
+    }),
+    createRemote: async () => peer(sent),
+    authenticate: async () => ({
+      completed_at: Math.floor(Date.now() / 1000), factors: [{ category: 'possession', holder: 'software' }],
+    }),
+    async sign(request) {
+      assert.equal(request.kid, 'key');
+      const bytes = consumePresentationSignature(request);
+      return new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes));
+    },
+    async save(audience, options) { saved.push([audience, options[0].credential_id]); },
+  });
+  try {
+    for (mode of ['local', 'remote']) {
+      const params = new URLSearchParams({
+        client_id: client, response_type: 'vp_token', response_mode: 'direct_post',
+        nonce: mode + '-nonce', dcql_query: JSON.stringify(query),
+      });
+      const result = await session.present('openid4vp://?' + params, handlers);
+      assert.equal(result.status, 'presented', JSON.stringify(result));
+    }
+    assert.deepEqual(reviewed, [client, client]);
+    assert.deepEqual(sent, ['local', 'remote']);
+    assert.deepEqual(saved, [[client, '1'], [client, '1']]);
+  } finally {
+    await session.dispose();
+  }
+});
+
+// In-process SIROS presentation v1 peer for the by-value request above (design §10.4).
+// In an application use createWmpPresentation from /wmp.js.
+function peer(sent) {
+  const parent = 'example';
+  const common = {
+    parent_flow_id: parent, verifier_trust: 'permit', nonce: 'remote-nonce',
+    audience: client, response_mode: 'direct_post',
+    verified_request: {
+      client_id: client, client_id_scheme: 'redirect_uri', response_mode: 'direct_post',
+      response_uri: endpoint, signed: false, signature_verification: 'none',
+    },
+  };
+  const prompt = params => ({
+    sessionId: 'test', flowId: parent,
+    trust: { verifier_trust: 'permit', verifier: client }, params: { ...common, ...params },
+  });
+  return {
+    failed: new AbortController().signal,
+    async start() { return prompt({ dcql_query: query, 'org.siros.wallet.presentation': {} }); },
+    async matched() {},
+    async select({ selections }) {
+      assert.deepEqual(selections, [{ query_id: 'identity' }]);
+      return prompt({ action: 'sign_presentation' });
+    },
+    async submit({ vp_token }) {
+      assert.equal(vp_token.identity.length, 1);
+      sent.push('remote');
+      return {};
+    },
+    async cancel() {},
+    unmatched: assert.fail,
+    decline: assert.fail,
+  };
+}

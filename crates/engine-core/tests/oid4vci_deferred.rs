@@ -283,10 +283,9 @@ async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
         .expect("§9.1: the request that offers a key is encrypted to the issuer's key");
     let sent: serde_json::Value = serde_json::from_slice(&sent).expect("a JSON request");
     assert_eq!(sent["transaction_id"], "tx-4");
-    assert_eq!(
-        &sent["credential_response_encryption"]["jwk"],
-        encryption.key.public_jwk()
-    );
+    let mut expected = encryption.key.public_jwk().clone();
+    expected["alg"] = serde_json::json!("ECDH-ES");
+    assert_eq!(sent["credential_response_encryption"]["jwk"], expected);
     assert_eq!(sent["credential_response_encryption"]["enc"], "A256GCM");
 }
 

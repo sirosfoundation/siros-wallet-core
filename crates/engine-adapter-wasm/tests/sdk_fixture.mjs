@@ -2,7 +2,7 @@
 // Run from the core root after make npm-pkg sdk-fixture.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import init, { authzenEvaluation, createMatcher, proofSeed, verifyIssued, WasmEngine } from "../../../target/npm-pkg/engine_adapter_wasm.js";
+import init, { authzenEvaluation, createMatcher, proofSeed, verifyIssued, verifyIssuanceBatch, WasmEngine } from "../../../target/npm-pkg/engine_adapter_wasm.js";
 import { wording } from "../../../target/npm-pkg/wording.js";
 
 const read = file => readFileSync("target/sdk-fixture/" + file);
@@ -56,6 +56,19 @@ try {
         const key = { key_id: id, thumbprint: read(id + ".thumbprint").toString() };
         assert.deepEqual(await receive(copy, issuerId, { ...configuration, id, doc_type }, key), [key]);
         const entries = JSON.parse(read(id + ".auxiliary.json"));
+        const approved = { ...configuration, id, doc_type };
+        const batch = {
+            credential_configuration_id: id, format: approved.format, proof_keys: [key],
+            credentials: [{ data: copy }], protected: { encrypted: true, auxiliary_data: entries },
+        };
+        const checked = await verifyIssuanceBatch(issuerId, approved, batch, network);
+        assert.deepEqual(checked, {
+            credential_configuration_id: id, format: approved.format,
+            credentials: [{ data: copy, key_id: id, auxiliary_data: entries }],
+        });
+        batch.protected.encrypted = false;
+        await assert.rejects(verifyIssuanceBatch(issuerId, approved, batch, network),
+            error => error === "issuance_failed");
         const seed = proofSeed(copy, entries);
         assert.equal(Buffer.from(seed).toString("base64url"), entries[0].opening);
         seed.fill(0);

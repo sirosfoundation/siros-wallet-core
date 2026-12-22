@@ -9,6 +9,10 @@ rust-version.workspace = true
 publish = false
 description = "The browser adapter: the engine core over a JS JSON-RPC surface, the page's fetch behind the HttpClient port, and the wallet's UI callbacks behind the Host port — the in-browser engine the wallet-frontend runs instead of a WebSocket to a remote one."
 
+# Keep the Rust source locations when wasm-bindgen rewrites a development build.
+[package.metadata.wasm-pack.profile.dev.wasm-bindgen]
+dwarf-debug-info = true
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

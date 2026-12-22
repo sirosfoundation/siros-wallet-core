@@ -110,15 +110,24 @@ wasm-page:
 # `make npm-publish VERSION=<x.y.z>` publishes it (the first, manual
 # publication — npm login required; the tag-driven workflow publishes
 # the rest through OIDC trusted publishing, .github/workflows/npm-publish.yml).
-.PHONY: npm-pkg npm-publish-dry npm-publish
+.PHONY: npm-pkg npm-prover npm-publish-dry npm-publish
+NPM_PROFILE ?= release
 
+# Keep source lines in dev without embedding all dependency types in the browser.
+npm-pkg: export CARGO_PROFILE_DEV_DEBUG ?= line-tables-only
 npm-pkg:
-	wasm-pack build --release --target web crates/engine-adapter-wasm --out-dir $(CURDIR)/target/npm-pkg
+	# wasm-pack leaves obsolete JS modules behind when switching branches.
+	rm -rf -- target/npm-pkg
+	wasm-pack build --$(NPM_PROFILE) --target web crates/engine-adapter-wasm --out-dir "$(CURDIR)/target/npm-pkg"
 	$(MAKE) wallet-locales LOCALES_OUT="$(CURDIR)/target/npm-pkg/locales"
-	node crates/engine-adapter-wasm/npm/prepare.mjs $(CURDIR)/target/npm-pkg --version $(VERSION)
+	node crates/engine-adapter-wasm/npm/prepare.mjs "$(CURDIR)/target/npm-pkg" --version $(VERSION)
+
+npm-prover:
+	python3 proving/v2/stage.py
+	bash proving/v2/package.sh
 
 npm-publish-dry:
-	$(MAKE) npm-pkg VERSION=$(VERSION)
+	$(MAKE) npm-pkg NPM_PROFILE=release VERSION=$(VERSION)
 	# --tag next: npm refuses a prerelease VERSION (the compose check's
 	# 0.0.0-compose) without an explicit dist-tag; a plain release version
 	# is unaffected. The dry run publishes nowhere - the tag only satisfies
@@ -127,7 +136,7 @@ npm-publish-dry:
 
 npm-publish:
 	@test -n "$(VERSION)" || (echo 'usage: make npm-publish VERSION=<x.y.z>'; exit 1)
-	$(MAKE) npm-pkg VERSION=$(VERSION)
+	$(MAKE) npm-pkg NPM_PROFILE=release VERSION=$(VERSION)
 	cd target/npm-pkg && npm publish --access public
 
 # ── the mobile packaging (AAR / XCFramework) ──────────────────────────────
@@ -166,6 +175,7 @@ picker:
 
 .PHONY: sdk-fixture
 sdk-fixture:
+	rm -rf -- target/sdk-fixture
 	cargo run --locked --quiet -p siros-testkit --example sdk_fixture
 	cargo run --locked --quiet -p engine-adapter-sdk --example proof_fixture
 

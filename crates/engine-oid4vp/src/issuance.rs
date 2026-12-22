@@ -5,18 +5,145 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use engine_host_match::signature::SignatureCheck;
 use engine_ports::{
     AvailableCredential, CertificateList, Clock, EvaluationEvidence, EvaluationRequest, HttpClient,
-    Pdp, ProofKey,
+    IssuedBatch, IssuedInstance, Pdp, ProofKey, ProtectedMetadata,
 };
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Serialize;
 use siros_mdoc::{
     stored::{DeviceKey, P256Key, SignatureAlgorithm, StoredMdoc, Validity},
     Thumbprint,
 };
-use siros_openid4vp::wallet::DerCertificate;
+use siros_openid4vp::{claims::kit::without_secrets, json::Node, wallet::DerCertificate};
 use siros_x509::{SanUri, X5c};
 
 use crate::status::{discover, endpoint, trusted};
+
+/// A verified local delivery for the encrypted wallet store. Keep the two
+/// metadata sources separate for registration (OpenID4VCI §§8.3, 12.2.2).
+#[derive(Serialize)]
+pub struct VerifiedIssuanceBatch {
+    /// Identifier from the approved offer.
+    pub credential_configuration_id: String,
+    /// Credential Format Identifier from that configuration.
+    pub format: String,
+    /// Sanitized configuration metadata as JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<String>,
+    /// Sanitized response metadata as JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    /// Every verified instance in issuer order.
+    pub credentials: Vec<VerifiedInstance>,
+}
+
+/// Protected storage input for a single verified copy.
+#[derive(Serialize)]
+pub struct VerifiedInstance {
+    /// Original issued bytes in the stored encoding.
+    pub data: String,
+    /// Holder key matched by thumbprint. Absent for an unbound credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Checked openings belonging to this copy. Never use as display metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auxiliary_data: Option<serde_json::Value>,
+}
+
+/// Associate V4 openings with their credentials before protected storage.
+/// Shared entries apply to every copy (privatedata §5A), individual ones to
+/// their enclosing credential (Credential Auxiliary Data §7). An unsupported,
+/// plaintext, ambiguous or incomplete delivery rejects the entire batch.
+pub fn checked_proof_openings(
+    format: &str,
+    mut credentials: Vec<IssuedInstance>,
+    protected: ProtectedMetadata,
+) -> Option<Vec<IssuedInstance>> {
+    if credentials.is_empty() || protected.secret_seed.is_some() {
+        return None;
+    }
+    let per_copy = credentials.iter().any(|copy| copy.auxiliary_data.is_some());
+    if !per_copy && protected.auxiliary_data.is_none() {
+        return Some(credentials);
+    }
+    if !protected.encrypted
+        || format != "mso_mdoc"
+        || (per_copy && protected.auxiliary_data.is_some())
+    {
+        return None;
+    }
+    for copy in &mut credentials {
+        let entries = copy
+            .auxiliary_data
+            .as_ref()
+            .or(protected.auxiliary_data.as_ref())?;
+        engine_core::oid4vci::seeds::proof_seed(&copy.data, entries).ok()?;
+        if !per_copy {
+            copy.auxiliary_data.clone_from(&protected.auxiliary_data);
+        }
+    }
+    Some(credentials)
+}
+
+/// Verify an engine receipt batch against the offer the wallet approved.
+/// Use the proof keys from the local issuance callback (OpenID4VCI §8.2).
+/// A bound credential requires a local handle so the store can address its
+/// key. A failure returns no copies. The grant belongs to the whole receipt
+/// and is stored separately from this result.
+pub async fn verify_issuance_batch(
+    issuer: &str,
+    configuration: &AvailableCredential,
+    batch: IssuedBatch,
+    http: &dyn HttpClient,
+    pdp: &dyn Pdp,
+    clock: &dyn Clock,
+) -> Option<VerifiedIssuanceBatch> {
+    if configuration.id != batch.credential_configuration_id
+        || configuration.format != batch.format
+        || batch.proof_keys.iter().any(|key| key.key_id.is_none())
+    {
+        return None;
+    }
+    // Keep the receipt's secret-free metadata invariant across the host round trip.
+    for source in batch.configuration.iter().chain(&batch.response) {
+        let metadata = Node::parse(source).ok()?;
+        if without_secrets(&metadata) != metadata {
+            return None;
+        }
+    }
+    let copies = checked_proof_openings(&batch.format, batch.credentials, batch.protected)?;
+    let (data, openings): (Vec<_>, Vec<_>) = copies
+        .into_iter()
+        .map(|copy| (copy.data, copy.auxiliary_data))
+        .unzip();
+    let bindings = verify_issued(
+        issuer,
+        configuration,
+        &data,
+        &batch.proof_keys,
+        http,
+        pdp,
+        clock,
+    )
+    .await?;
+    let credentials = data
+        .into_iter()
+        .zip(openings)
+        .zip(bindings)
+        .map(|((data, auxiliary_data), key)| VerifiedInstance {
+            data,
+            key_id: key.and_then(|key| key.key_id),
+            auxiliary_data,
+        })
+        .collect();
+    Some(VerifiedIssuanceBatch {
+        credential_configuration_id: batch.credential_configuration_id,
+        format: batch.format,
+        configuration: batch.configuration,
+        response: batch.response,
+        credentials,
+    })
+}
 
 /// Match the issuer's copies to the keys actually used for their proofs.
 /// The returned entries follow credential order. An unbound credential can

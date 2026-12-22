@@ -985,3 +985,13 @@ export interface WalletMatches {
       "revoked" | "status_unknown" | "key_unavailable" | "signed_metadata" | "proof_unavailable" | "consumed";
   }[];
 }
+
+/** Encrypted storage only. The grant is shared by the receipt's batches. */
+export interface VerifiedIssuanceBatch {
+  credential_configuration_id: string;
+  format: string;
+  configuration?: string;
+  response?: string;
+  /** Issuer order, with the actual holder key and protected openings for each copy. */
+  credentials: (IssuedInstance & { key_id?: string })[];
+}

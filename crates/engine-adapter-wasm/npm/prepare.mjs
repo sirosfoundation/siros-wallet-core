@@ -75,6 +75,13 @@ export function wording(locales = []) {
 fs.writeFileSync(path.join(pkgDir, 'wording.d.ts'),
   "export function wording(locales?: readonly string[]): import('./engine_adapter_wasm.js').Wording;\n");
 
+// Publish the optional high-level SDK beside the generated Wasm bindings.
+const sdk = path.join(here, 'sdk');
+const modules = fs.readdirSync(sdk).filter(name => /\.(?:js|d\.ts)$/.test(name));
+for (const name of modules) {
+  fs.copyFileSync(path.join(sdk, name), path.join(pkgDir, name));
+}
+
 // The merge: the template's identity, the generated's build facts.
 const pkg = {
   ...template,
@@ -82,7 +89,7 @@ const pkg = {
   collaborators: generated.collaborators,
   main: generated.main,
   types: generated.types,
-  files: [...new Set([...generated.files, 'wording.js', 'wording.d.ts'])],
+  files: [...new Set([...generated.files, 'wording.js', 'wording.d.ts', ...modules])],
   sideEffects: generated.sideEffects,
   version: version || generated.version,
 };

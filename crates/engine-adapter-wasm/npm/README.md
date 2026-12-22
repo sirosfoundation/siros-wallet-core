@@ -5,6 +5,72 @@ The engine handles the protocols. It receives credentials from issuers over Open
 presents them to verifiers over OpenID4VP 1.0, including the browser's Digital Credentials API.
 Your app keeps the keys, the screens, the storage and the trust decisions.
 
+## One session per unlock
+
+Initialize Wasm once. Pass the session a live inventory reader, a network factory
+and your key store. Bind screens and cancellation to each operation. The same
+session supports offline `match` and `matchDcApi`, presentation and issuance.
+
+```ts
+import init from '@sirosfoundation/siros-wallet-core';
+import {
+  openWallet, consumePresentationSignature,
+} from '@sirosfoundation/siros-wallet-core/session.js';
+
+await init();
+const wallet = openWallet({
+  account, inventory, network, check, authenticate, save,
+  sign: request => keys.withLock(request.kid, async key => {
+    const bytes = consumePresentationSignature(request);
+    try {
+      return await key.sign(request.algorithm, bytes);
+    } finally {
+      bytes.fill(0);
+    }
+  }),
+});
+
+// On unlock and when credentials change, independently of incoming requests
+await wallet.refreshStatus({ onlyStale: true });
+
+// For each request, supply the screen callbacks and a fresh signal
+const result = await wallet.present(request, { review, heldError, signal, deliver });
+
+// On lock, logout, tenant change or a new unlock
+await wallet.dispose();
+```
+
+The example uses app-provided services. `inventory.read()` returns current copies,
+key availability and revision information. `check()` throws when the original
+unlock ends. The session rejects overlapping tasks with `busy`. Return a plan and
+option indices from `review`, or null to decline. Keep receipts and renewal
+material inside protected storage.
+
+- For QR and link requests, choose `local` (the SDK default), `remote` or
+  `local-first`. The latter selects remote only when `localAvailable()` is false
+  before starting. Use `createWmpPresentation` from `/wmp.js` for `createRemote`
+  and `createBrowserNetwork` from `/browser.js` for HTTP and trust callbacks.
+  The SIROS frontend sets `remote` by default. Never retry a one-use request on
+  another transport, including after `delivery_unknown`.
+- For Digital Credentials API requests pass the original bytes as JSON text and
+  the platform-verified origin. `deliver` hands the response to that caller
+  before history is saved. Without it the caller owns handoff and history.
+  A `historyWarning` means the local record may be missing after delivery.
+- To enable `wallet.issue(offer, handlers)` and `wallet.resume(callbackUri)`,
+  provide `issuance` with `createKey`, `signProof` and a single atomic `save`.
+  The SDK checks all batches before invoking storage. Provide a persistent,
+  protected account-specific `kv` for full-page redirects. A popup may instead
+  return the complete callback URI from `authorize` on the same handle.
+
+See `session.d.ts` for service types. The [runnable example](https://github.com/sirosfoundation/siros-wallet-core/blob/main/crates/engine-adapter-wasm/tests/presentation.test.mjs)
+uses one session with a local verifier and an in-process WMP peer. Run it from
+the source checkout with `make npm-pkg && make sdk-fixture && node --test crates/engine-adapter-wasm/tests/presentation.test.mjs`.
+
+For a custom host use the lower-level
+bindings described below.
+
+## Lower-level bindings
+
 Create one `createMatcher()` per unlocked account. Use `register(records)` for the
 initial inventory, then `update(record)` and `remove(id)` for changes. The same matcher
 runs standalone DCQL searches and supplies the presenter's `wallet` callback.

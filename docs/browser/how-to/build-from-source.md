@@ -1,74 +1,97 @@
-# Build the packages from source
+# Build the browser wallet from source
 
-This guide builds the engine package and the prover package from a clone of the repository, and
-adds them to your app.
+Use a checkout of `siros-wallet-core` beside `wallet-frontend`. Install Git, Make,
+Python 3, Node.js 24.15 or later in the 24.x line, and Rust through rustup.
+In the core checkout, rustup reads [the pinned toolchain](../../../rust-toolchain.toml)
+(currently 1.99.1). Set up the browser target and packaging tool once.
 
-Before you start, install:
+```sh
+cd siros-wallet-core
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack --version 0.15.0 --locked
+```
 
-- the Rust toolchain that `rust-toolchain.toml` pins, with the target `wasm32-unknown-unknown`;
-- `wasm-pack`;
-- Node.js;
-- `clang`, for the prover. Its zstd dependency compiles C for wasm32.
+## Build the engine by itself
 
-## Build the engine package
+```sh
+make npm-pkg
+```
 
-1. Clone the repository, and enter it:
+This creates the release package in `target/npm-pkg`, including the JavaScript
+API, TypeScript declarations, Wasm and translations. To use it in another app,
+run `npm install ../siros-wallet-core/target/npm-pkg` in the app directory.
+For a debug build, run `make npm-pkg NPM_PROFILE=dev`.
 
-   ```sh
-   git clone https://github.com/sirosfoundation/siros-wallet-core.git
-   cd siros-wallet-core
-   ```
+## Develop against wallet-frontend
 
-2. Add the WebAssembly target to the pinned toolchain:
+In a [configured wallet-frontend checkout](https://github.com/sirosfoundation/wallet-frontend#readme),
+use the pnpm version pinned in its `package.json`.
 
-   ```sh
-   rustup target add wasm32-unknown-unknown
-   ```
+```sh
+cd ../wallet-frontend
+pnpm install --frozen-lockfile
+pnpm wallet-core:dev ../siros-wallet-core
+pnpm start
+```
 
-3. Build the package, and give it a version:
+The development command builds the working tree, including uncommitted changes
+on any branch. It stages the engine in the ignored `vendor/siros-wallet-core`
+directory. The frontend revision file stays unchanged.
 
-   ```sh
-   make npm-pkg VERSION=0.0.0-local
-   ```
+For repeated edits, leave the following command running in a separate terminal.
+Start Vite with `pnpm start` after the first build. Reload the page after a rebuild.
 
-   The package lands in `target/npm-pkg`. `make npm-pkg` runs two commands, which you may run
-   yourself:
+```sh
+pnpm wallet-core:dev ../siros-wallet-core --watch
+```
 
-   ```sh
-   wasm-pack build --release --target web crates/engine-adapter-wasm --out-dir "$PWD/target/npm-pkg"
-   node crates/engine-adapter-wasm/npm/prepare.mjs target/npm-pkg --version 0.0.0-local
-   ```
+The development profile keeps Rust source locations as DWARF line tables in
+the Wasm file. Use a debugger with WebAssembly DWARF support. For full type
+and variable information, set `CARGO_PROFILE_DEV_DEBUG=full` before the command.
+The resulting module is considerably larger.
 
-4. In your app, install the package from its directory:
+Add `--test` to run the frontend integration tests against the built engine
+and the core checkout's SDK fixtures. Subsequent `pnpm test` runs reuse the
+fixtures in `vendor/wallet-core-fixtures`. Each engine build replaces them
+with matching fixtures or clears them if you omit `--test`. Add `--proofs`
+for the optional prover.
 
-   ```sh
-   npm install ../siros-wallet-core/target/npm-pkg
-   ```
+## Build the optional prover
 
-   To keep a copy in your app's repository, copy `target/npm-pkg` to a directory such as
-   `vendor/siros-wallet-core`, and install that directory.
+The prover needs Clang with a wasm32 backend, Binaryen's `wasm-opt`,
+`wasm-bindgen-cli` matching `proving/Cargo.lock`, and Git over SSH for the
+[first runtime download](../../../proving/v2/README.md).
 
-## Build the prover package
+```sh
+cd ../siros-wallet-core
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
+make npm-prover
+```
 
-1. From the repository's root, build the prover:
+The build runs `python3 proving/v2/stage.py` and `bash proving/v2/package.sh`.
+It produces `target/zkp-v2/bundled` with the circuits and `target/zkp-v2/slim`
+for apps that provide a loader. To stage the bundled package and engine together
+from the same local checkout, stop the watcher and run the following command.
 
-   ```sh
-   wasm-pack build --release --target web proving/siros-zkp-req-wasm --out-dir "$PWD/target/zkp-pkg"
-   ```
+```sh
+cd ../wallet-frontend
+pnpm wallet-core:dev ../siros-wallet-core --proofs --watch
+```
 
-2. In your app, install the package from its directory. Its name is `siros-zkp-req-wasm`.
+Restart Vite when switching engines or enabling or disabling the prover.
+The frontend reads the list of supported proof systems at startup.
 
-   ```sh
-   npm install ../siros-wallet-core/target/zkp-pkg
-   ```
+## Return to the pinned release
 
-## What to expect
+Stop the watcher and Vite. In `wallet-frontend`, run the following commands.
 
-A release build of this repository, with wasm-pack 0.15.0, measured:
+```sh
+pnpm wallet-core
+pnpm start
+```
 
-| File | Raw | gzip -9 |
-| --- | --- | --- |
-| `engine_adapter_wasm_bg.wasm` | 4,717,009 bytes | 1,854,755 bytes |
-| `siros_zkp_req_wasm_bg.wasm` | 4,174,728 bytes | 1,523,174 bytes |
-
-The sizes vary with the source paths that the binaries embed.
+For proofs, also run `pnpm wallet-prover` before starting Vite. The release
+commands use the revision in `.siros-wallet-core-rev`. They can fetch it
+from the sibling clone or GitHub without changing the branch or local edits.
+If you set `SIROS_WALLET_CORE_DIR`, it must point to a clean checkout at
+that revision. CI and production builds require the pinned engine.

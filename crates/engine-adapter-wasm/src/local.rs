@@ -264,3 +264,33 @@ pub async fn verify_issued(
     .ok_or_else(|| failure(LocalError::Issuance))?;
     to_js_value(&verified).map_err(JsValue::from)
 }
+
+/// Check a local receipt batch against the approved offer. Pass the result
+/// only to the encrypted wallet store. The grant stays on the receipt.
+///
+/// # Errors
+/// A mismatched configuration, invalid credential, unmatched holder key or
+/// malformed protected opening rejects all copies without exposing them.
+#[wasm_bindgen(js_name = verifyIssuanceBatch, unchecked_return_type = "VerifiedIssuanceBatch")]
+pub async fn verify_issuance_batch(
+    #[wasm_bindgen(js_name = credentialIssuer)] credential_issuer: String,
+    #[wasm_bindgen(unchecked_param_type = "AvailableCredential")] configuration: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "IssuedBatch")] batch: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "WalletNetwork")] network: JsValue,
+) -> Result<JsValue, JsValue> {
+    let rejected = || failure(LocalError::Issuance);
+    let (http, pdp) = crate::network_ports(&network)?;
+    let configuration = from_js_value(&configuration).map_err(|_| rejected())?;
+    let batch = from_js_value(&batch).map_err(|_| rejected())?;
+    let verified = engine_oid4vp::issuance::verify_issuance_batch(
+        &credential_issuer,
+        &configuration,
+        batch,
+        &http,
+        &pdp,
+        &crate::ports::JsClock,
+    )
+    .await
+    .ok_or_else(rejected)?;
+    to_js_value(&verified).map_err(|_| rejected())
+}
