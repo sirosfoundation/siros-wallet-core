@@ -36,8 +36,8 @@
 //! `cldr-core/supplemental` holds `currencyData.json`, `dayPeriods.json`,
 //! `numberingSystems.json`, `ordinals.json` and `plurals.json`. The
 //! module goes to standard output. The shared fixtures
-//! `crates/siros-testkit/locales/cldr/<language>.mf2` are its output for en, de, es, fr
-//! and he.
+//! `crates/siros-testkit/locales/cldr/<language>.mf2` use this output. The wallet's
+//! Portuguese catalogue uses the pt-PT formats under its pt language tag.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]

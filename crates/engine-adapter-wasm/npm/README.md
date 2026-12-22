@@ -118,6 +118,11 @@ npm install @sirosfoundation/siros-wallet-core
 To use your own build, follow
 [Build the packages from source](https://github.com/sirosfoundation/siros-wallet-core/blob/main/docs/browser/how-to/build-from-source.md).
 
+The browser SDK includes English, German, Greek, Finnish, European Portuguese and Swedish
+consent messages. Pass the wallet’s current UI language to `locales`. The SDK loads the
+requested languages and English fallback for each review. Issuer and requester labels
+still depend on the translations supplied with their metadata.
+
 ## A quick example
 
 This page presents a test credential to a verifier. The built-in demo host (`host: "mini"`) holds

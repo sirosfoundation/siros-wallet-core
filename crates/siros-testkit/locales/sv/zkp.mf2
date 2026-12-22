@@ -1,0 +1,16 @@
+# The test app's Swedish wording of siros-zkp-catalogues' statements.
+@locale sv
+@dir ltr
+---
+
+[zkp.card]
+title = Pseudonymt intyg
+pseudonym = Pseudonym
+pseudonym_value = En pseudonym som bara den här tjänsten får
+age = Ålder
+age_between = Mellan {$min} och {$max} år
+age_at_least = {$min} år eller äldre
+age_at_most = {$max} år eller yngre
+born_between = Född mellan {$earliest} och {$cutoff}
+born_from = Född tidigast {$earliest}
+born_until = Född senast {$cutoff}

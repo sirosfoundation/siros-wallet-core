@@ -63,13 +63,17 @@ if (!wasm || !fs.existsSync(path.join(pkgDir, wasm))) {
 }
 
 // Keep presentation wording in a separate module so a standalone matcher never loads it.
-const sources = ['en', 'de'].flatMap(language =>
-  ['formats', 'openid4vp', 'paso', 'qes', 'zkp'].map(name =>
-    fs.readFileSync(path.join(pkgDir, 'locales', language, name + '.mf2'), 'utf8')));
+const directory = path.join(pkgDir, 'locales');
+const sources = Object.fromEntries(fs.readdirSync(directory).sort().map(language => [
+  language, ['formats', 'openid4vp', 'paso', 'qes', 'zkp'].map(name =>
+    fs.readFileSync(path.join(directory, language, name + '.mf2'), 'utf8')),
+]));
 fs.writeFileSync(path.join(pkgDir, 'wording.js'),
   `const sources = ${JSON.stringify(sources)};
 export function wording(locales = []) {
-  return { locales: [...new Set([...locales, 'en'])], sources: [...sources] };
+  const preferred = [...new Set([...locales, 'en'])];
+  const languages = new Set(preferred.map(tag => tag.split('-')[0].toLowerCase()));
+  return { locales: preferred, sources: [...languages].flatMap(lang => Object.hasOwn(sources, lang) ? sources[lang] : []) };
 }
 `);
 fs.writeFileSync(path.join(pkgDir, 'wording.d.ts'),

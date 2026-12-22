@@ -1,0 +1,69 @@
+# The test app's European Portuguese wording of siros-paso's statements.
+@locale pt
+@dir ltr
+---
+
+[paso.mandate]
+mandate_id = Referência do mandato
+mandatee = Entidade autorizada
+action = Ação autorizada
+conditions = Condições
+max_amount = Montante máximo por utilização
+max_count = Número máximo de utilizações
+period = Por período
+valid_from = Válido a partir de
+valid_until = Válido até
+amount = Montante
+payee = Beneficiário
+payee_logo = Logótipo do beneficiário
+
+[paso.title]
+transaction = Confirmar transação
+payment = Confirmação do pagamento
+data_sharing = Autorizar a partilha de dados
+generic_payment = Confirmar pagamento
+account_delegate = Autorizar representante da conta
+recurring_payment = Autorizar pagamento recorrente
+agent_purchase = Autorizar compra por um agente
+mandate = Autorizar mandato
+
+[paso.confirm]
+confirm = Confirmar
+allow_sharing = Autorizar
+pay = Pagar
+delegate = Autorizar representante
+mandate = Autorizar mandato
+agent = Autorizar agente
+authorize = Autorizar
+
+[paso.section]
+payment_details = Detalhes do pagamento
+first_collection = Primeira cobrança
+payment = Pagamento
+
+[paso.frequency]
+inda = intradiária
+dail = diária
+week = semanal
+towk = de duas em duas semanas
+twmn = duas vezes por mês
+mnth = mensal
+tomn = de dois em dois meses
+qutr = trimestral
+fomn = de quatro em quatro meses
+semi = duas vezes por ano
+year = anual
+tyea = de dois em dois anos
+
+[paso.value]
+time = {$value :time}
+currency = {$code}
+amount = {$value :currency}
+
+[paso.array_at]
+claim = os rótulos do atributo {$path}
+ui = os rótulos de {$key}
+
+[paso.rendered_at]
+claim = o rótulo do atributo {$claim}
+ui = o rótulo {$key}

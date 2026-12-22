@@ -233,7 +233,7 @@ xcframework: ios bindings-swift
 .PHONY: wallet-locales
 LOCALES_OUT ?= target/siros
 wallet-locales:
-	@for language in en de; do \
+	@for language in en de el fi pt sv; do \
 	  dir="$(LOCALES_OUT)/$$language"; \
 	  mkdir -p "$$dir" && cp crates/siros-testkit/locales/cldr/$$language.mf2 "$$dir/formats.mf2" && \
 	  for name in openid4vp paso qes zkp; do cp crates/siros-testkit/locales/$$language/$$name.mf2 "$$dir/" || exit 1; done || exit 1; \

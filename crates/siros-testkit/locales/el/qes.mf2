@@ -1,0 +1,21 @@
+# The test app's Greek wording of siros-qes's statements.
+@locale el
+@dir ltr
+---
+
+[qes.approval]
+title_signatures = Συναίνεση για εγκεκριμένες ηλεκτρονικές υπογραφές
+title_seals = Συναίνεση για εγκεκριμένες ηλεκτρονικές σφραγίδες
+confirm = Έγκριση
+creates_eidas_signatures = Θα δημιουργηθούν εγκεκριμένες ηλεκτρονικές υπογραφές σύμφωνα με τον κανονισμό eIDAS της ΕΕ
+creates_eidas_seals = Θα δημιουργηθούν εγκεκριμένες ηλεκτρονικές σφραγίδες σύμφωνα με τον κανονισμό eIDAS της ΕΕ
+count = Υπογραφές
+name = Όνομα
+no_name = Το έγγραφο δεν έχει όνομα
+one_time_password = Κωδικός μίας χρήσης
+link = Σύνδεσμος εγγράφου
+embedded = Περιλαμβάνεται στο αίτημα
+integrity = Ακεραιότητα
+verified = Ελέγχθηκε αυτόματα
+unverified = Δεν ελέγχθηκε
+section = Έγγραφο {$document :integer useGrouping=never}

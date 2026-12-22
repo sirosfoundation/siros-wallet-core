@@ -1,0 +1,21 @@
+# The test app's Greek wording of siros-openid4vp's statements.
+@locale el
+@dir ltr
+---
+
+[openid4vp.wallet]
+deny = Ακύρωση
+share = Κοινοποίηση
+none = Κανένα
+credential = Διαπιστευτήριο
+request_title = Κοινοποίηση των δεδομένων σας
+yes = Ναι
+no = Όχι
+claim = πεδίο
+null = Καμία τιμή
+text = {$value}
+number = {$value :number}
+date = {$value :date}
+date_time = {$value :datetime}
+bytes = {$length} byte
+label = {$label}

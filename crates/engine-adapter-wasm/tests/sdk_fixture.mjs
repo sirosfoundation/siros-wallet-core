@@ -91,7 +91,7 @@ const ids = ["1", "2"];
 inventory.register(ids.map(id => ({ id, format: "dc+sd-jwt", data, key_id: "key" })));
 const current = {
     instances: ids.map(id => ({ id, status: "signature", key_id: "key", algorithm: "ES256" })),
-    settings: { wording: wording(["en"]) },
+    settings: { wording: wording(["sv-SE"]) },
 };
 assert.deepEqual(inventory.match(query, current).candidates[0].ids, ids);
 const request = {
@@ -108,6 +108,7 @@ const engine = new WasmEngine({
         wallet: async () => inventory.read(current),
         review: async screen => {
             events.push("review");
+            assert.equal(screen.ui_labels.affirmative_action_label, "Dela");
             const slot = screen.plans[0].slots[0];
             assert.deepEqual(slot.options.map(option => option.credential_id), ["2"]);
             if (decline) throw { declined: true };
