@@ -51,7 +51,188 @@ fn builds_the_request_with_the_negotiated_pair_and_jwk() {
     let request = build_encryption_request(&negotiated, jwk.clone());
     assert_eq!(request.alg, "ECDH-ES");
     assert_eq!(request.enc, "A256GCM");
-    assert_eq!(request.jwk, jwk);
+    // The input JWK is otherwise preserved member for member.
+    for (member, value) in jwk.as_object().expect("input jwk is an object") {
+        assert_eq!(&request.jwk[member], value, "member {member} changed");
+    }
+}
+
+/// OpenID4VCI 1.0 §10: "The `alg` parameter MUST be present" on the
+/// offered JWK, and "The JWE `alg` algorithm used MUST be equal to the
+/// `alg` value of the chosen JWK" — jose-rs's `generate_ec` leaves
+/// `alg` unset and `to_public_jwk` drops the `None`, so without the
+/// stamp a conforming issuer reads the algorithm off the JWK and
+/// refuses with `invalid_encryption_parameters` (#409's second
+/// defect). Both custody arms flow through the one stamp: an
+/// unstamped engine JWK gains the negotiated alg, and a host JWK
+/// (#59's client-held arm) carrying a stale or wrong alg is corrected
+/// to the pair this negotiation resolved — the JWE will use it.
+#[test]
+fn the_offered_jwk_carries_the_negotiated_alg() {
+    let negotiated = NegotiatedEncryption {
+        alg: "ECDH-ES+A256KW".to_owned(),
+        enc: "A256GCM".to_owned(),
+    };
+
+    let unstamped = serde_json::json!({"kty": "EC", "crv": "P-256", "x": "a", "y": "b"});
+    let request = build_encryption_request(&negotiated, unstamped);
+    assert_eq!(request.jwk["alg"], "ECDH-ES+A256KW");
+
+    let mislabeled = serde_json::json!({
+        "kty": "EC", "crv": "P-256", "x": "a", "y": "b", "alg": "RSA-OAEP-256",
+    });
+    let request = build_encryption_request(&negotiated, mislabeled);
+    assert_eq!(request.jwk["alg"], "ECDH-ES+A256KW");
+}
+
+/// #409 defect 1: an issuer advertising `ECDH-ES+A256KW` alone — tecca's
+/// `credential_response_encryption` shape, with `encryption_required:
+/// true` — must still negotiate (OpenID4VCI 1.0 §7.3's
+/// `alg_values_supported` × the wallet's implemented family; RFC 7518
+/// §4.6's composite). Direct-only negotiation returned `NoOverlap` and,
+/// the issuer requiring encryption, stopped the flow before the
+/// Credential Request was sent.
+#[test]
+fn negotiates_the_composite_when_direct_agreement_is_absent() {
+    let config = ResponseEncryptionConfig {
+        alg_values: vec!["ECDH-ES+A256KW".to_owned()],
+        enc_values: vec!["A256GCM".to_owned()],
+        required: true,
+    };
+    let negotiated = negotiate_encryption(&config).expect("the composite negotiates");
+    assert_eq!(negotiated.alg, "ECDH-ES+A256KW");
+    assert_eq!(negotiated.enc, "A256GCM");
+}
+
+/// Direct `ECDH-ES` stays the preference when the issuer offers both it
+/// and a composite: HAIP §5 mandates direct agreement on P-256 for
+/// OpenID4VP responses, so it is the one key-management algorithm every
+/// HAIP wallet is guaranteed to hold (siros-vc#147's asymmetry) — the
+/// wallet-side family is a capability list, never a requirement that a
+/// counterparty move off the direct form.
+#[test]
+fn prefers_direct_agreement_when_the_issuer_offers_both() {
+    let config = ResponseEncryptionConfig {
+        alg_values: vec!["ECDH-ES+A256KW".to_owned(), "ECDH-ES".to_owned()],
+        enc_values: vec!["A256GCM".to_owned()],
+        required: false,
+    };
+    let negotiated = negotiate_encryption(&config).expect("negotiate");
+    assert_eq!(negotiated.alg, "ECDH-ES");
+    assert_eq!(negotiated.enc, "A256GCM");
+}
+
+/// #409's widest-interop rule: the enc candidates are every method
+/// jose-rs implements, so an issuer advertising only `A192GCM` (or the
+/// A192 CBC-HS composite) negotiates too — previously `NoOverlap`.
+#[test]
+fn negotiates_the_192_bit_enc_methods() {
+    let config = ResponseEncryptionConfig {
+        alg_values: vec!["ECDH-ES".to_owned()],
+        enc_values: vec!["A192GCM".to_owned()],
+        required: false,
+    };
+    let negotiated = negotiate_encryption(&config).expect("A192GCM negotiates");
+    assert_eq!(negotiated.enc, "A192GCM");
+
+    let config = ResponseEncryptionConfig {
+        alg_values: vec!["ECDH-ES".to_owned()],
+        enc_values: vec!["A192CBC-HS384".to_owned()],
+        required: false,
+    };
+    let negotiated = negotiate_encryption(&config).expect("A192CBC-HS384 negotiates");
+    assert_eq!(negotiated.enc, "A192CBC-HS384");
+}
+
+/// The whole RFC 7518 §4.6 composite family round-trips: the issuer's
+/// side simulated with jose-rs (the same JOSE layer, reading the offered
+/// JWK's curve and its stamped `alg`), encrypting with the composite the
+/// negotiation picked — the CEK wrapped under the agreement-derived KEK
+/// — and the wallet's [decrypt_encrypted_response] opening it (#409
+/// defect 1's fix, proven end to end per key-wrap size, on the P-256
+/// default curve; the P-384 preference's curve agility is the other
+/// test's guarantee).
+#[test]
+fn the_key_wrap_composites_roundtrip() {
+    for alg in ["ECDH-ES+A128KW", "ECDH-ES+A192KW", "ECDH-ES+A256KW"] {
+        let key = EphemeralResponseKey::generate("P-256").expect("keygen");
+        let public = serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone())
+            .expect("public jwk");
+        let mut recipient = public;
+        recipient.alg = Some(alg.to_owned());
+        let alg_name = match alg {
+            "ECDH-ES+A128KW" => jose_rs::algorithm::JweAlgorithm::EcdhEsA128kw,
+            "ECDH-ES+A192KW" => jose_rs::algorithm::JweAlgorithm::EcdhEsA192kw,
+            // The loop's own list.
+            _ => jose_rs::algorithm::JweAlgorithm::EcdhEsA256kw,
+        };
+        let plaintext = br#"{"credential":"credential-jwt-1"}"#;
+        let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+            &recipient,
+            jose_rs::header::JoseHeader::for_jwe(
+                alg_name,
+                jose_rs::algorithm::JweEncryption::A256GCM,
+            ),
+            plaintext,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        )
+        .unwrap_or_else(|err| panic!("{alg} encrypt: {err}"));
+        let decrypted = decrypt_encrypted_response(&jwe, &key)
+            .unwrap_or_else(|err| panic!("{alg} decrypt: {err}"));
+        assert_eq!(decrypted.credential.as_deref(), Some("credential-jwt-1"));
+    }
+}
+
+/// The request side (§11.3) negotiates and encrypts with the same
+/// family: an issuer advertising `ECDH-ES+A256KW` — and the widened
+/// enc set — gets its Credential Request as a JWE under the composite,
+/// the protected header naming the issuer key's `kid`, opened by the
+/// issuer's private key pinned to the alg the JWE used (#409: the
+/// request side's `IMPLEMENTED` was the same single value as the
+/// response side's candidates, so a composite-only issuer could not
+/// have its request encrypted either). The assertions read the JOSE
+/// layer's own authenticated header (`decrypt_with_jwk_authenticated`
+/// returns the copy the AEAD tag covered) — never a re-implementation
+/// of JOSE parsing.
+#[test]
+fn the_request_side_encrypts_with_the_composite_family() {
+    for (alg, enc) in [("ECDH-ES+A256KW", "A256GCM"), ("ECDH-ES+A128KW", "A192GCM")] {
+        let issuer = jose_rs::jwk::generate::generate_ec("P-256").expect("issuer keygen");
+        let public_json = issuer.to_public_jwk().to_json().expect("public jwk json");
+        let mut public: serde_json::Value = serde_json::from_str(&public_json).expect("public jwk");
+        public["kid"] = serde_json::json!("enc-1");
+        public["use"] = serde_json::json!("enc");
+        let config = RequestEncryptionConfig {
+            jwks: serde_json::json!({ "keys": [public] }),
+            alg_values: vec![alg.to_owned()],
+            enc_values: vec![enc.to_owned()],
+            required: true,
+        };
+
+        let body = serde_json::json!({
+            "credential_configuration_id": "test-configuration",
+            "proofs": { "jwt": ["proof-jwt"] },
+        });
+        let jwe = encrypt_request_body(&config, &body)
+            .unwrap_or_else(|err| panic!("{alg} request encryption: {err}"));
+
+        // The issuer opens its request: the private JWK pinned to the
+        // alg the negotiation resolved — jose-rs refuses a
+        // jwk.alg/header.alg mismatch (algorithm-substitution guard),
+        // so the decrypt succeeding proves the JWE used the composite.
+        let mut private = issuer;
+        private.alg = Some(alg.to_owned());
+        let authenticated = jose_rs::jwe::compact::decrypt_with_jwk_authenticated(&private, &jwe)
+            .unwrap_or_else(|err| panic!("{alg} request decrypt: {err}"));
+        let (plaintext, header) = (authenticated.value, authenticated.protected);
+        assert_eq!(header.alg, alg);
+        assert_eq!(header.enc.as_deref(), Some(enc));
+        assert_eq!(header.kid.as_deref(), Some("enc-1"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&plaintext).expect("request body"),
+            body
+        );
+    }
 }
 
 #[test]
