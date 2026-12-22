@@ -1268,6 +1268,10 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
         })
         .await;
         assert!(
+            text.starts_with(':') && !text.contains("id:") && !text.contains("data:"),
+            "an idle browser sees a comment before its first flow and no cursor"
+        );
+        assert!(
             !text.contains("parsing_offer") && !text.contains("offer_parsed"),
             "the cursorless stream replays nothing (4.3.3): {text}"
         );

@@ -1,5 +1,5 @@
 //! One unlocked wallet. The host supplies its normal ports and an opaque account scope.
-//! Nothing on this path accepts an external flow ID or a remote message.
+//! A WMP channel can orchestrate one invocation. It never supplies local wallet record IDs.
 
 use std::sync::Arc;
 
@@ -72,6 +72,48 @@ impl LocalError {
             Self::Incomplete => "incomplete_operation",
         }
     }
+}
+
+/// A child prompt received on the authenticated WMP transport (OpenID4x §§3.2–3.3).
+/// The transport supplies the session and *parent* flow that received the prompt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prompt {
+    /// Authenticated WMP session.
+    pub session_id: String,
+    /// Parent OID4VP flow.
+    pub flow_id: String,
+    /// Child parameters, including parent_flow_id.
+    pub params: serde_json::Value,
+    /// The trust_evaluated event of this parent (OpenID4x §7.4).
+    pub trust: serde_json::Value,
+}
+
+/// Result of the server's one delivery to the verifier (OpenID4x §3.2.4).
+#[derive(Default, Deserialize)]
+pub struct RemoteReceipt {
+    /// Verifier's return link, if any.
+    pub redirect_uri: Option<String>,
+    /// Verifier's response code, if any.
+    pub response_code: Option<String>,
+}
+
+/// One authenticated WMP session bound to one presentation. The adapter owns
+/// correlation, cancellation on disconnect and deadlines. Never retry a submission.
+#[async_trait::async_trait]
+pub trait PresentationChannel: Send + Sync {
+    /// Start the original link and wait for the match child.
+    async fn start(&self, link: &str) -> Result<Prompt, LocalError>;
+    /// Report a positive match and await the parent's consent step.
+    async fn matched(&self) -> Result<(), LocalError>;
+    /// Report an unsatisfied request without disclosing wallet information.
+    async fn unmatched(&self) -> Result<(), LocalError>;
+    /// Decline at the consent step.
+    async fn decline(&self) -> Result<(), LocalError>;
+    /// Send only the disclosure decision and query IDs, then await the sign child.
+    async fn select(&self, params: serde_json::Value) -> Result<Prompt, LocalError>;
+    /// Complete the sign child and await the parent's terminal result.
+    async fn submit(&self, result: serde_json::Value) -> Result<RemoteReceipt, LocalError>;
 }
 
 /// A verifier response returns through exactly one delivery channel.
@@ -419,10 +461,35 @@ impl LocalWallet {
         &self,
         request: LocalPresentation,
     ) -> Result<PresentationOutcome, LocalError> {
+        self.presentation(request, None).await
+    }
+
+    /// Present a QR code or link through a WMP orchestrator. Local wallet ports
+    /// retain review, authentication, holder keys, proof work and sealing.
+    ///
+    /// # Errors
+    ///
+    /// The channel failed, a prompt disagreed with the request or the wallet could not present.
+    pub async fn present_remote(
+        &self,
+        link: String,
+        channel: &dyn PresentationChannel,
+    ) -> Result<PresentationOutcome, LocalError> {
+        self.presentation(LocalPresentation::uri(link), Some(channel))
+            .await
+    }
+
+    async fn presentation(
+        &self,
+        request: LocalPresentation,
+        channel: Option<&dyn PresentationChannel>,
+    ) -> Result<PresentationOutcome, LocalError> {
         let (_running, cancel) = self.begin()?;
         let op = self.operation::<Answer>("oid4vp", self.id()?);
         let handler = Oid4vpFlow::new(Some(Arc::new(PdpTrust)));
-        match Abortable::new(handler.present(&op.ctx, &op.start(None), request), cancel).await {
+        let params = op.start(None);
+        let run = handler.present_over(&op.ctx, &params, request, channel);
+        match Abortable::new(run, cancel).await {
             Err(_) => Ok(PresentationOutcome::Cancelled {
                 delivery: Delivery::Unavailable,
             }),

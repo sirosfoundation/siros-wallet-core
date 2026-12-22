@@ -11,6 +11,8 @@
 //! via `spawn_local`, and a thread-safe oneshot channel hands the
 //! answer back to the engine's executor.
 
+pub(crate) mod channel;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;

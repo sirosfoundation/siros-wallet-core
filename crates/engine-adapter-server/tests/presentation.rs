@@ -11,6 +11,7 @@ use wmp_core::{context::RequestContext, principal::Principal};
 
 const RESPONSE: &str = "https://verifier.example/response";
 const CLIENT: &str = "redirect_uri:https://verifier.example/response";
+const EXTENSION: &str = "org.siros.wallet.presentation";
 const NONCE: &str = "n-0S6_WzA2Mj";
 
 struct Verifier(mpsc::UnboundedSender<HttpRequest>, Value);
@@ -18,7 +19,18 @@ struct Verifier(mpsc::UnboundedSender<HttpRequest>, Value);
 #[async_trait::async_trait]
 impl HttpClient for Verifier {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        self.0.send(request).expect("record the POST");
+        let fetch = request.purpose == FetchPurpose::RequestObject;
+        self.0.send(request).expect("record the verifier request");
+        if fetch {
+            return Ok(HttpResponse {
+                status: 200,
+                headers: vec![(
+                    "Content-Type".into(),
+                    "application/oauth-authz-req+jwt".into(),
+                )],
+                body: self.1.as_str().unwrap().as_bytes().to_vec(),
+            });
+        }
         Ok(HttpResponse {
             status: 200,
             headers: vec![],
@@ -50,12 +62,16 @@ fn send(server: &EngineServer, request: Value) -> Option<Value> {
 }
 
 fn session(server: &EngineServer) -> Value {
+    offer(server, json!({"flows": {}, "oid4vp": {}}))
+}
+
+fn offer(server: &EngineServer, capabilities: Value) -> Value {
     let reply = send(
         server,
         json!({
             "jsonrpc": "2.0", "id": "session", "method": "wmp.session.create",
             "params": {"wmp": {"version":"0.1"}, "security": {"mode": "tls"},
-                "capabilities_offered": {"flows": {}, "oid4vp": {}}}
+                "capabilities_offered": capabilities}
         }),
     )
     .unwrap();
@@ -72,6 +88,10 @@ impl Wallet {
     }
 
     async fn with_response(response: Value) -> Self {
+        Self::with_offer(response, json!({"flows": {}, "oid4vp": {}})).await
+    }
+
+    async fn with_offer(response: Value, capabilities: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let pdp_url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -92,7 +112,7 @@ impl Wallet {
             }
             .with_http(Arc::new(Verifier(tx, response))),
         );
-        let wmp = session(&server);
+        let wmp = offer(&server, capabilities);
         let events = server
             .outbox
             .subscribe(wmp["session_id"].as_str().unwrap())
@@ -181,22 +201,27 @@ impl Wallet {
             link.query_pairs_mut()
                 .append_pair("client_metadata", &metadata.to_string());
         }
+        self.start_link(link.as_str());
+        let m = self.next("wmp.flow.start").await;
+        assert_eq!(m["flow_type"], "match");
+        assert_eq!(m["params"]["parent_flow_id"], self.flow);
+        assert_eq!(m["params"]["dcql_query"], query);
+        m
+    }
+
+    fn start_link(&self, link: &str) {
+        let flow = self.flow.as_str();
         let reply = send(
             &self.server,
             json!({
                 "jsonrpc":"2.0", "id":flow, "method":"wmp.flow.start",
                 "params":{"wmp":self.wmp, "flow_id":flow, "flow_type":"oid4vp",
-                    "params":{"request_uri":link.as_str()}}
+                    "params":{"request_uri":link}}
             }),
         )
         .unwrap();
         assert_eq!(reply["result"]["flow_id"], flow, "{reply}");
         assert_eq!(reply["result"]["wmp"], self.wmp);
-        let m = self.next("wmp.flow.start").await;
-        assert_eq!(m["flow_type"], "match");
-        assert_eq!(m["params"]["parent_flow_id"], flow);
-        assert_eq!(m["params"]["dcql_query"], query);
-        m
     }
 
     fn complete(&self, child: &Value, result: Value) {
@@ -280,6 +305,105 @@ impl Wallet {
 
 fn accept() -> Value {
     json!({"consent":true,"selections":[{"query_id":"pid"}]})
+}
+
+/// WMP Core §9.5, OpenID4x §§2.3 and 3.2.5. Only an opted-in wallet
+/// receives the signed object. Show the exact entries before consent and keep
+/// the object out of progress replay and the later signing prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_transaction_evidence_is_negotiated_and_delivered_once() {
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    };
+    use sha2::{Digest, Sha256};
+    let pair = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(Vec::new())
+        .unwrap()
+        .self_signed(&pair)
+        .unwrap();
+    let client = format!(
+        "x509_hash:{}",
+        URL_SAFE_NO_PAD.encode(Sha256::digest(cert.der()))
+    );
+    let raw = URL_SAFE_NO_PAD.encode(json!({
+        "type":"urn:eudi:sca:account_access:1","credential_ids":["pid"],
+        "transaction_data_hashes_alg":"sha-256",
+        "payload":{"transaction_id":"a-0001","aisp":{"legal_name":"Example Ltd",
+            "brand_name":"Example","domain_name":"aisp.example.com"},"description":"Read balances"}
+    }).to_string());
+    let params = json!({
+        "client_id":client,"response_type":"vp_token","response_mode":"direct_post",
+        "response_uri":RESPONSE,"nonce":NONCE,"aud":"https://self-issued.me/v2",
+        "dcql_query":{"credentials":[{"id":"pid","format":"dc+sd-jwt",
+            "meta":{"vct_values":["urn:eudi:pid:1"]}}]},
+        "transaction_data":[raw]
+    });
+    let mut key = jose_rs::jwk::pem::jwk_from_pem(&pair.serialize_pem()).unwrap();
+    key.alg = Some("ES256".into());
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("oauth-authz-req+jwt".into());
+    header.x5c = Some(vec![STANDARD.encode(cert.der())]);
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let jws = jose_rs::jws::compact::sign_with_jwk_options(
+        &key,
+        &serde_json::to_vec_pretty(&params).unwrap(),
+        &header,
+        &options,
+    )
+    .unwrap();
+    let link =
+        format!("openid4vp://?client_id={client}&request_uri=https://verifier.example/request");
+    for (extension, tx, extended) in [
+        (json!({"versions":[1]}), false, false),
+        (json!({"versions":[2]}), true, false),
+        (json!([[1]]), true, false),
+        (json!({"versions":[2,1]}), true, true),
+    ] {
+        let mut offer = json!({"flows": {}, "oid4vp": {}, (EXTENSION): extension});
+        if tx {
+            offer["transaction_data"] = json!({"versions":[1]});
+        }
+        let mut wallet = Wallet::with_offer(json!(jws), offer).await;
+        wallet.flow = "payment".into();
+        wallet.start_link(&link);
+        if !tx {
+            let error = wallet.next("wmp.flow.error").await;
+            assert_eq!(error["code"], -31005);
+            assert_eq!(error["data"]["unsupported"], "transaction_data");
+            assert!(!error.to_string().contains(&jws));
+            continue;
+        }
+        let m = wallet.next("wmp.flow.start").await;
+        assert_eq!(m["flow_type"], "match");
+        let ask = &m["params"];
+        assert_eq!(
+            wallet.posts.try_recv().unwrap().purpose,
+            FetchPurpose::RequestObject
+        );
+        if extended {
+            assert_eq!(ask[EXTENSION]["request_object"], jws);
+            assert_eq!(ask["transaction_data"][0]["raw"], raw);
+            assert_eq!(ask["nonce"], NONCE);
+            assert_eq!(ask["verifier_trust"], "permit");
+        } else {
+            assert!(ask.get(EXTENSION).is_none());
+            assert!(ask.get("transaction_data").is_none());
+        }
+        wallet.complete(&m, json!({"satisfiable":true}));
+        let consent = wallet.next("wmp.flow.progress").await;
+        assert_eq!(consent["step"], "awaiting_consent");
+        let review = &consent["payload"];
+        assert_eq!(review["transaction_data"], ask["transaction_data"]);
+        assert_eq!(review["verifier_trust"], ask["verifier_trust"]);
+        assert!(!review.to_string().contains(&jws));
+        assert!(wallet.select(&wallet.wmp, accept())["result"].is_object());
+        let sign = wallet.next("wmp.flow.start").await;
+        assert_eq!(sign["params"]["transaction_data"][0]["raw"], raw);
+        assert!(!sign.to_string().contains(&jws));
+        assert!(wallet.posts.is_empty());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,7 +1,7 @@
 //! Local browser operations. Keep IDs, authorization state and protocol routing in Rust.
 
 use engine_oid4vp::{
-    local::{IssueOffer, LocalError, LocalWallet},
+    local::{IssueOffer, LocalError, LocalWallet, PresentationOutcome},
     LocalPresentation, PickerSelection, StartError,
 };
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     dispatch::PageClock,
-    ports::{from_js_value, to_js_value},
+    ports::{channel::Channel, from_js_value, to_js_value},
     WasmEngine,
 };
 
@@ -167,6 +167,27 @@ impl Wallet {
         let request = request.into_request()?;
         self.start()?;
         outcome(self.inner.present(request).await)
+    }
+
+    /// Present a QR code or link through one authenticated WMP session. Review,
+    /// authentication, holder keys, proof work and response sealing remain local.
+    #[wasm_bindgen(js_name = presentRemote, unchecked_return_type = "PresentationOutcome")]
+    pub async fn present_remote(
+        &self,
+        link: String,
+        #[wasm_bindgen(unchecked_param_type = "PresentationChannel")] channel: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let channel = Channel::new(&channel)?;
+        self.start()?;
+        let result = self.inner.present_remote(link, &channel).await;
+        // A busy handle did not start this operation. Leave its existing session alone.
+        if !matches!(
+            result,
+            Ok(PresentationOutcome::Presented { .. }) | Err(LocalError::Busy)
+        ) {
+            channel.cancel().await;
+        }
+        outcome(result)
     }
 
     /// Issue from an offer URI. Store the credential instances through `host.receiveIssuance`.

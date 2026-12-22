@@ -1021,7 +1021,10 @@ async fn get_events(
                     .data(String::from_utf8_lossy(&event.data)),
             )
         });
-    Sse::new(stream)
+    // Flush the subscription now. Firefox waits for body bytes before it
+    // starts the flow. A comment never advances the cursor (WMP Transport §4.3).
+    let ready = tokio_stream::once(Ok(Event::default().comment("ready")));
+    Sse::new(ready.chain(stream))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

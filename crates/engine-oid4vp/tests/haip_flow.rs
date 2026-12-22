@@ -8,6 +8,12 @@
 //!
 //! X1: the same request in plain `direct_post` answers on the core path, one POST of §8.2's form.
 
+#[cfg(feature = "wmp")]
+#[path = "common/approval.rs"]
+mod approval;
+#[cfg(feature = "wmp")]
+#[path = "common/channel.rs"]
+mod channel;
 mod common;
 
 use std::sync::Arc;
@@ -24,16 +30,56 @@ use siros_openid4vp::host::RequestDecryption;
 use siros_openid4vp::jose::CompactJwe;
 use siros_testkit::TestRequestDecryption;
 
-#[tokio::test]
-async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri() {
-    let log = Arc::new(Log::default());
-    let object = signed_object(&payload(
+fn sealed_request() -> String {
+    signed_object(&payload(
         SAN,
         "direct_post.jwt",
         &verifier_key(),
         &pid_query(),
         "",
-    ));
+    ))
+}
+
+fn decrypt(posted: &[Vec<(String, String)>], content_type: Option<&str>) -> Value {
+    let [form] = posted else {
+        panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
+    };
+    let [(name, jwe)] = form.as_slice() else {
+        panic!("§8.3.1: response alone, got {form:?}")
+    };
+    assert_eq!(name, "response");
+    let jwe = CompactJwe::parse(jwe.as_str(), &TestRequestDecryption.decrypts()).expect("a JWE");
+    assert_eq!(
+        jwe.header().get("cty").and_then(|v| v.as_str()),
+        content_type
+    );
+    let key = TestRequestDecryption
+        .ephemeral_key()
+        .expect("the Verifier's key");
+    let plaintext = TestRequestDecryption
+        .decrypt(key, &jwe)
+        .expect("sealed to the Verifier's key");
+    let response: Value = serde_json::from_slice(&plaintext).expect("JSON");
+    assert_eq!(response["state"], json!(STATE), "§5.2: state as received");
+    response
+}
+
+#[cfg(feature = "wmp")]
+#[tokio::test]
+async fn wmp_wallet_seals_the_jarm_claims_for_the_verifier() {
+    let posted = channel::run(wallet(&[pid("1990-01-01")]), sealed_request(), "pid", None).await;
+    let response = decrypt(&posted, Some("JWT"));
+    assert_eq!(response["iss"], "https://self-issued.me/v2");
+    assert_eq!(response["aud"], SAN);
+    assert_eq!(response["iat"], common::NOW);
+    assert_eq!(response["exp"], common::NOW + 300);
+    assert!(response["vp_token"]["pid"][0].is_string());
+}
+
+#[tokio::test]
+async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri() {
+    let log = Arc::new(Log::default());
+    let object = sealed_request();
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
@@ -62,23 +108,8 @@ async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri()
         .await
         .expect("the flow completes");
 
-    let posted = http.posted();
-    let [form] = posted.as_slice() else {
-        panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
-    };
-    let [(name, jwe)] = form.as_slice() else {
-        panic!("§8.3.1: response alone, got {form:?}")
-    };
-    assert_eq!(name, "response");
-    let jwe = CompactJwe::parse(jwe.as_str(), &TestRequestDecryption.decrypts()).expect("a JWE");
-    let key = TestRequestDecryption
-        .ephemeral_key()
-        .expect("the Verifier's key");
-    let plaintext = TestRequestDecryption
-        .decrypt(key, &jwe)
-        .expect("sealed to the Verifier's key");
-    let response: Value = serde_json::from_slice(&plaintext).expect("JSON");
-    assert_eq!(response["state"], json!(STATE), "§5.2: state as received");
+    let response = decrypt(&http.posted(), None);
+    assert!(response.get("iss").is_none());
     let presentation = response["vp_token"]["pid"][0]
         .as_str()
         .expect("§8.1: the PID query's presentation");

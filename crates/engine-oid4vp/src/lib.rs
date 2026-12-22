@@ -65,6 +65,8 @@ pub use dispatch::Oid4vpFlow;
 #[cfg(feature = "present")]
 pub use flow::factor;
 #[cfg(feature = "wmp")]
+pub use flow::projection::PresentationExtension;
+#[cfg(feature = "wmp")]
 pub use flow::remote::{
     orchestrate, RemoteAnswer, RemoteApproval, RemoteConsent, RemotePost, RemoteRequest,
     RemoteWallet,

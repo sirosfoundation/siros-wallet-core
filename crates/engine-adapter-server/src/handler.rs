@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use engine_oid4vp::PresentationExtension;
 use wmp_core::context::RequestContext;
 use wmp_core::error::{RpcError, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
 use wmp_core::handler::Handler;
@@ -417,6 +418,9 @@ impl Handler for EngineHandler {
         // incompatible offer before its version could be replaced by ours.
         let mut params = params.clone();
         if let Some(offered) = &mut params.capabilities_offered {
+            if !PresentationExtension::offered(offered) {
+                offered.0.remove(PresentationExtension::NAME);
+            }
             if !offered.offers_transaction_data(wmp_core::types::TRANSACTION_DATA_VERSION_1) {
                 offered
                     .0
@@ -1240,6 +1244,9 @@ pub(crate) fn supported_capabilities(
                     "supported_response_modes": ["direct_post", "direct_post.jwt"],
                     "supported_formats": ["dc+sd-jwt", "mso_mdoc", "zkp_req"],
                     "supported_algorithms": ["ES256"],
+                },
+                (PresentationExtension::NAME): {
+                    "versions": [PresentationExtension::VERSION],
                 },
                 "transaction_data": {
                     "versions": [wmp_core::types::TRANSACTION_DATA_VERSION_1],

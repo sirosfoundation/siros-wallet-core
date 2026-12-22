@@ -4,6 +4,12 @@
 //! verified by the core path at each read (§6, §7). The oracles are §7's text, Core §6.1's
 //! `metadata_integrity` and W3C SRI's SHA-256.
 
+#[cfg(feature = "wmp")]
+#[path = "common/approval.rs"]
+mod approval;
+#[cfg(feature = "wmp")]
+#[path = "common/channel.rs"]
+mod channel;
 mod common;
 
 use std::sync::Arc;
@@ -117,13 +123,13 @@ struct Ran {
 }
 
 /// A PaSO payment for the card's query, by URI, in plain `direct_post`.
-async fn run(jwt: &str) -> Ran {
+fn payment_request() -> String {
     let entry = format!(
         r#"{{"type":"{PAY}","credential_ids":["pid"],"payload":{{"transaction_id":"t-1","amount":"49.99 EUR","payee":{{"name":"Shop Inc.","id":"DE98ZZZ09999999999"}}}}}}"#
     );
     let query = json!({"credentials": [{"id": "pid", "format": "dc+sd-jwt",
         "meta": {"vct_values": ["urn:eudi:pid:1"]}}]});
-    let object = signed_object(&payload(
+    signed_object(&payload(
         SAN,
         "direct_post",
         &verifier_key(),
@@ -132,7 +138,11 @@ async fn run(jwt: &str) -> Ran {
             r#","transaction_data":["{}"]"#,
             URL_SAFE_NO_PAD.encode(&entry)
         ),
-    ));
+    ))
+}
+
+async fn run(jwt: &str) -> Ran {
+    let object = payment_request();
     let log = Arc::new(Log::default());
     let http = Arc::new(Http::new(
         Arc::clone(&log),
@@ -187,6 +197,19 @@ async fn presents(jwt: &str) {
     let [form] = ran.posted.as_slice() else {
         panic!("one POST, got {:?}", ran.posted);
     };
+    let claims = binding_claims(form);
+    assert_eq!(
+        claims["metadata_integrity"],
+        json!(format!(
+            "sha256-{}",
+            STANDARD.encode(Sha256::digest(jwt.as_bytes()))
+        )),
+        "Core §6.1"
+    );
+    assert!(ran.sink.progress("credential_excluded").is_empty());
+}
+
+fn binding_claims(form: &[(String, String)]) -> Value {
     let vp_token: Value = serde_json::from_str(
         &form
             .iter()
@@ -201,21 +224,26 @@ async fn presents(jwt: &str) {
         .rsplit('~')
         .next()
         .expect("the KB-JWT");
-    let claims: Value = serde_json::from_slice(
+    serde_json::from_slice(
         &URL_SAFE_NO_PAD
             .decode(kb.split('.').nth(1).expect("the payload"))
             .expect("base64url"),
     )
-    .expect("JSON");
-    assert_eq!(
-        claims["metadata_integrity"],
-        json!(format!(
-            "sha256-{}",
-            STANDARD.encode(Sha256::digest(jwt.as_bytes()))
-        )),
-        "Core §6.1"
+    .expect("JSON")
+}
+
+/// The current PaSO profile binds the original compact JWS, including its signature.
+#[cfg(feature = "wmp")]
+#[tokio::test]
+async fn remote_payment_binds_the_original_request() {
+    let jwt = metadata_jwt("urn:eudi:pid:1", 600);
+    let request = payment_request();
+    let expected = format!(
+        "sha256-{}",
+        STANDARD.encode(Sha256::digest(request.as_bytes()))
     );
-    assert!(ran.sink.progress("credential_excluded").is_empty());
+    let posts = channel::run(card_wallet(&jwt), request, "pid", None).await;
+    assert_eq!(binding_claims(&posts[0])["request_integrity"], expected);
 }
 
 /// §7: a held JWT that fails a step excludes the credential, whose metadata the core never

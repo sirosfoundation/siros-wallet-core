@@ -184,6 +184,16 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         self.records.iter().map(|record| record.credential)
     }
 
+    /// Each selected DCQL query once, in request order. This lets a wallet
+    /// disclose its choice of alternative without releasing local record IDs.
+    pub fn selected_queries(&self) -> impl Iterator<Item = &str> {
+        let selected = crate::request::QuerySet::of(self.records.iter().map(|record| record.query));
+        self.request
+            .indexed_queries()
+            .filter(move |(index, _)| selected.contains(*index))
+            .map(|(_, query)| query.id().as_str())
+    }
+
     /// The resources the caller fetches, one per slot, in order.
     #[must_use]
     pub fn questions(&self) -> &[Resource] {

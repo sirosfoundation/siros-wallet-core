@@ -16,6 +16,11 @@ Show the actual disclosures and transactions in `review(screen)`. On approval re
 the chosen plan and the option indices for each slot. A picker choice only preselects.
 Authorization recovery requires the same account and persistent protected storage.
 
+For remote QR or link presentations, call `wallet.presentRemote(link, channel)` with a
+fresh authenticated `PresentationChannel` that negotiated `org.siros.wallet.presentation`
+version 1. The wallet verifies the request and uses the same review and key callbacks.
+Once retrieval starts, never retry the link locally. Keep DC API and binary CWT local.
+
 ## Status and requirements
 
 - **Version:** below 1.0, so a minor release can change the API. The

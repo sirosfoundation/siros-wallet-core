@@ -122,6 +122,7 @@ pub(crate) fn build(
     builder.client_prefix(siros_x509::X509SanUri);
     builder.client_prefix(siros_did::DecentralizedIdentifier);
     builder.request_encryption(siros_openid4vp::uri::EncryptedRequests);
+    builder.response_parameters(crate::host::WmpJarm);
     catalogue(builder, paso, proofs)
 }
 

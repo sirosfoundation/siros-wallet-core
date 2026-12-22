@@ -12,6 +12,7 @@ use siros_openid4vp::plugins::Fault;
 use siros_openid4vp::request::{AgreeableKey, Agreements, ContentEncryption, Curve, KeyAgreement};
 
 use crate::fault::{caused, fault};
+use crate::host::WmpJarm;
 
 /// What the module encrypts to: ECDH-ES on P-256, A256GCM before A128GCM (HAIP §5).
 const AGREEMENTS: Agreements = Agreements::new(
@@ -60,36 +61,66 @@ impl Haip for EngineHaip {
         enc: ContentEncryption<'_>,
         plaintext: &[u8],
     ) -> Result<SealedJwe, Fault> {
-        let encryption = match enc.as_str() {
-            "A256GCM" => jose_rs::algorithm::JweEncryption::A256GCM,
-            "A128GCM" => jose_rs::algorithm::JweEncryption::A128GCM,
-            other => {
-                return Err(fault(siros_openid4vp::detail!(
-                    "encrypt_jwe was called for enc {other}, which the module does not state",
-                    other = other.to_owned()
-                )))
-            }
-        };
-        let mut recipient: jose_rs::jwk::Jwk =
-            serde_json::from_str(&key.jwk().json_compact().to_string()).map_err(|e| {
-                caused(
-                    siros_openid4vp::detail!("the Verifier's key as jose-rs reads it"),
-                    e,
-                )
-            })?;
-        recipient.alg = Some(KeyAgreement::ECDH_ES.as_str().to_owned());
-        let mut header = jose_rs::header::JoseHeader::for_jwe(
-            jose_rs::algorithm::JweAlgorithm::EcdhEs,
-            encryption,
-        );
-        header.kid = Some(key.kid().to_string());
-        let compact = jose_rs::jwe::compact::encrypt_with_jwk_header(
-            &recipient, header, plaintext, encryption,
-        )
-        .map_err(|e| caused(siros_openid4vp::detail!("the JWE to the Verifier's key"), e))?;
-        SealedJwe::parse(compact)
-            .map_err(|e| caused(siros_openid4vp::detail!("jose-rs's compact JWE"), e))
+        seal(key, enc, plaintext, None)
     }
+}
+
+impl Haip for WmpJarm {
+    fn verifies(&self) -> JwsAlgorithms {
+        EngineHaip.verifies()
+    }
+
+    fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid> {
+        EngineHaip.verify(key, signed)
+    }
+
+    fn agreements(&self) -> Agreements {
+        EngineHaip.agreements()
+    }
+
+    fn encrypt_jwe(
+        &self,
+        key: &AgreeableKey<'_>,
+        enc: ContentEncryption<'_>,
+        plaintext: &[u8],
+    ) -> Result<SealedJwe, Fault> {
+        seal(key, enc, plaintext, Some("JWT"))
+    }
+}
+
+fn seal(
+    key: &AgreeableKey<'_>,
+    enc: ContentEncryption<'_>,
+    plaintext: &[u8],
+    content_type: Option<&str>,
+) -> Result<SealedJwe, Fault> {
+    let encryption = match enc.as_str() {
+        "A256GCM" => jose_rs::algorithm::JweEncryption::A256GCM,
+        "A128GCM" => jose_rs::algorithm::JweEncryption::A128GCM,
+        other => {
+            return Err(fault(siros_openid4vp::detail!(
+                "encrypt_jwe was called for enc {other}, which the module does not state",
+                other = other.to_owned()
+            )))
+        }
+    };
+    let mut recipient: jose_rs::jwk::Jwk =
+        serde_json::from_str(&key.jwk().json_compact().to_string()).map_err(|e| {
+            caused(
+                siros_openid4vp::detail!("the Verifier's key as jose-rs reads it"),
+                e,
+            )
+        })?;
+    recipient.alg = Some(KeyAgreement::ECDH_ES.as_str().to_owned());
+    let mut header =
+        jose_rs::header::JoseHeader::for_jwe(jose_rs::algorithm::JweAlgorithm::EcdhEs, encryption);
+    header.kid = Some(key.kid().to_string());
+    header.cty = content_type.map(str::to_owned);
+    let compact =
+        jose_rs::jwe::compact::encrypt_with_jwk_header(&recipient, header, plaintext, encryption)
+            .map_err(|e| caused(siros_openid4vp::detail!("the JWE to the Verifier's key"), e))?;
+    SealedJwe::parse(compact)
+        .map_err(|e| caused(siros_openid4vp::detail!("jose-rs's compact JWE"), e))
 }
 
 /// The SEC1 uncompressed form (`04 || x || y`) of a P-256 public JWK (RFC 7518 §6.2.1); `None`

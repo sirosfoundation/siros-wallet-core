@@ -869,6 +869,29 @@ export type PresentationRequest = string | {
   selection?: readonly [PickerSlot, ...PickerSlot[]];
 };
 
+/** The transport correlates a child prompt to its authenticated session and parent flow. */
+export interface PresentationPrompt {
+  sessionId: string;
+  flowId: string;
+  params: JsonValue;
+  trust: JsonValue;
+}
+
+/** One WMP presentation. Forward prompts and answers unchanged. Never retry a submission. */
+export interface PresentationChannel {
+  start(link: string): Promise<PresentationPrompt>;
+  matched(): Promise<void>;
+  unmatched(): Promise<void>;
+  decline(): Promise<void>;
+  select(decision: { consent: true; selections: { query_id: string }[] }): Promise<PresentationPrompt>;
+  submit(result: { vp_token: Record<string, string[]> } | { response_jwe: string }): Promise<{
+    redirect_uri?: string;
+    response_code?: string;
+  }>;
+  /** Stop outstanding callbacks and release the session. Safe to repeat after a decline. */
+  cancel(): Promise<void>;
+}
+
 /** How to finish an approved presentation or an error the user released. */
 export type PresentationDelivery =
   | { channel: "dc_api"; response: JsonValue }

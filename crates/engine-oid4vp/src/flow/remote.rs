@@ -1,9 +1,8 @@
 //! WMP OpenID4x §§3.2–3.3 and 7. The remote wallet owns its selection and
 //! presentations. The orchestrator owns the authenticated request and return route.
 
-use super::{flow_error, submit, EngineHost, Setup, Wallet};
+use super::{flow_error, projection, submit, EngineHost, Setup, Wallet};
 use crate::arrive::{self, Start};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use engine_core::runtime::FlowContext;
 use serde_json::{json, value::RawValue, Map, Value};
 use siros_openid4vp::{
@@ -129,6 +128,19 @@ impl<'a> RemoteConsent<'a> {
         Ok(selected)
     }
 
+    /// WMP OpenID4x §3.2.2. Keep the signed request out of progress replay.
+    #[must_use]
+    pub fn consent_params(&self) -> Value {
+        let mut payload = Map::new();
+        if let Some(permit) = self.signing.get("verifier_trust") {
+            payload.insert("verifier_trust".into(), permit.clone());
+            if let Some(entries) = self.signing.get("transaction_data") {
+                payload.insert("transaction_data".into(), entries.clone());
+            }
+        }
+        Value::Object(payload)
+    }
+
     /// Consume the one parent action (OpenID4x §3.2.3.1).
     ///
     /// # Errors
@@ -239,10 +251,6 @@ pub(super) fn arrival(params: &FlowStartParams) -> Result<Start, HandlerError> {
     arrive::read(&normalized).map_err(flow_error)
 }
 
-fn value(node: &Node<'_>) -> Result<Value, HandlerError> {
-    serde_json::from_str(&node.json_compact().to_string()).map_err(flow_error)
-}
-
 /// WMP §7.4 permits only the verified identifiers. A resolution does not authorize
 /// a verifier and unrecognized PDP fields stay local, including inside the array.
 pub(super) fn verifier_ids(decisions: &[(Evaluation, Option<Decision>)]) -> Vec<Value> {
@@ -281,137 +289,6 @@ pub(super) fn verifier_ids(decisions: &[(Evaluation, Option<Decision>)]) -> Vec<
         }
     }
     ids
-}
-
-/// The deployed link profile's sessionId (WMP §7.3) is a session hint, separate
-/// from the authenticated verifier identity and absent on ordinary presentations.
-fn verifier_session(start: &Start) -> Result<Option<String>, HandlerError> {
-    let Start::Uri(link) = start else {
-        return Ok(None);
-    };
-    let Some((_, query)) = link.split_once('?') else {
-        return Ok(None);
-    };
-    let fields: Vec<(String, String)> = serde_urlencoded::from_str(query).map_err(flow_error)?;
-    let mut ids = fields
-        .into_iter()
-        .filter_map(|(name, value)| (name == "sessionId").then_some(value));
-    let first = ids.next();
-    if first.as_deref() == Some("") || ids.next().is_some() {
-        return Err(flow_error("invalid verifier session identifier"));
-    }
-    Ok(first)
-}
-
-/// Project the validated request once. The raw transaction entry is the exact hash
-/// input. The convenience fields are derived from that same entry (§3.2.5).
-fn asks<'a>(
-    parent: &str,
-    request: &'a Request<'a>,
-    endpoint: &str,
-    route: &'a AnswerRoute<'a, EngineHost>,
-    mode: Mode<'a>,
-    start: &Start,
-) -> Result<RemoteRequest<'a>, HandlerError> {
-    let mode_name = match mode {
-        Mode::Clear => "direct_post",
-        Mode::Sealed(_) => "direct_post.jwt",
-    };
-    let client = request
-        .client_id()
-        .ok_or_else(|| flow_error("missing client id"))?;
-    let parameters = request.envelope().parameters();
-    let dcql = parameters
-        .json("dcql_query")
-        .ok_or_else(|| flow_error("missing DCQL"))?;
-    let verified = request.request_object().is_some();
-    let mut context = Map::from_iter([
-        ("client_id".into(), json!(client.as_str())),
-        ("response_mode".into(), json!(mode_name)),
-        ("response_uri".into(), json!(endpoint)),
-        ("signed".into(), json!(verified)),
-        (
-            "signature_verification".into(),
-            json!(if verified { "verified" } else { "none" }),
-        ),
-    ]);
-    if let Some((scheme, _)) = client.prefixed() {
-        context.insert("client_id_scheme".into(), json!(scheme));
-    }
-    let mut common = Map::from_iter([("parent_flow_id".into(), json!(parent))]);
-    if let Some(raw) = request.client_metadata() {
-        let metadata: Value = serde_json::from_str(raw.get()).map_err(flow_error)?;
-        common.insert("client_metadata".into(), metadata.clone());
-        context.insert("client_metadata".into(), metadata);
-    }
-    common.insert("verified_request".into(), Value::Object(context));
-    let mut matching = common.clone();
-    matching.insert("dcql_query".into(), value(dcql)?);
-    let mut signing = common;
-    signing.insert("action".into(), json!("sign_presentation"));
-    signing.insert("nonce".into(), json!(request.nonce().as_str()));
-    signing.insert("audience".into(), json!(client.as_str()));
-    signing.insert("response_mode".into(), json!(mode_name));
-    if let Mode::Sealed(key) = mode {
-        let thumbprint = siros_mdoc::Thumbprint::of(key.key()).map_err(flow_error)?;
-        signing.insert(
-            "verifier_jwk_thumbprint".into(),
-            json!(URL_SAFE_NO_PAD.encode(thumbprint.as_bytes())),
-        );
-        signing.insert(
-            "response_encryption".into(),
-            json!({
-                "jwk": value(key.key().jwk())?, "alg":"ECDH-ES", "enc": key.enc().as_str()
-            }),
-        );
-        if let Some(state) = request.envelope().routing().state() {
-            signing.insert("state".into(), json!(state.as_str()));
-        }
-    }
-    if request
-        .queries()
-        .iter()
-        .any(|q| q.format().as_str() == "zkp_req")
-    {
-        if let Some(id) = verifier_session(start)? {
-            signing.insert("verifier_session_id".into(), json!(id));
-        }
-    }
-    if !request.entries().is_empty() {
-        let mut entries = Vec::new();
-        for entry in request.entries() {
-            let mut item = Map::from_iter([("raw".into(), json!(entry.raw()))]);
-            for name in [
-                "type",
-                "credential_ids",
-                "payload",
-                "transaction_data_hashes_alg",
-            ] {
-                if let Some(field) = entry.members().get(name) {
-                    let field = value(field)?;
-                    item.insert(
-                        name.into(),
-                        if name == "transaction_data_hashes_alg" && field.is_string() {
-                            json!([field])
-                        } else {
-                            field
-                        },
-                    );
-                }
-            }
-            entries.push(Value::Object(item));
-        }
-        signing.insert("transaction_data".into(), Value::Array(entries));
-    }
-    Ok(RemoteRequest {
-        matching: Value::Object(matching),
-        consent: RemoteConsent {
-            request,
-            route,
-            mode,
-            signing: Value::Object(signing),
-        },
-    })
 }
 
 impl<'a> RemoteApproval<'a> {
@@ -578,7 +455,23 @@ pub(super) async fn present(
         ("direct_post.jwt", Some(key)) => Mode::Sealed(*key),
         _ => return refuse(ctx, &route, registry, host, ERR_FLOW_ERROR).await,
     };
-    let ask = asks(&ctx.flow_id, &request, uri.as_str(), &answer, mode, start)?;
+    let prompts = projection::prompts(
+        &ctx.flow_id,
+        &request,
+        uri.as_str(),
+        &answer,
+        start,
+        projection::negotiated(ctx),
+    )?;
+    let ask = RemoteRequest {
+        matching: prompts.matching,
+        consent: RemoteConsent {
+            request: &request,
+            route: &answer,
+            mode,
+            signing: prompts.signing,
+        },
+    };
     let post = match wallet.present(ctx, ask).await? {
         RemoteAnswer::Unmet => {
             return ctx

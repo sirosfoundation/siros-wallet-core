@@ -14,6 +14,9 @@
 #[cfg(feature = "wmp")]
 #[path = "common/approval.rs"]
 mod approval;
+#[cfg(feature = "wmp")]
+#[path = "common/channel.rs"]
+mod channel;
 mod common;
 
 use std::sync::Arc;
@@ -492,5 +495,33 @@ async fn relay_preserves_entries_and_requires_a_transaction_capable_wallet() {
         assert_eq!(form.len(), 2);
         assert!(form.contains(&("error".into(), code.into())));
         assert!(form.contains(&("state".into(), common::STATE.into())));
+    }
+}
+
+/// OpenID4x §§3.2–3.3. Changing a single reviewed input or moving the sign
+/// request to a different flow must stop the wallet before it uses the key.
+#[cfg(feature = "wmp")]
+#[tokio::test]
+async fn only_the_reviewed_ts12_request_can_be_signed() {
+    let raw = encoded(ACCOUNT_ACCESS);
+    let signed = object(std::slice::from_ref(&raw));
+    let wallet = || wallet_of(vec![attestation(true)]);
+    let posts = channel::run(wallet(), signed.clone(), "sca", None).await;
+    assert_eq!(
+        kb_claims(&posts[0])["transaction_data_hashes"],
+        json!([hash(&raw)])
+    );
+
+    let changes: &[channel::Change] = &[
+        |m, _| m.params["org.siros.wallet.presentation"] = json!({}),
+        |m, _| m.trust["verifier_trust"] = json!("deny"),
+        |m, _| m.params["transaction_data"][0]["raw"] = json!(encoded(EMANDATE)),
+        |_, s| s.session_id = "another-session".into(),
+        |_, s| s.params["parent_flow_id"] = json!("another-flow"),
+        |_, s| s.params["nonce"] = json!("another-nonce"),
+        |_, s| s.params["transaction_data"][0]["raw"] = json!(encoded(EMANDATE)),
+    ];
+    for change in changes {
+        channel::run(wallet(), signed.clone(), "sca", Some(*change)).await;
     }
 }

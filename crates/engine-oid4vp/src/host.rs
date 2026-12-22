@@ -10,8 +10,13 @@ use siros_openid4vp::host::{
     Seconds, Timestamp, Usable,
 };
 use siros_openid4vp::ids::CredentialId;
+use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
+use siros_openid4vp::resolve::ResponseMember;
+use siros_openid4vp::routing::{ResponseParameters, ResponseParametersHost, ResponseTypeName};
+use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::Credential;
+use siros_openid4vp::wallet_metadata::ParameterName;
 use siros_paso::risk::SignalType;
 use siros_paso::{
     CoseEncrypt, IssuerTrust, Measurement, Paso, RandomId, RandomIds, Reading, WalletVersion,
@@ -149,6 +154,7 @@ impl NymSecrets for EngineSecrets {
 #[derive(Debug)]
 pub(crate) struct EngineHost {
     platform: EnginePlatform,
+    wmp_response: bool,
     decryption: Arc<EngineRequestDecryption>,
     cwt: EngineCwtEncrypt,
     random_ids: EngineRandomIds,
@@ -168,6 +174,7 @@ impl EngineHost {
     /// The host of a step that began at `now`.
     pub(crate) fn of(shared: &Shared, wallet: Option<&WalletData>, now: Timestamp) -> Self {
         Self {
+            wmp_response: false,
             platform: EnginePlatform {
                 now,
                 usable: Vec::new(),
@@ -183,6 +190,12 @@ impl EngineHost {
             issuers: EngineIssuerTrust::of(wallet.and_then(|w| w.issuers.clone())),
             secrets: EngineSecrets::default(),
         }
+    }
+
+    /// Only a WMP wallet seals JARM responses (OpenID4x §7.7).
+    pub(crate) fn with_wmp_response(mut self, enabled: bool) -> Self {
+        self.wmp_response = enabled;
+        self
     }
 
     /// Permit only the selected registrations checked against the fresh wallet.
@@ -210,7 +223,53 @@ impl Has<dyn Platform> for EngineHost {
 
 impl Has<dyn Haip> for EngineHost {
     fn module(&self) -> &(dyn Haip + 'static) {
-        &EngineHaip
+        if self.wmp_response {
+            &WmpJarm
+        } else {
+            &EngineHaip
+        }
+    }
+}
+
+/// Additional claims in the wallet-sealed response (WMP OpenID4x §7.7).
+/// Their audience is the same authenticated session as each presentation.
+#[derive(Clone, Copy)]
+pub(crate) struct WmpJarm;
+
+const CLAIMS: [ParameterName; 4] = [
+    siros_syntax::checked!(ParameterName, "iss"),
+    siros_syntax::checked!(ParameterName, "aud"),
+    siros_syntax::checked!(ParameterName, "iat"),
+    siros_syntax::checked!(ParameterName, "exp"),
+];
+
+impl ResponseParameters for WmpJarm {
+    fn names(&self) -> &'static [ParameterName] {
+        &CLAIMS
+    }
+}
+
+impl ResponseParametersHost<EngineHost> for WmpJarm {
+    fn members(
+        &self,
+        _: ResponseTypeName,
+        session: &Session<'_>,
+        host: &EngineHost,
+    ) -> Result<Vec<ResponseMember>, Fault> {
+        if !host.wmp_response || session.encrypted_to().is_none() {
+            return Ok(Vec::new());
+        }
+        let [iss, aud, iat, exp] = CLAIMS;
+        let now = i128::from(host.platform.now.0);
+        Ok(vec![
+            ResponseMember::new(iss, Node::String("https://self-issued.me/v2".into())),
+            ResponseMember::new(
+                aud,
+                Node::String(session.audience().as_str().to_owned().into()),
+            ),
+            ResponseMember::new(iat, Node::integer(now)),
+            ResponseMember::new(exp, Node::integer(now + 300)),
+        ])
     }
 }
 

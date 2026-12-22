@@ -476,6 +476,24 @@ and owns disclosure, authentication, signing and proving. The `sign_presentation
 request carries verified context and, with the version 1 capability, the original
 transaction entries. Expiry or cancellation invalidates outstanding prompts.
 
+**Temporary SIROS extension.** Until [WMP #108](https://github.com/sirosfoundation/wmp/issues/108)
+is resolved, the web wallet and the Rust server negotiate
+`org.siros.wallet.presentation` with `{"versions":[1]}` alongside `oid4vp`.
+Transactions still require `transaction_data` v1. Other peers keep the standard
+exchange. Remove this extension when the profile supplies equivalent evidence.
+
+The orchestrator fetches a referenced request once. Only the match prompt
+carries `org.siros.wallet.presentation.request_object`, the original compact
+signed JWT after any request decryption. For an inline request the extension
+object is empty. A positive verifier decision precedes matching. Match
+also carries the nonce, audience, response mode, applicable encryption key
+and ordered transaction entries. The wallet verifies the original against
+the link, derives its own prompts and checks the session and parent flow.
+It reviews TS12 through PaSO and verifies native PaSO metadata locally.
+The wallet compares the sign prompt against the approved request before
+authentication. A missing permit, changed prompt, stale selection or lost
+session ends the operation. Never retry a consumed link or a submitted answer.
+
 For `direct_post`, the server sees the approved VP and checks its query keys
 and cardinality. For `direct_post.jwt`, the wallet seals to the selected recipient.
 The server checks framing and protected header, then relays the original ciphertext.
@@ -485,8 +503,8 @@ and `direct_post.cwt` are local operations.
 Ordinary unmet or unauthenticated remote requests end locally. An explicit decline
 produces `access_denied`. Mandatory errors for missing transaction capability,
 invalid closed messages and unusable encryption are protocol outcomes, independent
-of a user act (§§2.3, 3.2.3.1, 3.2.6, 3.3.3, 7.7). Independent wallet replay and a
-separate remote act remain open under O1.
+of a user act (§§2.3, 3.2.3.1, 3.2.6, 3.3.3, 7.7). A separate remote act remains
+open under O1.
 
 **Trust.** [engine-trust-map](../crates/engine-trust-map/src/lib.rs) maps each
 evaluation to the PDP, including the query, prefix, key material, registration

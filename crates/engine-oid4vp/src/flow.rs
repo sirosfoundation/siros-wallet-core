@@ -62,17 +62,24 @@ use crate::decryption::{EngineRequestDecryption, Random};
 use crate::fault::fault;
 use crate::hold::{Acted, Held, Released};
 use crate::host::{EngineHost, EngineSecrets, Shared};
+use crate::local::PresentationChannel;
 use crate::registry;
 use crate::trust::TrustService;
 use crate::wallet::{RegistrationKey, WalletData};
 use engine_host_match::signature::SignatureCheck;
 
+mod channel;
+pub(crate) mod projection;
 #[cfg(feature = "wmp")]
 pub(crate) mod remote;
 
 /// Where this flow performs credential operations. A remote flow has no wallet snapshot.
 pub(crate) enum Wallet<'a> {
-    Local(&'a mut WalletData, &'a LocalPresentation),
+    Local(
+        &'a mut WalletData,
+        &'a LocalPresentation,
+        Option<&'a dyn PresentationChannel>,
+    ),
     #[cfg(feature = "wmp")]
     Remote(&'a dyn remote::RemoteWallet),
 }
@@ -80,7 +87,7 @@ pub(crate) enum Wallet<'a> {
 impl Wallet<'_> {
     fn local(&self) -> Option<&WalletData> {
         match self {
-            Self::Local(data, _) => Some(data),
+            Self::Local(data, ..) => Some(data),
             #[cfg(feature = "wmp")]
             Self::Remote(_) => None,
         }
@@ -95,7 +102,17 @@ impl Wallet<'_> {
     ) -> Result<FlowStartResult, HandlerError> {
         // WMP has no act callback before selection. No verifier response leaves here.
         match self {
-            Self::Local(..) => hold(ctx, params, held, registry).await,
+            Self::Local(_, _, None) => hold(ctx, params, held, registry).await,
+            Self::Local(_, _, Some(_)) => {
+                complete(
+                    ctx,
+                    params,
+                    json!({
+                        "refused": true, "reason": held.error(), "rule": held.rule()
+                    }),
+                )
+                .await
+            }
             #[cfg(feature = "wmp")]
             Self::Remote(_) => Err(flow_error("the verifier request was refused")),
         }
@@ -959,10 +976,10 @@ pub(crate) async fn run(
 ) -> Result<FlowStartResult, HandlerError> {
     let policy = setup.dc_api_errors;
     let wallet = boundary.local();
-    let start = match boundary {
-        Wallet::Local(_, request) => request.start(),
+    let (start, channel) = match boundary {
+        Wallet::Local(_, request, channel) => (request.start(), channel),
         #[cfg(feature = "wmp")]
-        Wallet::Remote(_) => &remote::arrival(params)?,
+        Wallet::Remote(_) => (&remote::arrival(params)?, None),
     };
     ctx.progress(
         "parsing_request",
@@ -993,57 +1010,75 @@ pub(crate) async fn run(
     let proves = proofs.is_some();
     let zkp_req = registry::zkp_req().map_err(flow_error)?;
     let purposes = registry::SignPurposes::new().map_err(flow_error)?;
-    let registry = registry::build(wallet.is_some_and(|data| data.paso.is_some()), proofs)
-        .map_err(flow_error)?;
+    let paso = match &boundary {
+        Wallet::Local(data, ..) => data.paso.is_some(),
+        #[cfg(feature = "wmp")]
+        Wallet::Remote(_) => projection::negotiated(ctx),
+    };
+    let registry = registry::build(paso, proofs).map_err(flow_error)?;
     let mut host = EngineHost::of(&shared, wallet, now(ctx)?);
 
     // 1. The arrival.
     let body: String;
+    let mut pending = None;
     let received = match start {
-        Start::Uri(uri) => match UriArrival::of(uri, &registry, &host) {
-            Ok(UriArrival::Received(received)) => received,
-            Ok(UriArrival::Refused(rejected)) => {
-                let held = rejected_reply(&rejected, policy, false)?;
-                return boundary.refusal(ctx, params, held, &registry).await;
+        Start::Uri(uri) => {
+            let arrival = UriArrival::of(uri, &registry, &host);
+            if let (Some(peer), Ok(UriArrival::Received(_) | UriArrival::Fetch(_))) =
+                (channel, &arrival)
+            {
+                pending = Some((peer, peer.start(uri).await.map_err(flow_error)?));
             }
-            Ok(UriArrival::Fetch(fetch)) => {
-                let request = request_object(fetch.request());
-                let response = ctx.http().send(request).await;
-                body = match fetch_answer(&response) {
-                    FetchAnswer::Body(text) => text.to_owned(),
-                    FetchAnswer::Failed(_) if wallet.is_none() => {
-                        return Err(flow_error("request fetch failed"))
-                    }
-                    FetchAnswer::Failed(failure) => {
-                        return complete(
-                            ctx,
-                            params,
-                            json!({ "refused": true, "reason": failure.to_string() }),
-                        )
-                        .await;
-                    }
-                };
-                let step = match fetch.resume(FetchAnswer::Body(&body), &registry, &host) {
-                    Ok(received) => Step::Go(received),
-                    Err(rejected) => rejection(&rejected, policy, false)?,
-                };
-                match step {
-                    Step::Go(received) => received,
-                    Step::Hold(held) => {
-                        return boundary.refusal(ctx, params, *held, &registry).await
+            match arrival {
+                Ok(UriArrival::Received(received)) => received,
+                Ok(UriArrival::Refused(rejected)) => {
+                    let held = rejected_reply(&rejected, policy, false)?;
+                    return boundary.refusal(ctx, params, held, &registry).await;
+                }
+                Ok(UriArrival::Fetch(fetch)) => {
+                    let text = if let Some((_, prompt)) = &pending {
+                        channel::request_object(prompt)?
+                    } else {
+                        let request = request_object(fetch.request());
+                        let response = ctx.http().send(request).await;
+                        body = match fetch_answer(&response) {
+                            FetchAnswer::Body(text) => text.to_owned(),
+                            FetchAnswer::Failed(_) if wallet.is_none() => {
+                                return Err(flow_error("request fetch failed"))
+                            }
+                            FetchAnswer::Failed(failure) => {
+                                return complete(
+                                    ctx,
+                                    params,
+                                    json!({ "refused": true, "reason": failure.to_string() }),
+                                )
+                                .await;
+                            }
+                        };
+                        &body
+                    };
+                    let step = match fetch.resume(FetchAnswer::Body(text), &registry, &host) {
+                        Ok(received) => Step::Go(received),
+                        Err(rejected) => rejection(&rejected, policy, false)?,
+                    };
+                    match step {
+                        Step::Go(received) => received,
+                        Step::Hold(held) => {
+                            return boundary.refusal(ctx, params, *held, &registry).await
+                        }
                     }
                 }
+                Err(NoFetch::Unreadable(cause)) if wallet.is_some() => {
+                    return complete(
+                        ctx,
+                        params,
+                        json!({ "refused": true, "reason": cause.to_string() }),
+                    )
+                    .await;
+                }
+                Err(other) => return Err(flow_error(other)),
             }
-            Err(NoFetch::Unreadable(cause)) if wallet.is_some() => {
-                return complete(
-                    ctx,
-                    params,
-                    json!({ "refused": true, "reason": cause.to_string() }),
-                )
-                .await;
-            }
-            Err(other) => return Err(flow_error(other)),
-        },
+        }
         Start::DcApi {
             protocol,
             data,
@@ -1172,19 +1207,30 @@ pub(crate) async fn run(
     ]);
     report.insert("trusted".into(), json!(true));
     #[cfg(feature = "wmp")]
+    if wallet.is_none() && projection::negotiated(ctx) {
+        report.insert("verifier_trust".into(), json!("permit"));
+    }
+    #[cfg(feature = "wmp")]
     if let Some(ids) = remote_ids.filter(|ids| !ids.is_empty()) {
         report.insert("context".into(), json!({"verifier_ids": ids}));
     }
     ctx.progress("trust_evaluated", &report).await?;
 
     let (wallet, invocation) = match boundary {
-        Wallet::Local(data, request) => (data, request.invocation()),
+        Wallet::Local(data, request, _) => (data, request.invocation()),
         #[cfg(feature = "wmp")]
         Wallet::Remote(adapter) => {
             remote::present(ctx, adapter, &authenticated, &registry, &host, start).await?;
             return Ok(started(params));
         }
     };
+
+    let exchange = pending
+        .as_ref()
+        .map(|(peer, prompt)| {
+            channel::Exchange::bind(*peer, prompt, &authenticated, &registry, &host, start)
+        })
+        .transpose()?;
 
     // Check the nym_auth request policy even when proof generation is unavailable. Use a
     // validation-only registry so the wallet never advertises an unsupported prover.
@@ -1196,7 +1242,7 @@ pub(crate) async fn run(
         .map_err(flow_error)?;
         return match request_rules(&authenticated, &checking, policy, &host)? {
             None => Err(flow_error("the host does not support request_proof")),
-            Some(end) => phase_end(ctx, params, end, &registry).await,
+            Some(end) => phase_end(ctx, params, end, &registry, channel).await,
         };
     }
 
@@ -1260,9 +1306,12 @@ pub(crate) async fn run(
                     images.push((url, response.body));
                 }
                 PhaseOne::Consents(consents, plans) => break (consents, plans),
-                PhaseOne::End(end) => return phase_end(ctx, params, end, current).await,
+                PhaseOne::End(end) => return phase_end(ctx, params, end, current, channel).await,
             }
         };
+        if let Some(peer) = channel {
+            peer.matched().await.map_err(flow_error)?;
+        }
         let review = CoreConsentParams {
             flow_id: params.flow_id.clone(),
             consents,
@@ -1278,6 +1327,9 @@ pub(crate) async fn run(
         let ids = match consent {
             Ok(answer) => answer.ids,
             Err(HostError::Declined) => {
+                if let Some(peer) = channel {
+                    return channel::declined(ctx, params, peer).await;
+                }
                 let held = unmet_reply(
                     &authenticated,
                     current,
@@ -1306,9 +1358,20 @@ pub(crate) async fn run(
             }
             Err(other) => return Err(flow_error(other)),
         };
+        let reviewed = Reviewed {
+            ctx,
+            params,
+            channel,
+            authenticated: &authenticated,
+            registry: current,
+            acted: &acted,
+            policy,
+            host: &host,
+            can_reoffer: channel.is_none() && !matches!(invocation, Invocation::Picker { .. }),
+        };
         let Some(selection) = plans.selection(&ids.iter().map(String::as_str).collect::<Vec<_>>())
         else {
-            return denied(ctx, params, &authenticated, current, &acted, policy, &host).await;
+            return reviewed.denied().await;
         };
         drop(plans);
         ctx.progress("credential_selection", &json!({ "count": ids.len() }))
@@ -1324,27 +1387,17 @@ pub(crate) async fn run(
         );
         let prepared = match prepared {
             Ok(step) => step,
-            Err(outcome) => {
-                match ended(
-                    invocation,
-                    ctx,
-                    params,
-                    outcome,
-                    &authenticated,
-                    current,
-                    &acted,
-                    policy,
-                    &host,
-                )
-                .await?
-                {
-                    Next::Ended(ended) => return Ok(*ended),
-                    Next::Fallback(findings) => {
-                        informed = Some(fallback(&findings, &[], current, &mut left_out)?);
-                        continue;
-                    }
+            Err(outcome) => match reviewed.ended(outcome).await? {
+                Next::Ended(ended) => return Ok(*ended),
+                Next::Fallback(findings) => {
+                    informed = Some(fallback(&findings, &[], current, &mut left_out)?);
+                    continue;
                 }
-            }
+            },
+        };
+        let submission = match &exchange {
+            Some(exchange) => Some(exchange.select(&prepared).await?),
+            None => None,
         };
         let answer = ctx
             .host()
@@ -1360,9 +1413,7 @@ pub(crate) async fn run(
             Ok(answer) => authentication(answer)?,
             // A failed or cancelled authentication ends the flow at the decline: nothing is
             // fetched, and no seed is asked (§8.5 `access_denied`).
-            Err(HostError::Declined) => {
-                return denied(ctx, params, &authenticated, current, &acted, policy, &host).await
-            }
+            Err(HostError::Declined) => return reviewed.denied().await,
             Err(HostError::Unsupported) => {
                 return Err(flow_error(
                     "the host answered the core consent and no request_authentication",
@@ -1384,8 +1435,8 @@ pub(crate) async fn run(
             selected: prepared.selected().collect(),
         };
         if !approval.covers(&refreshed)? {
-            if matches!(invocation, Invocation::Picker { .. }) {
-                return denied(ctx, params, &authenticated, current, &acted, policy, &host).await;
+            if !reviewed.can_reoffer {
+                return reviewed.denied().await;
             }
             *wallet = refreshed;
             host = EngineHost::of(&shared, Some(wallet), now(ctx)?);
@@ -1398,7 +1449,7 @@ pub(crate) async fn run(
             fetches.push((resource.clone(), Some(fetched)));
         }
         if !fetches.is_empty() && !approval.covers(&read_wallet(ctx).await?)? {
-            return denied(ctx, params, &authenticated, current, &acted, policy, &host).await;
+            return reviewed.denied().await;
         }
         let mut seeds: Vec<(CredentialId<'static>, SecretSeed)> = Vec::new();
         for held in &approval.selected {
@@ -1411,17 +1462,12 @@ pub(crate) async fn run(
                 }
                 // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled
                 // signature (§15.4.1).
-                Some(_) | None => {
-                    return denied(ctx, params, &authenticated, current, &acted, policy, &host)
-                        .await
-                }
+                Some(_) | None => return reviewed.denied().await,
             }
         }
-        let phase_two = EngineHost::of(&shared, Some(&refreshed), now(ctx)?).authenticated(
-            authentication,
-            &approval.selected,
-            EngineSecrets::of(seeds),
-        );
+        let phase_two = EngineHost::of(&shared, Some(&refreshed), now(ctx)?)
+            .authenticated(authentication, &approval.selected, EngineSecrets::of(seeds))
+            .with_wmp_response(submission.is_some());
         let (responded, overasked) = {
             let mut overasked = false;
             let responded = prepared.respond(
@@ -1446,42 +1492,27 @@ pub(crate) async fn run(
         };
         let built = match completed {
             Ok(built) => built,
-            Err(outcome) => {
-                match ended(
-                    invocation,
-                    ctx,
-                    params,
-                    outcome,
-                    &authenticated,
-                    current,
-                    &acted,
-                    policy,
-                    &host,
-                )
-                .await?
-                {
-                    Next::Ended(ended) => return Ok(*ended),
-                    Next::Fallback(findings) => {
-                        informed = Some(fallback(
-                            &findings,
-                            &approval.selected,
-                            current,
-                            &mut left_out,
-                        )?);
-                        continue;
-                    }
+            Err(outcome) => match reviewed.ended(outcome).await? {
+                Next::Ended(ended) => return Ok(*ended),
+                Next::Fallback(findings) => {
+                    informed = Some(fallback(
+                        &findings,
+                        &approval.selected,
+                        current,
+                        &mut left_out,
+                    )?);
+                    continue;
                 }
-            }
+            },
         };
         let used: Vec<String> = built.used().iter().map(ToString::to_string).collect();
         let delivery = built.delivery().clone();
         drop(built);
-        let delivered = deliver(
-            ctx,
-            Released::answer(Reply::Deliver(delivery), &acted),
-            current,
-        )
-        .await?;
+        let released = Released::answer(Reply::Deliver(delivery), &acted);
+        let delivered = match submission {
+            Some(submission) => submission.submit(ctx, released, current).await?,
+            None => deliver(ctx, released, current).await?,
+        };
         if delivered.dc_api_response.is_some() {
             ctx.progress("response_returned", &json!({ "channel": "dc_api" }))
                 .await?;
@@ -1508,7 +1539,12 @@ async fn phase_end(
     params: &FlowStartParams,
     end: PhaseEnd,
     registry: &Registry<EngineHost>,
+    channel: Option<&dyn PresentationChannel>,
 ) -> Result<FlowStartResult, HandlerError> {
+    if let Some(peer) = channel {
+        peer.unmatched().await.map_err(flow_error)?;
+        return complete(ctx, params, json!({"refused":true, "reason":"no_match"})).await;
+    }
     match end {
         PhaseEnd::Reply(held) => {
             ctx.progress("no_matching_credential", &json!({ "reason": held.error() }))
@@ -1750,77 +1786,66 @@ enum Next {
     Fallback(AllOf<Finding>),
 }
 
-/// Phase 2's outcome after the End-User consented: the reply the consent released, or a
-/// fallback.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the outcome, the flow, and what its route reads"
-)]
-async fn ended(
-    invocation: Invocation<'_>,
-    ctx: &FlowContext,
-    params: &FlowStartParams,
-    outcome: Outcome,
-    authenticated: &Authenticated<'_>,
-    registry: &Registry<EngineHost>,
-    acted: &Acted,
+/// Keep the user's act and the authenticated route together for every failure
+/// after review. A WMP parent has a single selection (OpenID4x §3.2.3.1).
+struct Reviewed<'a> {
+    ctx: &'a FlowContext,
+    params: &'a FlowStartParams,
+    channel: Option<&'a dyn PresentationChannel>,
+    authenticated: &'a Authenticated<'a>,
+    registry: &'a Registry<EngineHost>,
+    acted: &'a Acted,
     policy: DcApiErrors,
-    host: &EngineHost,
-) -> Result<Next, HandlerError> {
-    let held = match outcome {
-        // An explicit picker selection cannot authorize a different offer.
-        Outcome::Fallback(findings) if !matches!(invocation, Invocation::Picker { .. }) => {
-            return Ok(Next::Fallback(findings))
-        }
-        Outcome::Refused(refused) => {
-            refusal_reply(authenticated, registry, &refused, policy, host).map_err(flow_error)?
-        }
-        // §8.5 `access_denied`: the End-User unauthenticated, too weakly, or a cancelled
-        // signature, which a Verifier cannot tell from a decline (§15.4.1, §15.9).
-        Outcome::Fallback(_)
-        | Outcome::UserUnauthenticated
-        | Outcome::AuthenticationTooWeak { .. }
-        | Outcome::NotPresented(_) => {
-            return denied(ctx, params, authenticated, registry, acted, policy, host)
-                .await
-                .map(Box::new)
-                .map(Next::Ended)
-        }
-        Outcome::Unroutable(_) => None,
-        Outcome::Rejected(rejection) => return Err(flow_error(rejection)),
-        Outcome::Fault(fault) => return Err(flow_error(fault)),
-    };
-    released(ctx, params, held, acted, registry)
-        .await
-        .map(Box::new)
-        .map(Next::Ended)
+    host: &'a EngineHost,
+    can_reoffer: bool,
 }
 
-/// The flow's end after the End-User consented, when the End-User then declined the
-/// authentication, the seed or a signature: `access_denied` on the request's route (§8.5), which
-/// the consent released.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the flow, and what its route reads"
-)]
-async fn denied(
-    ctx: &FlowContext,
-    params: &FlowStartParams,
-    authenticated: &Authenticated<'_>,
-    registry: &Registry<EngineHost>,
-    acted: &Acted,
-    policy: DcApiErrors,
-    host: &EngineHost,
-) -> Result<FlowStartResult, HandlerError> {
-    let held = unmet_reply(
-        authenticated,
-        registry,
-        siros_openid4vp::matching::UnmetCode::AccessDenied,
-        policy,
-        host,
-    )
-    .map_err(flow_error)?;
-    released(ctx, params, held, acted, registry).await
+impl Reviewed<'_> {
+    async fn ended(&self, outcome: Outcome) -> Result<Next, HandlerError> {
+        let held = match outcome {
+            Outcome::Fallback(findings) if self.can_reoffer => return Ok(Next::Fallback(findings)),
+            Outcome::Rejected(rejection) => return Err(flow_error(rejection)),
+            Outcome::Fault(fault) => return Err(flow_error(fault)),
+            Outcome::Refused(refused) if self.channel.is_none() => refusal_reply(
+                self.authenticated,
+                self.registry,
+                &refused,
+                self.policy,
+                self.host,
+            )
+            .map_err(flow_error)?,
+            Outcome::Unroutable(_) if self.channel.is_none() => None,
+            Outcome::Refused(_)
+            | Outcome::Unroutable(_)
+            | Outcome::Fallback(_)
+            | Outcome::UserUnauthenticated
+            | Outcome::AuthenticationTooWeak { .. }
+            | Outcome::NotPresented(_) => {
+                return self.denied().await.map(Box::new).map(Next::Ended)
+            }
+        };
+        released(self.ctx, self.params, held, self.acted, self.registry)
+            .await
+            .map(Box::new)
+            .map(Next::Ended)
+    }
+
+    /// The consent released access_denied (§8.5). Only the orchestrator
+    /// communicates with the verifier in a remote presentation.
+    async fn denied(&self) -> Result<FlowStartResult, HandlerError> {
+        if let Some(peer) = self.channel {
+            return channel::declined(self.ctx, self.params, peer).await;
+        }
+        let held = unmet_reply(
+            self.authenticated,
+            self.registry,
+            UnmetCode::AccessDenied,
+            self.policy,
+            self.host,
+        )
+        .map_err(flow_error)?;
+        released(self.ctx, self.params, held, self.acted, self.registry).await
+    }
 }
 
 /// The delivery of a refusal the consent released; the End-User alone hears of an unroutable

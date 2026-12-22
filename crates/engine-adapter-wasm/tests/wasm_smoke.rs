@@ -1679,6 +1679,49 @@ async fn local_cancel_stops_a_pending_wallet_read() {
     assert_eq!(recorded_text("__local_cancel-completion"), "");
 }
 
+/// Cancellation must stop the WMP exchange. Never consume a one-use request URI
+/// locally while waiting for the orchestrator (design §10.4).
+#[wasm_bindgen_test]
+async fn remote_cancel_stops_the_pending_session_without_a_local_fetch() {
+    let wallet = WasmEngine::new(signed_request_config("__remote_cancel"))
+        .unwrap()
+        .wallet("account".into())
+        .unwrap();
+    let link = format!(
+        "openid4vp://?client_id=decentralized_identifier:{VERIFIER_DID}&request_uri={VERIFIER_REQUEST}"
+    );
+    let channel = js_sys::Function::new_no_args(
+        r#"
+        const channel = {
+            start(link) {
+                this.opened(link);
+                return new Promise((_, reject) => this.stop = reject);
+            },
+            async cancel() { this.stop(); this.closed = true; },
+            matched() {}, unmatched() {}, decline() {}, select() {}, submit() {}
+        };
+        channel.ready = new Promise(resolve => channel.opened = resolve);
+        return channel;
+        "#,
+    )
+    .call0(&JsValue::UNDEFINED)
+    .unwrap();
+    let cancel = async {
+        let ready = js_sys::Reflect::get(&channel, &"ready".into()).unwrap();
+        let started = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(ready));
+        assert_eq!(started.await.unwrap(), link);
+        assert!(wallet.cancel().await.unwrap());
+    };
+    let (answer, ()) = futures::join!(wallet.present_remote(link.clone(), channel.clone()), cancel);
+    let summary: Value = serde_wasm_bindgen::from_value(answer.unwrap()).unwrap();
+    assert_eq!(summary["status"], "cancelled");
+    assert_eq!(
+        js_sys::Reflect::get(&channel, &"closed".into()).unwrap(),
+        JsValue::TRUE
+    );
+    assert_eq!(recorded_text("__remote_cancel-fetch"), "");
+}
+
 /// A picker choice must survive the JS boundary through wallet consent and signing
 /// (OpenID4VP §6.4 and Annex A). Invalid explicit selections never open the chooser.
 #[wasm_bindgen_test]

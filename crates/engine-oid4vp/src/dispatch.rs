@@ -54,6 +54,16 @@ impl Oid4vpFlow {
         params: &FlowStartParams,
         request: LocalPresentation,
     ) -> Result<FlowStartResult, HandlerError> {
+        self.present_over(ctx, params, request, None).await
+    }
+
+    pub(crate) async fn present_over(
+        &self,
+        ctx: &FlowContext,
+        params: &FlowStartParams,
+        request: LocalPresentation,
+        channel: Option<&dyn crate::local::PresentationChannel>,
+    ) -> Result<FlowStartResult, HandlerError> {
         if ctx.flow_id != params.flow_id
             || ctx.flow_type != "oid4vp"
             || ctx.flow_type != params.flow_type
@@ -73,7 +83,7 @@ impl Oid4vpFlow {
             ctx,
             params,
             &setup,
-            flow::Wallet::Local(&mut wallet, &request),
+            flow::Wallet::Local(&mut wallet, &request, channel),
         )
         .await
     }

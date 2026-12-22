@@ -253,7 +253,8 @@ impl RemoteWallet for Presentation {
             .get_mut(&key(ctx))
             .ok_or_else(failed)?
             .consent = Some(choose);
-        ctx.progress("awaiting_consent", &json!({})).await?;
+        ctx.progress("awaiting_consent", &prompt.consent_params())
+            .await?;
         let attempt = tokio::time::timeout(ask::CONSENT, decision)
             .await
             .map_err(|_| failed())?
