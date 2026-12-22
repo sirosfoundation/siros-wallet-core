@@ -85,14 +85,12 @@ impl Wallet {
             axum::serve(listener, app).await.unwrap();
         });
         let (tx, posts) = mpsc::unbounded_channel();
-        let server = EngineServer::with_stores_and_http(
+        let server = EngineServer::new(
             Config {
                 pdp_url,
                 ..Config::default()
-            },
-            Arc::new(wmp_core::session::MemorySessionStore::new()),
-            Arc::new(wmp_core::invitation::MemoryInvitationStore::new()),
-            Arc::new(Verifier(tx, response)),
+            }
+            .with_http(Arc::new(Verifier(tx, response))),
         );
         let wmp = session(&server);
         let events = server

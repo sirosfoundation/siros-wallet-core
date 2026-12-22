@@ -1237,6 +1237,23 @@ pub trait Host: Send + Sync {
         Err(HostError::Unsupported)
     }
 
+    /// Optional local snapshot for scoping status checks after verifier authentication.
+    /// Include registrations pending a status check, with all other eligibility rules
+    /// unchanged. This read must not contact issuers. Only the resulting candidate IDs
+    /// can leave this matching step. Review always uses [`Self::request_wallet`].
+    async fn status_candidates(
+        &self,
+        _params: WalletParams,
+    ) -> Result<Option<WalletResult>, HostError> {
+        Ok(None)
+    }
+
+    /// Refresh pending status for the local IDs in viable presentation plans.
+    /// Keep unavailable or unverified registrations out of [`Self::request_wallet`].
+    async fn refresh_status(&self, _credential_ids: Vec<String>) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
     /// Opt in to unattended review with the verified policy context.
     /// Interactive wallets receive only [`Self::request_core_consent`].
     fn disclosure_policy(&self) -> Option<&dyn DisclosurePolicy> {

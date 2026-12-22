@@ -7,7 +7,7 @@ use engine_ports::{Clock, StoredCredential};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use crate::ports::{from_js_value, to_js_value, JsClock, JsFetchHttp, JsPdp};
+use crate::ports::{from_js_value, to_js_value, JsClock};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,13 +149,10 @@ impl WalletMatcher {
     pub fn resolve_status(
         &self,
         #[wasm_bindgen(unchecked_param_type = "Readonly<Record<string, string>>")] issuers: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "Pick<WasmEngineConfig, 'fetch' | 'pdp'>")]
-        network: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "WalletNetwork")] network: JsValue,
     ) -> Result<js_sys::Promise, JsValue> {
         let batch = StatusBatch::prepare(&self.0, from_js_value(&issuers)?, JsClock.now_unix());
-        let http = JsFetchHttp::new(crate::required(&network, "fetch")?);
-        let trust = crate::member(&network, "pdp")?;
-        let pdp = JsPdp::new(crate::required(&trust, "evaluate")?, None);
+        let (http, pdp) = crate::network_ports(&network)?;
         // Release the borrow of the matcher before yielding to the host. A lock
         // or account change can now free it while a request is outstanding.
         Ok(wasm_bindgen_futures::future_to_promise(async move {

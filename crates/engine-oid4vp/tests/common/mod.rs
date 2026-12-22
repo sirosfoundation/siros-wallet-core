@@ -167,6 +167,9 @@ pub struct Proofs {
 pub struct WalletHost {
     pub log: Arc<Log>,
     pub wallet: Option<WalletResult>,
+    pub prospective: Option<WalletResult>,
+    pub status_ids: Mutex<Vec<Vec<String>>>,
+    pub after_status: Option<WalletResult>,
     /// What a subsequent read after the prompt sees, for a changing wallet.
     pub refreshed: Option<WalletResult>,
     pub after_sign: Option<WalletResult>,
@@ -198,6 +201,9 @@ impl WalletHost {
         Self {
             log,
             wallet,
+            prospective: None,
+            status_ids: Mutex::default(),
+            after_status: None,
             refreshed: None,
             after_sign: None,
             acts,
@@ -365,6 +371,21 @@ impl Host for WalletHost {
         Ok(())
     }
 
+    async fn status_candidates(
+        &self,
+        _params: WalletParams,
+    ) -> Result<Option<WalletResult>, HostError> {
+        if self.prospective.is_some() {
+            self.log.push("status candidates".to_owned());
+        }
+        Ok(self.prospective.clone())
+    }
+
+    async fn refresh_status(&self, credential_ids: Vec<String>) -> Result<(), HostError> {
+        self.status_ids.lock().expect("status").push(credential_ids);
+        self.failed("status").map_or(Ok(()), Err)
+    }
+
     async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
         self.log.push("ask wallet".to_owned());
         if let Some(wallet) = &self.after_sign {
@@ -374,6 +395,11 @@ impl Host for WalletHost {
         }
         if !self.consents.lock().expect("consents").is_empty() {
             if let Some(wallet) = &self.refreshed {
+                return Ok(wallet.clone());
+            }
+        }
+        if let Some(wallet) = &self.after_status {
+            if !self.status_ids.lock().expect("status").is_empty() {
                 return Ok(wallet.clone());
             }
         }

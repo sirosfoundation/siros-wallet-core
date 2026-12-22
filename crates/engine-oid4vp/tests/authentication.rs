@@ -88,17 +88,15 @@ async fn run(client_id: &str, object: String, trust: Trust, acts: Acts) -> Ran {
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
     ));
-    let host = Arc::new(WalletHost::new(
-        Arc::clone(&log),
-        Some(wallet(&[pid("1990-01-01")])),
-        acts,
-    ));
+    let mut host = WalletHost::new(Arc::clone(&log), Some(wallet(&[pid("1990-01-01")])), acts);
+    host.prospective = host.wallet.clone();
     let sink = Arc::new(Sink::default());
-    let ctx = context(host, Arc::clone(&http), Arc::clone(&sink));
+    let ctx = context(Arc::new(host), Arc::clone(&http), Arc::clone(&sink));
     flow(Arc::new(trust))
         .start_flow(&ctx, &start(json!(link(client_id))))
         .await
         .expect("the flow ends");
+    assert!(!log.lines().iter().any(|line| line == "status candidates"));
     Ran {
         completion: sink.completion().unwrap_or(Value::Null),
         log: log.lines(),

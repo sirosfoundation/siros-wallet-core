@@ -3,14 +3,23 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [memb
 /** A whole number. A value with a fraction is refused. */
 export type Integer = number;
 
-/** The engine's configuration: the page's callbacks behind the engine's ports. */
-export interface WasmEngineConfig {
-  /** The engine's HTTP. */
+/** One instance can serve wallet flows, status resolution and receipt verification. */
+export interface WalletNetwork {
+  /** Send once, respecting the request's purpose, time, size and redirect limits. */
   fetch(request: EngineHttpRequest): Promise<EngineHttpResponse>;
+  /** The wallet's trusted policy service. */
+  pdp: TrustPdp;
+}
+
+/** Configure HTTP and trust together, or supply both callbacks directly. */
+export type WasmEngineConfig = WalletOptions & (
+  | { network: WalletNetwork; fetch?: never; pdp?: never }
+  | (WalletNetwork & { network?: never })
+);
+
+interface WalletOptions {
   /** The wallet's callbacks, or `"mini"` for the built-in conformance host. */
   host: WalletHost | "mini";
-  /** The trust decisions. */
-  pdp: TrustPdp;
   /** The flow stash. Without it the stash is in-memory. */
   kv?: FlowStash;
   /**
@@ -140,6 +149,13 @@ export interface WalletHost {
    * Without them, starting oid4vp fails with -31006 (request_wallet unavailable).
    */
   wallet?(ask: WalletParams): Promise<WalletResult>;
+  /** Optional operation-scoped status checks. Only wallet() supplies records for actual use. */
+  status?: {
+    /** Include pending copies for planning only. Return null if no checks are needed. */
+    candidates(ask: WalletParams): Promise<WalletResult | null>;
+    /** Resolve only status references among these eligible wallet IDs. */
+    refresh(credentialIds: readonly string[]): Promise<void>;
+  };
   review?(screen: ReviewScreen): Promise<ReviewChoice>;
   authentication?(ask: AuthenticationParams): Promise<AuthenticationResult>;
   act?(ask: ActParams): Promise<ActResult>;

@@ -54,7 +54,10 @@ async function engineFetch(request: EngineHttpRequest) {
   const headers = new Headers();
   for (let i = 0; i + 1 < request.headers.length; i += 2) headers.append(request.headers[i], request.headers[i + 1]);
   const body = request.body.length > 0 ? new Uint8Array(request.body) : undefined;
-  const response = await fetch(request.url, { method: request.method, headers, body });
+  const response = await fetch(request.url, {
+    method: request.method, headers, body, credentials: "omit", redirect: "error",
+    referrerPolicy: "no-referrer", signal: AbortSignal.timeout(request.timeout_ms),
+  });
   const flat: string[] = [];
   response.headers.forEach((value, name) => flat.push(name, value));
   return { status: response.status, headers: flat, body: Array.from(new Uint8Array(await response.arrayBuffer())) };
@@ -62,10 +65,12 @@ async function engineFetch(request: EngineHttpRequest) {
 
 await init();
 const engine = new WasmEngine({
-  fetch: engineFetch,
   host: "mini",
   wording: wording(navigator.languages),
-  pdp: { evaluate: async () => ({ trusted: true }) }, // trusts every verifier: for demos only
+  network: {
+    fetch: engineFetch,
+    pdp: { evaluate: async () => ({ trusted: true }) }, // demo trust only
+  },
   onNotification: (text) => {
     const { params } = JSON.parse(text);
     console.log(params.step ?? JSON.stringify(params.result));
@@ -102,11 +107,18 @@ builds this page step by step, with a verifier to run it against.
 
 | Your app provides | Config member |
 | --- | --- |
-| The network: each HTTP request to issuers and verifiers | `fetch` |
+| Requests to issuers and verifiers | `network.fetch` |
 | The keys, the screens and the user's decisions | `host` |
-| The trust decisions on issuers and verifiers | `pdp` |
+| The trust decisions on issuers and verifiers | `network.pdp` |
 | Storage that outlives a page reload | `kv` |
 | A listener for the progress and the result of each flow | `onNotification` |
+
+Direct browser requests require CORS. Pass a transport that enforces the request limits
+and sends each request once. Use the same `network` for `matcher.resolveStatus` and
+issuance verification. For issuer status, expose unchecked copies only in
+`host.status.candidates`. Rust calls `host.status.refresh(ids)` for viable plans after
+verifier authentication and reads `host.wallet` again for verified copies. Recheck
+the approved copies after user authentication and before signing.
 
 ## Documentation
 

@@ -2,7 +2,29 @@
 //! never read from the environment inside the core. Mirrors the Go
 //! engine's `--mode=engine` configuration shape where the names overlap.
 
+use std::sync::Arc;
+
+use engine_ports::HttpClient;
 use serde::{Deserialize, Serialize};
+
+/// Runtime dependencies stay separate from the settings read from disk or the environment.
+/// Passing settings alone selects the native HTTPS client.
+#[derive(Clone)]
+pub struct RuntimeConfig<S = Config> {
+    /// Deployment settings.
+    pub settings: S,
+    /// The issuer and verifier transport. The host enforces the request's network policy.
+    pub http: Option<Arc<dyn HttpClient>>,
+}
+
+impl<S> From<S> for RuntimeConfig<S> {
+    fn from(settings: S) -> Self {
+        Self {
+            settings,
+            http: None,
+        }
+    }
+}
 
 /// The default per-principal invitation mint cap per 60-second window
 /// (#283): ten — a principal bootstrapping sessions mints a handful;
@@ -214,6 +236,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Route wallet requests through this client, including status and metadata lookups.
+    /// The client owns TLS, address checks, redirects, timeouts and size limits.
+    #[must_use]
+    pub fn with_http(self, http: Arc<dyn HttpClient>) -> RuntimeConfig {
+        RuntimeConfig {
+            settings: self,
+            http: Some(http),
+        }
+    }
+
     /// The configuration from the environment (`ENGINE_*`), over the
     /// defaults — the container's form. An unset variable is the default,
     /// and so is an empty one (the container's `ENV ENGINE_LISTEN_ADDR=`

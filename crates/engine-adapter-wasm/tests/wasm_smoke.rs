@@ -185,6 +185,30 @@ async fn the_pre_authorized_issuance_runs_in_the_browser() {
     assert_eq!(detail["flow_id"], "flow-js-smoke-1", "{detail}");
 }
 
+#[wasm_bindgen_test]
+async fn a_configured_network_keeps_its_receiver_and_cannot_be_overridden() {
+    let config = js_sys::Function::new_with_args(
+        "config",
+        r#"
+        const { fetch, pdp, ...options } = config;
+        const network = {
+            send: fetch,
+            fetch(request) { return this.send(request); },
+            pdp: { decide: pdp.evaluate, evaluate(request) { return this.decide(request); } },
+        };
+        return { ...options, network };
+    "#,
+    )
+    .call1(&JsValue::NULL, &config())
+    .unwrap();
+    let wallet = WasmEngine::new(config.clone()).unwrap();
+    start_issuance(&wallet, "network", &["UniversityDegree"], None)
+        .await
+        .unwrap();
+    js_sys::Reflect::set(&config, &"fetch".into(), &scripted_fetch()).unwrap();
+    assert!(WasmEngine::new(config).is_err());
+}
+
 /// Catches a page's `now` that dates the WMP sessions alone. The key proof's `iat` is the time of
 /// its issuance (OpenID4VCI 1.0 Appendix F.1), so the page's fixed `now` gives it.
 #[wasm_bindgen_test]
@@ -381,6 +405,7 @@ fn presentation_callbacks(
         presentation: PresentationCallbacks {
             core: Some(CoreAsks {
                 wallet: noop.clone(),
+                status: None,
                 review: js_sys::Function::new_with_args("params", consent),
                 authentication: noop.clone(),
                 act: noop.clone(),

@@ -44,6 +44,8 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 /// The config object carries every callback. The package's TypeScript declarations
 /// (`WasmEngineConfig` and the types it names) give each member's shape:
 ///
+/// - `network`: a reusable `WalletNetwork` providing `fetch` and `pdp`. Supply these together
+///   here or directly on the config. Mixing the two forms is an error.
 /// - `fetch(request) -> Promise<{status, headers, body}>`: the engine's HTTP. The request is
 ///   `{method, url, headers, body, purpose, max_response_bytes, redirects, allow_plaintext,
 ///   timeout_ms}`. `purpose` names a `FetchPurpose` variant, such as `"RequestObject"`.
@@ -120,8 +122,18 @@ impl WasmEngine {
     pub fn new(
         #[wasm_bindgen(unchecked_param_type = "WasmEngineConfig")] config: JsValue,
     ) -> Result<WasmEngine, JsValue> {
-        let fetch = required(&config, "fetch")?;
-        let pdp = member(&config, "pdp")?;
+        let network = member(&config, "network")?;
+        let (http, pdp) = if network.is_undefined() {
+            network_ports(&config)?
+        } else {
+            if !member(&config, "fetch")?.is_undefined() || !member(&config, "pdp")?.is_undefined()
+            {
+                return Err(JsValue::from_str(
+                    "configure network or fetch and pdp, never both",
+                ));
+            }
+            network_ports(&network)?
+        };
 
         // The host: `{"host": "mini", "txCode": "…", "openAuthorization":
         // (url) => …}` selects the built-in conformance host (the device
@@ -233,14 +245,11 @@ impl WasmEngine {
             policy::Policy::parse(&policy).map_err(|err| JsValue::from_str(&err.to_string()))?;
 
         let ports = std::sync::Arc::new(engine_core::Ports {
-            http: std::sync::Arc::new(JsFetchHttp::new(fetch)),
+            http: std::sync::Arc::new(http),
             clock,
             rng: std::sync::Arc::new(JsRng),
             host,
-            pdp: std::sync::Arc::new(JsPdp::new(
-                required(&pdp, "evaluate")?,
-                optional(&pdp, "resolve")?,
-            )),
+            pdp: std::sync::Arc::new(pdp),
             kv: std::sync::Arc::new(kv),
             telemetry: std::sync::Arc::new(NoTelemetry),
             consent_check: policy.consent_check,
@@ -343,6 +352,15 @@ fn member(object: &JsValue, name: &str) -> Result<JsValue, JsValue> {
         .map_err(|_| JsValue::from_str(&format!("the engine config is missing {name:?}")))
 }
 
+/// Bind each method to its owner so class-based clients keep their connection and state.
+fn network_ports(network: &JsValue) -> Result<(JsFetchHttp, JsPdp), JsValue> {
+    let fetch = required(network, "fetch")?.bind0(network);
+    let pdp = member(network, "pdp")?;
+    let evaluate = required(&pdp, "evaluate")?.bind0(&pdp);
+    let resolve = optional(&pdp, "resolve")?.map(|f| f.bind0(&pdp));
+    Ok((JsFetchHttp::new(fetch), JsPdp::new(evaluate, resolve)))
+}
+
 /// A required function member of the config.
 fn required(object: &JsValue, name: &str) -> Result<js_sys::Function, JsValue> {
     optional(object, name)?
@@ -379,6 +397,14 @@ fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
         optional(host, "authentication")?,
         optional(host, "act")?,
     );
+    let status = match present(host, "status")? {
+        Some(status) if core.0.is_some() => Some(ports::StatusAsks {
+            candidates: required(&status, "candidates")?.bind0(&status),
+            refresh: required(&status, "refresh")?.bind0(&status),
+        }),
+        Some(_) => return Err(JsValue::from_str("status requires a wallet")),
+        None => None,
+    };
     let zkp = match (optional(host, "seed")?, optional(host, "prove")?) {
         (Some(seed), Some(prove)) => {
             let ids = member(host, "proofSystems")?;
@@ -409,6 +435,7 @@ fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
         (Some(wallet), Some(review), Some(authentication), Some(act)) => {
             Ok(Some(ports::CoreAsks {
                 wallet,
+                status,
                 review,
                 authentication,
                 act,

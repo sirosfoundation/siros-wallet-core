@@ -47,6 +47,10 @@ pub async fn serve_admin_api() -> String {
 
 /// Serves an admin API with a configured relay and audience-bound token.
 pub async fn serve_admin_api_with_relay(relay_url: &str, relay_token: &str) -> String {
+    serve_configured(holder_config(relay_url, relay_token)).await
+}
+
+pub fn holder_config(relay_url: &str, relay_token: &str) -> HolderConfig {
     let dir = tempfile::tempdir().expect("a temp dir");
     let (store_path, wscd_path, seal_path) = {
         let base = dir.keep();
@@ -56,7 +60,7 @@ pub async fn serve_admin_api_with_relay(relay_url: &str, relay_token: &str) -> S
             base.join("store.seal").to_string_lossy().into_owned(),
         )
     };
-    let config = HolderConfig {
+    HolderConfig {
         listen_addr: "127.0.0.1:0".to_owned(),
         api_addr: "127.0.0.1:0".to_owned(),
         admin_auth_key: URL_SAFE_NO_PAD.encode(ADMIN_KEY),
@@ -80,7 +84,12 @@ pub async fn serve_admin_api_with_relay(relay_url: &str, relay_token: &str) -> S
                 .map(str::to_owned)
                 .collect(),
         },
-    };
+    }
+}
+
+pub async fn serve_configured(
+    config: impl Into<engine_adapter_server::config::RuntimeConfig<HolderConfig>>,
+) -> String {
     let holder = Holder::assemble(config)
         .await
         .expect("the holder assembles");

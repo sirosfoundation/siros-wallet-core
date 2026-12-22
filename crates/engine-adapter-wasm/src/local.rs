@@ -223,13 +223,10 @@ pub async fn verify_issued(
     #[wasm_bindgen(unchecked_param_type = "readonly string[]")] credentials: JsValue,
     #[wasm_bindgen(js_name = proofKeys, unchecked_param_type = "readonly ProofKey[]")]
     proof_keys: JsValue,
-    #[wasm_bindgen(unchecked_param_type = "Pick<WasmEngineConfig, 'fetch' | 'pdp'>")]
-    network: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "WalletNetwork")] network: JsValue,
 ) -> Result<JsValue, JsValue> {
-    use crate::ports::{JsClock, JsFetchHttp, JsPdp};
-    let http = JsFetchHttp::new(crate::required(&network, "fetch")?);
-    let trust = crate::member(&network, "pdp")?;
-    let pdp = JsPdp::new(crate::required(&trust, "evaluate")?, None);
+    use crate::ports::JsClock;
+    let (http, pdp) = crate::network_ports(&network)?;
     let configuration = from_js_value(&configuration)?;
     let credentials: Vec<String> = from_js_value(&credentials)?;
     let proof_keys: Vec<engine_ports::ProofKey> = from_js_value(&proof_keys)?;

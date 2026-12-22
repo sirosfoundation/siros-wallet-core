@@ -26,6 +26,7 @@ use engine_ports::{
 };
 use serde_json::json;
 use siros_consent_ui::{VerifierBlock, VerifierError, WalletConsents, WireError};
+use siros_i18n::Context;
 use siros_openid4vp::arrival::{DcApiProtocols, FailedStatus, FetchFailure, Received};
 use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig, Unauthenticated};
 use siros_openid4vp::effects::{Decision, Evaluation, Fetch as Fetched, Resource, Verdict};
@@ -38,7 +39,7 @@ use siros_openid4vp::host::{
 use siros_openid4vp::ids::{CredentialId, FormatId, Origin};
 use siros_openid4vp::jose::Skew;
 use siros_openid4vp::matching::{
-    Accepted, ConsentPlans, Invocation, MatchDecision, RecordId, Selection,
+    Accepted, ConsentPlans, Invocation, MatchDecision, RecordId, Selection, UnmetCode,
 };
 use siros_openid4vp::media::MediaType;
 use siros_openid4vp::plugins::{Fault, Registry};
@@ -451,6 +452,83 @@ fn route_target(authenticated: &Authenticated<'_>) -> siros_openid4vp::recourse:
     }
 }
 
+enum Offer<'a> {
+    Review(VerifierBlock<'a>, ConsentPlans),
+    Refused(Refused),
+    Unmet(UnmetCode),
+}
+
+/// Match without fetching resources, constructing a reply or asking for consent.
+fn offer<'a>(
+    invocation: Invocation<'_>,
+    authenticated: &'a Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    wallet: &'a WalletData,
+    left_out: &[RegistrationKey],
+    context: &Context<'_>,
+) -> Result<Offer<'a>, HandlerError> {
+    let request = match Request::authenticated(authenticated) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Offer::Refused(refusal)),
+    };
+    let accepted = match Accepted::new(&request, registry) {
+        Ok(accepted) => accepted,
+        Err(refusal) => return Ok(Offer::Refused(refusal)),
+    };
+    // A malformed verifier display must have one refusal regardless of holdings.
+    let verifier = match VerifierBlock::of(authenticated, &wallet.env, context) {
+        Ok(verifier) => verifier,
+        Err(VerifierError::Rule(rule)) => {
+            return Ok(Offer::Refused(Refused::one(Refusal::new(rule))));
+        }
+        Err(VerifierError::Resolve(cause)) => return Err(flow_error(cause)),
+    };
+    let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
+    match accepted
+        .match_wallet(&held_wallet, &wallet.env, context, invocation)
+        .map_err(flow_error)?
+    {
+        MatchDecision::Review(plans) => Ok(Offer::Review(verifier, plans)),
+        MatchDecision::Refused(code) => Ok(Offer::Unmet(code)),
+        MatchDecision::Ready(_) => Err(flow_error("interactive match skipped review")),
+    }
+}
+
+/// Only IDs escape this scope. The prospective snapshot cannot become a review
+/// or signing input, even if a refresh fails or yields no verified registrations.
+fn status_ids(
+    invocation: Invocation<'_>,
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    wallet: &WalletData,
+    candidates: WalletData,
+) -> Result<Vec<String>, HandlerError> {
+    if !wallet.same_context(&candidates) {
+        return Err(flow_error("wallet policy changed before status checks"));
+    }
+    let context = candidates.context().map_err(flow_error)?;
+    let Offer::Review(_, plans) = offer(
+        invocation,
+        authenticated,
+        registry,
+        &candidates,
+        &[],
+        &context,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut ids = plans
+        .plans()
+        .flat_map(|plan| plan.slots())
+        .flat_map(|slot| slot.options())
+        .map(|option| option.credential_id().as_str())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids.into_iter().map(str::to_owned).collect())
+}
+
 /// Phase 1 over the wallet, `left_out` left out, with the images fetched so far: the consent
 /// screens as siros-consent-ui writes them, or the reply of a request the wallet does not answer.
 #[allow(
@@ -467,43 +545,26 @@ fn phase_one(
     policy: DcApiErrors,
     host: &EngineHost,
 ) -> Result<PhaseOne, HandlerError> {
-    let held = |held: Option<Held>| {
-        Ok(PhaseOne::End(held.map_or(PhaseEnd::Unroutable, |held| {
-            PhaseEnd::Reply(Box::new(held))
-        })))
-    };
-    let refused = |refused: &Refused| {
-        refused_end(authenticated, registry, refused, policy, host).map(PhaseOne::End)
-    };
     let context = wallet.context().map_err(flow_error)?;
-    let request = match Request::authenticated(authenticated) {
-        Ok(request) => request,
-        Err(refusal) => return refused(&refusal),
-    };
-    let accepted = match Accepted::new(&request, registry) {
-        Ok(accepted) => accepted,
-        Err(refusal) => return refused(&refusal),
-    };
-    // A malformed verifier display must have one refusal regardless of holdings.
-    let verifier = match VerifierBlock::of(authenticated, &wallet.env, &context) {
-        Ok(verifier) => verifier,
-        Err(VerifierError::Rule(rule)) => {
-            return refused(&Refused::one(Refusal::new(rule)));
+    let (verifier, plans) = match offer(
+        invocation,
+        authenticated,
+        registry,
+        wallet,
+        left_out,
+        &context,
+    )? {
+        Offer::Review(verifier, plans) => (verifier, plans),
+        Offer::Refused(refusal) => {
+            return refused_end(authenticated, registry, &refusal, policy, host).map(PhaseOne::End)
         }
-        Err(VerifierError::Resolve(cause)) => return Err(flow_error(cause)),
-    };
-    let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
-    let plans = match accepted
-        .match_wallet(&held_wallet, &wallet.env, &context, invocation)
-        .map_err(flow_error)?
-    {
-        MatchDecision::Review(plans) => plans,
-        MatchDecision::Refused(code) => {
-            return held(
-                unmet_reply(authenticated, registry, code, policy, host).map_err(flow_error)?,
-            )
+        Offer::Unmet(code) => {
+            let held =
+                unmet_reply(authenticated, registry, code, policy, host).map_err(flow_error)?;
+            return Ok(PhaseOne::End(held.map_or(PhaseEnd::Unroutable, |reply| {
+                PhaseEnd::Reply(Box::new(reply))
+            })));
         }
-        MatchDecision::Ready(_) => return Err(flow_error("interactive match skipped review")),
     };
     let consents = WalletConsents::of(verifier, &plans, &context).map_err(flow_error)?;
     let lookup = |url: &HttpsUrl| {
@@ -1137,6 +1198,32 @@ pub(crate) async fn run(
             None => Err(flow_error("the host does not support request_proof")),
             Some(end) => phase_end(ctx, params, end, &registry).await,
         };
+    }
+
+    if let Some(candidates) = ctx
+        .host()
+        .status_candidates(WalletParams {
+            flow_id: ctx.flow_id.clone(),
+        })
+        .await
+        .map_err(flow_error)?
+    {
+        let ids = status_ids(
+            invocation,
+            &authenticated,
+            &registry,
+            wallet,
+            WalletData::of(candidates, now(ctx)?).map_err(flow_error)?,
+        )?;
+        if !ids.is_empty() {
+            ctx.host().refresh_status(ids).await.map_err(flow_error)?;
+        }
+        let verified = read_wallet(ctx).await?;
+        if !wallet.same_context(&verified) {
+            return Err(flow_error("wallet policy changed during status checks"));
+        }
+        *wallet = verified;
+        host = EngineHost::of(&shared, Some(wallet), now(ctx)?);
     }
 
     // 4 and 5. A phase 2 finding may require the same core to recompute the offer and

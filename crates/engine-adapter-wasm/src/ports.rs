@@ -165,6 +165,7 @@ impl HttpClient for JsFetchHttp {
             headers.push(name.clone());
             headers.push(value.clone());
         }
+        let limit = request.max_response_bytes;
         let js_request = JsHttpRequest {
             method: request.method,
             url: request.url,
@@ -186,14 +187,17 @@ impl HttpClient for JsFetchHttp {
         await_js(spawn_js(async move {
             let promise = fetch
                 .call1(&JsValue::NULL, &value)
-                .map_err(|err| js_error(format!("the fetch call refused: {err:?}")))?;
+                .map_err(|_| js_error("the HTTP client refused the request".into()))?;
             let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                 .await
-                .map_err(|err| js_error(format!("the fetch failed: {err:?}")))?;
+                .map_err(|_| js_error("the HTTP request failed".into()))?;
             let response: JsHttpResponse =
                 serde_wasm_bindgen::from_value(answer).map_err(|err| {
                     js_error(format!("the fetch answer is not the engine's shape: {err}"))
                 })?;
+            if !(200..=599).contains(&response.status) || response.body.len() > limit {
+                return Err(HttpError::Refused);
+            }
             let (pairs, rest) = response.headers.as_chunks::<2>();
             if !rest.is_empty() {
                 return Err(js_error(format!(
@@ -315,6 +319,8 @@ pub struct ReviewChoice {
 pub struct CoreAsks {
     /// `wallet(params) -> Promise<WalletResult>`: the held credentials and their wording.
     pub wallet: js_sys::Function,
+    /// Optional per-operation status provider.
+    pub status: Option<StatusAsks>,
     /// `review(screen) -> Promise<ReviewChoice>`: the End-User's consent on siros-consent-ui's
     /// screens.
     pub review: js_sys::Function,
@@ -326,6 +332,14 @@ pub struct CoreAsks {
     /// The `zkp_req` format's asks; `None` runs a request with a `zkp_req` query on `main`'s
     /// path.
     pub zkp: Option<ZkpAsks>,
+}
+
+/// The candidate snapshot is only for planning. Refresh never supplies usable credentials.
+pub struct StatusAsks {
+    /// A snapshot including pending credentials, or null when none needs checking.
+    pub candidates: js_sys::Function,
+    /// Refresh matching IDs before the normal wallet read.
+    pub refresh: js_sys::Function,
 }
 
 /// The `zkp_req` format's asks, given both or neither.
@@ -617,6 +631,31 @@ impl Host for JsHost {
         params: engine_ports::WalletParams,
     ) -> Result<engine_ports::WalletResult, HostError> {
         Self::optional_json(self.presentation.core(|asks| &asks.wallet), &params).await
+    }
+
+    async fn status_candidates(
+        &self,
+        params: engine_ports::WalletParams,
+    ) -> Result<Option<engine_ports::WalletResult>, HostError> {
+        match self
+            .presentation
+            .core
+            .as_ref()
+            .and_then(|asks| asks.status.as_ref())
+        {
+            Some(status) => Self::optional_json(Some(&status.candidates), &params).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn refresh_status(&self, credential_ids: Vec<String>) -> Result<(), HostError> {
+        let callback = self
+            .presentation
+            .core
+            .as_ref()
+            .and_then(|asks| asks.status.as_ref())
+            .map(|status| &status.refresh);
+        Self::optional(callback, &credential_ids).await
     }
 
     async fn request_core_consent(

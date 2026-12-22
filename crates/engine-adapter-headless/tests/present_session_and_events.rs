@@ -11,23 +11,40 @@
 
 mod support;
 
+use engine_ports::{
+    FetchPurpose, HttpClient, HttpError, HttpRequest, HttpResponse, RedirectPolicy,
+};
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+struct RefusingClient(mpsc::UnboundedSender<HttpRequest>);
+
+#[async_trait::async_trait]
+impl HttpClient for RefusingClient {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.0.send(request).expect("record the request");
+        Err(HttpError::Refused)
+    }
+}
 
 #[tokio::test]
 async fn the_present_passes_the_capability_gate_and_its_events_replay() {
-    let base = support::serve_admin_api().await;
+    let (tx, mut calls) = mpsc::unbounded_channel();
+    let config = support::holder_config("", "").with_http(Arc::new(RefusingClient(tx)));
+    let base = support::serve_configured(config).await;
     let client = reqwest::Client::new();
 
     // RFC 9101 §5.2. The same request arrives as a link or its decoded
-    // parameters. A reference to an unreachable loopback host refuses
-    // locally after the start has passed WMP Core §10.3's capability gate.
+    // parameters. The configured HTTP client refuses the request after
+    // the start has passed WMP Core §10.3's capability gate.
     for request in [
         serde_json::json!({
             "client_id": "x509_san_dns:client.example.org",
-            "request_uri": "https://127.0.0.1:1/absent"
+            "request_uri": "https://client.example.org/request"
         }),
         serde_json::json!({
-            "request_uri": "openid4vp://?client_id=x509_san_dns%3Aclient.example.org&request_uri=https%3A%2F%2F127.0.0.1%3A1%2Fabsent"
+            "request_uri": "openid4vp://?client_id=x509_san_dns%3Aclient.example.org&request_uri=https%3A%2F%2Fclient.example.org%2Frequest"
         }),
     ] {
         let started: Value = client
@@ -42,6 +59,13 @@ async fn the_present_passes_the_capability_gate_and_its_events_replay() {
             .json()
             .await
             .expect("the start");
+        let fetch = calls
+            .try_recv()
+            .expect("request reached the configured client");
+        assert_eq!(fetch.purpose, FetchPurpose::RequestObject);
+        assert_eq!(fetch.url, "https://client.example.org/request");
+        assert_eq!(fetch.redirects, RedirectPolicy::None);
+        assert!(calls.is_empty());
         let flow_id = started["flow_id"].as_str().expect("flow id");
         assert!(flow_id.starts_with("headless-"));
         // The internal session exists (the store answered the create) and

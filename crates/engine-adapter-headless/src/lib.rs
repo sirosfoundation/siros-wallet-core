@@ -36,7 +36,7 @@ pub mod wscd;
 
 use std::sync::Arc;
 
-use engine_adapter_server::config::Config as ServerConfig;
+use engine_adapter_server::config::{Config as ServerConfig, RuntimeConfig};
 use engine_adapter_server::EngineServer;
 use wmp_core::invitation::MemoryInvitationStore;
 use wmp_core::session::MemorySessionStore;
@@ -90,6 +90,16 @@ pub struct HolderConfig {
 }
 
 impl HolderConfig {
+    /// Use the supplied HTTP client for wallet protocol requests.
+    /// Consent policy, trust evaluation and WMP relay connections stay separate.
+    #[must_use]
+    pub fn with_http(self, http: Arc<dyn engine_ports::HttpClient>) -> RuntimeConfig<Self> {
+        RuntimeConfig {
+            settings: self,
+            http: Some(http),
+        }
+    }
+
     /// From the environment, with the given defaults.
     pub fn from_env() -> Result<Self, String> {
         let env =
@@ -259,7 +269,11 @@ pub struct Holder {
 }
 
 impl Holder {
-    pub async fn assemble(config: HolderConfig) -> Result<Self, String> {
+    pub async fn assemble(config: impl Into<RuntimeConfig<HolderConfig>>) -> Result<Self, String> {
+        let RuntimeConfig {
+            settings: config,
+            http,
+        } = config.into();
         let wscd = Arc::new(Wscd::softkey(config.wscd_path.into()).map_err(|e| e.to_string())?);
         let seal =
             JweSeal::open(std::path::Path::new(&config.seal_path)).map_err(|e| e.to_string())?;
@@ -287,7 +301,10 @@ impl Holder {
             server_config.pdp_token = config.engine_pdp_token.clone();
         }
         let server = Arc::new(EngineServer::with_stores_and_host(
-            server_config,
+            RuntimeConfig {
+                settings: server_config,
+                http,
+            },
             Arc::new(MemorySessionStore::new()),
             Arc::new(MemoryInvitationStore::new()),
             host,

@@ -283,8 +283,10 @@ async fn a_changed_disclosure_under_the_same_id_needs_fresh_consent() {
 #[tokio::test]
 async fn invalid_verifier_display_is_independent_of_wallet_contents() {
     for held in [vec![pid("1990-01-01")], vec![]] {
-        let host = WalletHost::new(Arc::new(Log::default()), Some(wallet(&held)), Acts::Return);
+        let mut host = WalletHost::new(Arc::new(Log::default()), Some(wallet(&held)), Acts::Return);
+        host.prospective = app().wallet;
         let (host, http) = exercise(host, &pid_query(), true).await;
+        assert!(host.status_ids.lock().expect("status").is_empty());
         assert_eq!(post_error(&http), "invalid_request");
         assert!(host.consents.lock().expect("consents").is_empty());
         assert!(host.signed.lock().expect("asks").is_empty());
@@ -299,6 +301,85 @@ fn picker_wallet() -> WalletHost {
         Some(wallet(&[pid("1990-01-01"), second])),
         Acts::Return,
     )
+}
+
+#[tokio::test]
+async fn status_checks_cover_only_viable_options_once_and_review_only_verified_results() {
+    let mut host = app();
+    let mut candidates = picker_wallet().wallet.expect("candidates");
+    let mut other = pid("1975-06-07");
+    other.id = "unrelated".to_owned();
+    candidates.credentials.extend(wallet(&[other]).credentials);
+    host.prospective = Some(candidates);
+    // The verified snapshot changes from pid to second. Neither the old
+    // snapshot nor the prospective one may reach the review.
+    let mut live = picker_wallet().wallet.expect("wallet");
+    live.credentials
+        .retain(|credential| credential.id == "second");
+    host.after_status = Some(live);
+    let mut query = pid_query();
+    query["credentials"][0]["claims"] = json!([{
+        "path": ["birthdate"], "values": ["1990-01-01", "1985-01-02"]
+    }]);
+    let mut second = query["credentials"][0].clone();
+    second["id"] = json!("again");
+    let query = json!({"credentials": [query["credentials"][0], second]});
+    let (host, _) = exercise(host, &query, false).await;
+    assert_eq!(
+        *host.status_ids.lock().expect("status"),
+        [["pid", "second"]]
+    );
+    let reviews = host.consents.lock().expect("reviews");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(options(&reviews[0]).len(), 2);
+    let signatures = host.signed.lock().expect("signatures");
+    assert_eq!(signatures.len(), 2);
+    assert!(signatures
+        .iter()
+        .all(|ask| ask.key_id.as_deref() == Some("second")));
+}
+
+#[tokio::test]
+async fn an_incomplete_set_never_triggers_a_partial_status_check() {
+    let mut host = app();
+    host.prospective = picker_wallet().wallet;
+    let query = pid_query();
+    let mut missing = query["credentials"][0].clone();
+    missing["id"] = json!("other");
+    missing["meta"]["vct_values"] = json!(["urn:other"]);
+    let query = json!({"credentials": [query["credentials"][0], missing]});
+    let (host, _) = exercise(host, &query, false).await;
+    assert!(host.status_ids.lock().expect("status").is_empty());
+    assert!(host.consents.lock().expect("reviews").is_empty());
+}
+
+#[tokio::test]
+async fn failed_status_refresh_or_changed_policy_stops_before_review() {
+    let mut changed = app();
+    let mut live = changed.wallet.clone().expect("wallet");
+    live.wording.locales.push("fr".to_owned());
+    changed.after_status = Some(live);
+    for mut host in [app().failing("status", common::Fails::Unsupported), changed] {
+        host.prospective = host.wallet.clone();
+        let (host, http, result) = run(host, &pid_query(), false).await;
+        assert!(result.is_err());
+        assert_eq!(*host.status_ids.lock().expect("status"), [["pid"]]);
+        assert!(host.consents.lock().expect("reviews").is_empty());
+        assert!(host.signed.lock().expect("signatures").is_empty());
+        assert!(http.posted().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_unverified_pick_cannot_reach_review_or_be_substituted() {
+    let mut host = app();
+    host.prospective = picker_wallet().wallet;
+    let picked = PickerSelection::Entries(vec![(0, "second".to_owned())]);
+    let (host, result) = present_local(host, &pid_query(), picked).await;
+    assert_eq!(*host.status_ids.lock().expect("status"), [["second"]]);
+    assert!(matches!(result, PresentationOutcome::Refused { .. }));
+    assert!(host.consents.lock().expect("reviews").is_empty());
+    assert!(host.signed.lock().expect("signatures").is_empty());
 }
 
 async fn present_local(
