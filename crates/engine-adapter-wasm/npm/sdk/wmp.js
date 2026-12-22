@@ -327,6 +327,9 @@ export async function createWmpPresentation({
     failed: failure.signal,
     async start(link) {
       const params = await step('idle', 'match', async () => {
+        // WMP expects an OpenID4VP link even when the OS opened a wallet callback.
+        // Keep the encoded query intact and leave the wallet path and fragment local.
+        if (/^(?:https?|haip):/i.test(link)) link = 'openid4vp://' + new URL(link).search;
         const stream = await send();
         void readEvents(stream, receive).catch(dispose);
         started = true;

@@ -222,6 +222,8 @@ async function present(options, inventory, task, handlers, wallet, request) {
       throw error;
     }
     if (task.submitted && signal.aborted && outcome.delivery.channel === 'unavailable') throw failure('delivery_unknown');
+    // A disconnected channel cancels the Rust future before it can return its error.
+    if (outcome.status === 'cancelled' && channel?.failed.aborted) signal.throwIfAborted();
     return await finish(outcome);
   } finally {
     signal.removeEventListener('abort', cleanup);

@@ -7,7 +7,7 @@ const wmp = { version: '0.1', session_id: 'session' };
 const link = 'openid4vp://?request_uri=single-use';
 
 // WMP OpenID4x §§3.2–3.3, 7. A single stream carries both match and signing prompts.
-function setup(t, mode) {
+function setup(t, mode, expectedLink = link) {
   const calls = [];
   let stream;
   let next = 0;
@@ -56,7 +56,7 @@ function setup(t, mode) {
     assert.equal(init.headers['Wmp-Session-Id'], wmp.session_id);
     assert.deepEqual(params.wmp, wmp);
     if (method === 'wmp.flow.start') {
-      assert.equal(params.params.request_uri, link);
+      assert.equal(params.params.request_uri, expectedLink);
       if (mode === 'ambiguous') return new Response(null, { status: 404 });
       parent = params.flow_id;
       const payload = mode === 'no permit' ? { trusted: true } : { verifier_trust: 'permit' };
@@ -116,6 +116,14 @@ test('binds match, consent, signing and delivery to the same parent', async t =>
   await channel.cancel();
   assert.deepEqual(calls.filter(c => c.params.flow_id === 'sign-child').map(c => c.params.result), [response]);
   assert.equal(calls.at(-1).method, 'wmp.session.close');
+});
+
+test('WMP forwards only the original authorization query from a wallet callback', async t => {
+  const query = '?client_id=client&request_uri=https%3A%2F%2Fverifier.example%2Fonce%3Fa%3D%252B&x=a+b&x=b';
+  const { create } = setup(t, undefined, 'openid4vp://' + query);
+  const channel = await create();
+  await channel.start('https://wallet.example/id/tenant/cb' + query + '#local');
+  await channel.cancel();
 });
 
 test('a decline releases no signature and closes exactly once', async t => {

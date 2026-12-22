@@ -283,6 +283,17 @@ test('missing WMP capability in remote-only mode never downgrades to direct', as
   assert.equal(wallet.present.mock.callCount() + wallet.presentRemote.mock.callCount(), 0);
 });
 
+test('a failed WMP channel before consent is not a user cancellation', async t => {
+  const disconnected = new AbortController();
+  const channel = { failed: disconnected.signal, cancel: async () => {} };
+  const { start, wallet } = await fixture(t, { mode: 'remote', createRemote: async () => channel });
+  wallet.presentRemote.mock.mockImplementation(async () => {
+    disconnected.abort();
+    return cancelled;
+  });
+  await assert.rejects(start(), { code: 'delivery_failed' });
+});
+
 test('cancellation while waiting for the WMP receipt cannot establish non-delivery', async t => {
   const disconnected = new AbortController();
   const channel = {
