@@ -20,9 +20,11 @@ pub struct RequestEncryptionConfig {
     #[serde(default)]
     pub jwks: serde_json::Value,
     /// The key-management algorithms the issuer supports (§11.3's
-    /// `alg_values_supported`, e.g. `ECDH-ES`). This stack implements
-    /// ECDH-ES; a list without it cannot be negotiated — unless the list
-    /// is empty and the key's own `alg` names it (Spherity's shape).
+    /// `alg_values_supported`, e.g. `ECDH-ES`). This stack implements the
+    /// ECDH-ES family on an EC key — direct agreement and the RFC 7518
+    /// §4.6 composites — so a list without any of them cannot be
+    /// negotiated — unless the list is empty and the key's own `alg`
+    /// names one (Spherity's shape).
     #[serde(default, alias = "alg_values_supported")]
     pub alg_values: Vec<String>,
     /// The content-encryption algorithms the issuer supports (e.g.
@@ -62,14 +64,20 @@ impl RequestEncryptionConfig {
 
     /// The negotiated key-management algorithm (§11.3's
     /// `alg_values_supported` × this stack's implemented family — ECDH-ES
-    /// direct, the same the response-side negotiation implements). An
-    /// issuer that publishes no list falls back to its key's own `alg`
+    /// direct and the RFC 7518 §4.6 composites, the same family the
+    /// response-side negotiation implements, #409). An issuer that
+    /// publishes no list falls back to its key's own `alg`
     /// (Spherity's shape: the key carries `alg: ECDH-ES`). `None` when
     /// neither yields something implemented: the request cannot be
     /// encrypted for this issuer.
     #[must_use]
     pub fn negotiated_alg(&self) -> Option<String> {
-        const IMPLEMENTED: [&str; 1] = ["ECDH-ES"];
+        const IMPLEMENTED: [&str; 4] = [
+            "ECDH-ES",
+            "ECDH-ES+A256KW",
+            "ECDH-ES+A192KW",
+            "ECDH-ES+A128KW",
+        ];
         if let Some(alg) = IMPLEMENTED
             .iter()
             .find(|alg| self.alg_values.iter().any(|v| v == *alg))
@@ -90,11 +98,21 @@ impl RequestEncryptionConfig {
     }
 
     /// The first supported content-encryption algorithm (§11.3's
-    /// `enc_values_supported`), preferring A256GCM. `None` when the list
-    /// is empty or carries nothing this stack implements.
+    /// `enc_values_supported`), preferring the strongest — every method
+    /// jose-rs implements (#409's widest-interop rule: an issuer
+    /// advertising only `A192GCM` or `A192CBC-HS384` negotiates too).
+    /// `None` when the list is empty or carries nothing this stack
+    /// implements.
     #[must_use]
     pub fn preferred_enc(&self) -> Option<String> {
-        let implemented = ["A256GCM", "A128GCM"];
+        let implemented = [
+            "A256GCM",
+            "A192GCM",
+            "A128GCM",
+            "A256CBC-HS512",
+            "A192CBC-HS384",
+            "A128CBC-HS256",
+        ];
         implemented
             .iter()
             .find(|enc| self.enc_values.iter().any(|v| v == *enc))
@@ -125,13 +143,37 @@ pub struct NegotiatedEncryption {
     pub enc: String,
 }
 
-/// The candidate alg/enc pairs, in preference order — mirroring the Go
-/// engine's negotiation order (the strongest first).
-const CANDIDATES: &[(&str, &str)] = &[
-    ("ECDH-ES", "A256GCM"),
-    ("ECDH-ES", "A128GCM"),
-    ("ECDH-ES", "A256CBC-HS512"),
-    ("ECDH-ES", "A128CBC-HS256"),
+/// The candidate key-management algorithms, in preference order. Direct
+/// `ECDH-ES` first: HAIP §5 mandates it on P-256 for OpenID4VP
+/// responses, so it is the one key-management algorithm every HAIP
+/// wallet is guaranteed to hold — an issuer advertising it alongside
+/// the composites gets the direct agreement (siros-vc#147's asymmetry
+/// note). Then the RFC 7518 §4.6 composites, strongest key wrap first
+/// (#409: an issuer advertising `ECDH-ES+A256KW` alone — tecca's shape —
+/// must still negotiate; jose-rs 0.13.1 implements the family on both
+/// directions, the key agreement and the AES-KW wrap/unwrap). A
+/// wallet-side capability list only: nothing here is ever used unless
+/// the issuer advertises it too, so no counterparty is required to
+/// change.
+const CANDIDATE_ALGS: &[&str] = &[
+    "ECDH-ES",
+    "ECDH-ES+A256KW",
+    "ECDH-ES+A192KW",
+    "ECDH-ES+A128KW",
+];
+
+/// The candidate content-encryption algorithms, in preference order —
+/// mirroring the Go engine's negotiation order (the strongest first),
+/// widened to every method jose-rs implements (#409's widest-interop
+/// rule: an issuer advertising only `A192GCM` or `A192CBC-HS384`
+/// negotiates too).
+const CANDIDATE_ENCS: &[&str] = &[
+    "A256GCM",
+    "A192GCM",
+    "A128GCM",
+    "A256CBC-HS512",
+    "A192CBC-HS384",
+    "A128CBC-HS256",
 ];
 
 /// Why the response encryption refused.
@@ -158,16 +200,25 @@ pub enum EncryptionError {
     NotJson,
 }
 
-/// Negotiates the alg/enc pair from the issuer's metadata, in preference
-/// order (A256GCM first, mirroring the Go engine).
+/// Negotiates the alg/enc pair from the issuer's metadata: the first
+/// candidate alg the issuer advertises that pairs with any candidate
+/// enc the issuer advertises — alg-major (every enc of a preferred alg
+/// before any enc of the next), so the order of the two candidate
+/// lists decides ties, and a candidate is never chosen unless the
+/// issuer advertised it (OpenID4VCI 1.0 §7.3's
+/// `alg_values_supported`/`enc_values_supported` intersection).
 pub fn negotiate_encryption(config: &ResponseEncryptionConfig) -> Option<NegotiatedEncryption> {
-    for (alg, enc) in CANDIDATES {
-        if config.alg_values.iter().any(|a| a == alg) && config.enc_values.iter().any(|e| e == enc)
-        {
-            return Some(NegotiatedEncryption {
-                alg: alg.to_string(),
-                enc: enc.to_string(),
-            });
+    for alg in CANDIDATE_ALGS {
+        if !config.alg_values.iter().any(|a| a == *alg) {
+            continue;
+        }
+        for enc in CANDIDATE_ENCS {
+            if config.enc_values.iter().any(|e| e == *enc) {
+                return Some(NegotiatedEncryption {
+                    alg: (*alg).to_string(),
+                    enc: (*enc).to_string(),
+                });
+            }
         }
     }
     None
@@ -175,10 +226,14 @@ pub fn negotiate_encryption(config: &ResponseEncryptionConfig) -> Option<Negotia
 
 /// The `credential_response_encryption` member of the credential
 /// request (OID4VCI 1.0 §7.3): the wallet's ephemeral public key as a
-/// JWK and the content-encryption algorithm — no `alg`; the 1.0 wire
-/// form carries only `jwk` (required), `enc` (required), and `zip`
-/// (optional), the key-management algorithm riding the JWE header
-/// instead.
+/// JWK, the content-encryption algorithm, and the key-management
+/// algorithm the JWK itself names (§10: "The `alg` parameter MUST be
+/// present" on the offered JWK — the JWE `alg` the issuer uses MUST
+/// equal it). The 1.0 §7.3/§8.2 wire members the issuer reads are
+/// `jwk` (required), `enc` (required) and `zip` (optional); the `alg`
+/// member rides for the issuers that read it off the object too
+/// (#409 item 3: harmless to send, and Spherity's issuer refuses
+/// without it, #72 round 4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResponseEncryptionRequest {
     /// The negotiated key-management algorithm, ON THE WIRE
@@ -191,16 +246,43 @@ pub struct ResponseEncryptionRequest {
     pub alg: String,
     /// The negotiated content-encryption algorithm.
     pub enc: String,
-    /// The wallet's ephemeral public key as a JWK, on the curve the wallet chose.
+    /// The wallet's ephemeral public key as a JWK, on the curve the
+    /// wallet chose — carrying the negotiated `alg` (§10: the JWE the
+    /// issuer encrypts with MUST use the JWK's own `alg` value).
     pub jwk: serde_json::Value,
 }
 
 /// Builds the `credential_response_encryption` member for the credential
 /// request, with the negotiated alg/enc and the wallet's public key.
+///
+/// The negotiated `alg` is stamped onto the offered JWK (OpenID4VCI 1.0
+/// §10: "The `alg` parameter MUST be present", and "The JWE `alg`
+/// algorithm used MUST be equal to the `alg` value of the chosen JWK")
+/// — jose-rs's `generate_ec` leaves `alg` unset and `to_public_jwk`
+/// drops the `None`, so without the stamp a conforming issuer reads the
+/// algorithm off the JWK and refuses the offer with
+/// `invalid_encryption_parameters` (#409's second defect, which fixing
+/// the negotiation alone would only move). Stamped HERE, the one choke
+/// point both custody arms flow through — the engine's ephemeral pair
+/// and the host's client-held JWK (#59) — and OVERWRITING whatever the
+/// host stamped: the JWE uses the pair this negotiation resolved, so
+/// the JWK must name exactly it.
 pub fn build_encryption_request(
     negotiated: &NegotiatedEncryption,
-    public_jwk: serde_json::Value,
+    mut public_jwk: serde_json::Value,
 ) -> ResponseEncryptionRequest {
+    // `as_object_mut`, never indexing: a non-object JWK cannot be
+    // stamped, and indexing assignment would panic on it (nothing
+    // panics outside the tests). Both in-tree custody arms produce
+    // objects — jose-rs's serialization and the host-ask arm's
+    // `is_object` acceptance below — so the guard is reachability
+    // insurance for future callers only.
+    if let Some(jwk) = public_jwk.as_object_mut() {
+        jwk.insert(
+            "alg".to_owned(),
+            serde_json::Value::String(negotiated.alg.clone()),
+        );
+    }
     ResponseEncryptionRequest {
         alg: negotiated.alg.clone(),
         enc: negotiated.enc.clone(),
@@ -323,11 +405,13 @@ pub async fn negotiate_with_host(
         })
         .await
     {
-        Ok(answer) if !answer.public_jwk.is_null() => ResponseKey::Client {
+        Ok(answer) if answer.public_jwk.as_object().is_some() => ResponseKey::Client {
             public_jwk: answer.public_jwk,
         },
         // The legacy host: the engine-held ephemeral pair on the
-        // wallet's curve.
+        // wallet's curve. The same arm takes a host answer that is not
+        // a JSON object (a broken ask, not a key): better the engine's
+        // own working pair than an unusable client-held JWK.
         _ => ResponseKey::Engine(Box::new(EphemeralResponseKey::generate(curve).ok()?)),
     };
     // Issue #72's diagnostics: which custody the response key took
@@ -522,8 +606,9 @@ fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
 /// response-encryption key from being substituted by an attacker").
 ///
 /// The alg is the §11.3 negotiation (`alg_values_supported` × this
-/// stack's ECDH-ES, the key's own `alg` as the empty-list fallback); the
-/// `enc` is the issuer's first supported one.
+/// stack's ECDH-ES family — direct agreement and the RFC 7518 §4.6
+/// composites, #409 — the key's own `alg` as the empty-list
+/// fallback); the `enc` is the issuer's first supported one.
 pub fn encrypt_request_body(
     config: &RequestEncryptionConfig,
     request_body: &serde_json::Value,
@@ -535,12 +620,19 @@ pub fn encrypt_request_body(
     let enc = config.preferred_enc().ok_or(EncryptionError::NoOverlap)?;
     let enc_name = match enc.as_str() {
         "A256GCM" => jose_rs::algorithm::JweEncryption::A256GCM,
+        "A192GCM" => jose_rs::algorithm::JweEncryption::A192GCM,
         "A128GCM" => jose_rs::algorithm::JweEncryption::A128GCM,
-        // The preferred_enc filter only yields the implemented pair.
+        "A256CBC-HS512" => jose_rs::algorithm::JweEncryption::A256CbcHs512,
+        "A192CBC-HS384" => jose_rs::algorithm::JweEncryption::A192CbcHs384,
+        "A128CBC-HS256" => jose_rs::algorithm::JweEncryption::A128CbcHs256,
+        // The preferred_enc filter only yields the implemented set.
         _ => return Err(EncryptionError::NoOverlap),
     };
     let alg_name = match alg.as_str() {
         "ECDH-ES" => jose_rs::algorithm::JweAlgorithm::EcdhEs,
+        "ECDH-ES+A256KW" => jose_rs::algorithm::JweAlgorithm::EcdhEsA256kw,
+        "ECDH-ES+A192KW" => jose_rs::algorithm::JweAlgorithm::EcdhEsA192kw,
+        "ECDH-ES+A128KW" => jose_rs::algorithm::JweAlgorithm::EcdhEsA128kw,
         // The negotiated_alg filter only yields the implemented family.
         _ => return Err(EncryptionError::NoOverlap),
     };
