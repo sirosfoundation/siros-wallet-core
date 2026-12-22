@@ -40,6 +40,16 @@ const result = await wallet.present(request, { review, heldError, signal, delive
 await wallet.dispose();
 ```
 
+For SIROS wallet-state records, use `sirosInventory({ account, read })` from
+`@sirosfoundation/siros-wallet-core/siros.js` and spread its result into
+`openWallet`. Return the current credentials, presentations and public key references
+from `read()`. Replace the credential list on changes. Keep signing keys in the host.
+An optional `prover` loads on the first approved proof.
+
+Use `beginReview(screen, strongAuthentication)` from `review.js` for preselection,
+transaction confirmation and disclosure readiness. Render each returned view,
+report image loads and failures, and return `view.choice` only on final approval.
+
 The example uses app-provided services. `inventory.read()` returns current copies,
 key availability and revision information. `check()` throws when the original
 unlock ends. The session rejects overlapping tasks with `busy`. Return a plan and

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import init from '../../../target/npm-pkg/engine_adapter_wasm.js';
-import { openWallet, consumePresentationSignature } from '../../../target/npm-pkg/session.js';
+import { sirosInventory } from '../../../target/npm-pkg/siros.js';
+import { beginReview, openWallet, consumePresentationSignature } from '../../../target/npm-pkg/session.js';
 
 const read = file => readFileSync('target/sdk-fixture/' + file);
 const data = read('personal-id.sd-jwt').toString();
@@ -18,13 +19,13 @@ test('local and remote presentation use the same wallet, approval screen and key
   await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
   const key = await crypto.subtle.importKey('pkcs8', read('test-signer.pk8'),
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const inventory = {
+  const { inventory } = sirosInventory({
     account,
-    read: () => ({ entries: [{
-      record: { id: '1', format: 'dc+sd-jwt', data, key_id: 'key' },
-      key: { status: 'signature', key_id: 'key', algorithm: 'ES256' },
-    }] }),
-  };
+    read: () => ({
+      credentials: [{ credentialId: 1, format: 'dc+sd-jwt', data, kid: 'key' }],
+      keys: [{ kid: 'key', algorithm: 'ES256', version: '1' }], presentations: [],
+    }),
+  });
   const reviewed = [], sent = [], saved = [];
   const handlers = {
     async review(screen) {
@@ -32,7 +33,8 @@ test('local and remote presentation use the same wallet, approval screen and key
       reviewed.push(screen.verifier.id);
       const [slot] = screen.plans[0].slots;
       assert.equal(slot.options[0].credential_id, '1');
-      return { plan: 0, slots: [[0]] };
+      const review = beginReview(screen);
+      return review.choice ?? review.select(0, 0).choice;
     },
     async heldError() { return { act: 'dismiss' }; },
   };

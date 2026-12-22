@@ -38,7 +38,7 @@ export interface SessionOptions {
   check(): void;
   network(signal: AbortSignal): WalletNetwork;
   inventory?: InventorySource;
-  authenticate?(request: AuthenticationParams, signal: AbortSignal): Promise<AuthenticationResult>;
+  authenticate?(request: AuthenticationParams, signal: AbortSignal): Promise<AuthenticationResult | null>;
   sign?(request: PresentationSigningRequest): Promise<Uint8Array>;
   openProofs?: OpenProofs;
   save?(audience: string, selected: ReviewOption[], check: () => void): Promise<void>;
@@ -63,3 +63,5 @@ export interface WalletSession extends Pick<WalletInventory, 'account' | 'match'
 
 /** Initialize Wasm first. Open one session per unlock, dispose on lock or account change. */
 export function openWallet(options: SessionOptions): WalletSession;
+
+export * from './review.js';

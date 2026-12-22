@@ -39,7 +39,7 @@ export interface BrowserNetworkOptions extends BrowserSession {
 /** Use with the initialized Wasm module. One instance per operation. */
 export function createBrowserNetwork(options: BrowserNetworkOptions): WalletNetwork;
 export function forgetCors(session: object): void;
-/** @internal */
+/** Stop waiting on an asynchronous UI or host callback when cancelled. The host still owns cleanup. */
 export function abortable<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>;
 export function browserFetch(url: URL | string, init: RequestInit): Promise<Response>;
 export function boundedReply(
