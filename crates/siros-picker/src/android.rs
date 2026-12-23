@@ -218,7 +218,6 @@ impl<'a> Card<'a> {
 
 struct Preview {
     title: Option<C8String>,
-    payment_info: Option<C8String>,
     rows: Vec<C8String>,
 }
 
@@ -243,22 +242,7 @@ impl Preview {
                     text(name)
                 })
                 .collect::<Option<_>>()?;
-            // The payment sheet omits ordinary fields. ABI §3, level 3+
-            // accepts the same localized labels separately from the issuer.
-            let payment_info = selector.payment.as_ref().and_then(|_| {
-                text(
-                    &rows
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                )
-            });
-            return Some(Self {
-                title: None,
-                payment_info,
-                rows,
-            });
+            return Some(Self { title: None, rows });
         }
         let rows = selector
             .proof
@@ -272,7 +256,6 @@ impl Preview {
             .collect::<Option<_>>()?;
         Some(Self {
             title: Some(text(&labels.title)?),
-            payment_info: None,
             rows,
         })
     }
@@ -332,6 +315,26 @@ impl Set {
                     .collect()
             })
             .collect();
+        // The Play payment sheet hides fields and additional_info. Keep the
+        // issuer and append only the public labels from this query's preview.
+        let mut subtitles = FxHashMap::default();
+        for choice in self.slots.iter().filter(|c| c.payment.is_some()) {
+            let Some(preview) = &choice.preview else {
+                continue;
+            };
+            for id in &choice.rows {
+                let issuer = &cards.get(id).ok_or(InvalidSnapshot)?.issuer;
+                let label = issuer
+                    .iter()
+                    .chain(&preview.rows)
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if label.len() <= MAX_LABEL && !preview.rows.is_empty() {
+                    let _ = subtitles.insert((choice.query, *id), C8String::from_str_lossy(&label));
+                }
+            }
+        }
         let mut entries = Vec::new();
         for ((choice, hint), rows) in self.slots.iter().zip(&hints).zip(&fields) {
             let mut alternatives = Vec::new();
@@ -352,15 +355,15 @@ impl Set {
                             merchant_name: &p.merchant,
                             transaction_amount: &p.amount,
                             payment_method_name: display.title,
-                            payment_method_subtitle: display.subtitle,
+                            payment_method_subtitle: subtitles
+                                .get(&(choice.query, *id))
+                                .map(|s| s.as_c8_str())
+                                .or(display.subtitle),
                             payment_method_icon: display.icon,
                             bank_icon: None,
                             payment_provider_icon: None,
                         },
-                        additional_info: choice
-                            .preview
-                            .as_ref()
-                            .and_then(|p| p.payment_info.as_deref()),
+                        additional_info: None,
                     }),
                     None => AnyEntry::Verification(display),
                 };

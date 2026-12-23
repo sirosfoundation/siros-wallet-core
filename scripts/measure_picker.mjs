@@ -57,8 +57,7 @@ function run(snapshot, compiled, audit = false, request = ageRequest) {
                 const { data } = JSON.parse(string(tail.at(-3)));
                 assert.equal(data.display_complete, false);
                 assert.equal(data.wallet_ui_required, true);
-                assert.equal(string(issuer), "Test Bank");
-                assert.equal(string(tail.at(-4)), "IBAN");
+                assert.equal(string(issuer), "Test Bank · IBAN");
                 payments.push([tail.at(-1), string(merchant), string(amount)]);
             },
             AddEntryToSet(id, icon, length, title, issuer, disclaimer, warning, metadata) {
