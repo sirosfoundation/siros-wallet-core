@@ -57,6 +57,8 @@ function run(snapshot, compiled, audit = false, request = ageRequest) {
                 const { data } = JSON.parse(string(tail.at(-3)));
                 assert.equal(data.display_complete, false);
                 assert.equal(data.wallet_ui_required, true);
+                assert.equal(string(issuer), "Test Bank");
+                assert.equal(string(tail.at(-4)), "IBAN");
                 payments.push([tail.at(-1), string(merchant), string(amount)]);
             },
             AddEntryToSet(id, icon, length, title, issuer, disclaimer, warning, metadata) {
@@ -111,7 +113,7 @@ if (mode === "cold") {
             // Same credential in both slots. Only the query named by TS12 may preview
             // this unverified request. Never round a malformed amount into a valid one.
             const credentials = ["other", "pay"].map(id => ({
-                id, format: "dc+sd-jwt", meta: { vct_values: ["bank"] },
+                id, format: "dc+sd-jwt", meta: { vct_values: ["bank"] }, claims: [{ path: ["iban"] }],
             }));
             for (const amount of [129.95, 129.951]) {
                 const payment = base64({

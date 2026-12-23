@@ -1,7 +1,7 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! Generate synthetic registrations for `make measure-picker`.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use siros_picker::{Format, Group, Reference, encode};
+use siros_picker::{Format, Group, PickerLabels, Reference, encode, encode_localized};
 use std::{hint::black_box, time::Instant};
 
 const SELECTED: Reference = Reference::new([1; 16]);
@@ -40,14 +40,23 @@ fn main() -> Result<(), siros_picker::Error> {
         samples.sort_unstable();
         println!("{count} {} {}", samples[50], STANDARD.encode(snapshot));
     }
-    let bank = encode(&[Group {
-        format: Format::SdJwt,
-        types: &["bank"],
-        title: "Test account",
-        issuer: None,
-        icon: &[0x1a; 1024],
-        references: &[SELECTED],
-    }])?;
+    let labels = PickerLabels {
+        title: "Proof".into(),
+        age: "Age".into(),
+        pseudonym: "Pseudonym".into(),
+        claims: vec![("bank".into(), r#"["iban"]"#.into(), "IBAN".into())],
+    };
+    let bank = encode_localized(
+        &[Group {
+            format: Format::SdJwt,
+            types: &["bank"],
+            title: "Test account",
+            issuer: Some("Test Bank"),
+            icon: &[0x1a; 1024],
+            references: &[SELECTED],
+        }],
+        Some(labels),
+    )?;
     println!("payment 0 {}", STANDARD.encode(bank));
     Ok(())
 }
