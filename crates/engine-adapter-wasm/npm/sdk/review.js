@@ -54,8 +54,9 @@ export function beginReview(screen, strongAuthentication = false) {
       ? [{ slot, index, picks: [...picks[index]] }] : []);
 
     // Wallet contract §§4.3, 4.10.2 and 5.3. Never combine transactions or authorize
-    // a payment with presence alone. Missing image bytes must block the relevant step.
-    const missingAuthentication = !strongAuthentication && transactions.some(item => item.payment);
+    // a payment or TS12 transaction with presence alone.
+    const missingAuthentication = !strongAuthentication &&
+      transactions.some(({ payment, type }) => payment || type.startsWith('urn:eudi:sca:'));
     const complete = readable(screen.verifier.id) && visible(screen.verifier.items)
       && [actions.transaction_title, actions.affirmative_action_label, actions.denial_action_label].every(Boolean)
       && transactions.length <= 1 && transactions.every(({ items, payment }) => visible(items)
