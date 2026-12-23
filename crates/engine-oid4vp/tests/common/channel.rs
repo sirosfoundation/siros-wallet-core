@@ -47,8 +47,8 @@ impl PresentationChannel for Channel<'_> {
         Ok(())
     }
 
-    async fn decline(&self) -> Result<(), LocalError> {
-        Ok(())
+    async fn decline(&self) -> Result<Option<String>, LocalError> {
+        Ok(None)
     }
 
     async fn select(&self, params: Value) -> Result<Prompt, LocalError> {

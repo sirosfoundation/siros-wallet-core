@@ -29,17 +29,21 @@ test('SIROS v4 keeps TS12 declarations separate without letting partial metadata
   assert.equal(record({ metadata: () => ({ type_metadata: '{}' }) }).type_metadata, '{}');
 });
 
-test('local and remote presentation use the same wallet, approval screen and key', async () => {
-  await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
-  const key = await crypto.subtle.importKey('pkcs8', read('test-signer.pk8'),
-    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const { inventory } = sirosInventory({
+function personalId() {
+  return sirosInventory({
     account,
     read: () => ({
       credentials: [{ credentialId: 1, format: 'dc+sd-jwt', data, kid: 'key' }],
       keys: [{ kid: 'key', algorithm: 'ES256', version: '1' }], presentations: [],
     }),
-  });
+  }).inventory;
+}
+
+test('local and remote presentation use the same wallet, approval screen and key', async () => {
+  await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
+  const key = await crypto.subtle.importKey('pkcs8', read('test-signer.pk8'),
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const inventory = personalId();
   const reviewed = [], sent = [], saved = [];
   const handlers = {
     async review(screen) {
@@ -89,6 +93,40 @@ test('local and remote presentation use the same wallet, approval screen and key
     assert.deepEqual(saved, [[client, '1'], [client, '1']]);
   } finally {
     await session.dispose();
+  }
+});
+
+test('a remote decline only returns to the reviewed verifier origin, without signing or saving', async () => {
+  await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
+  const inventory = personalId();
+  const uri = 'https://verifier.example/finish#response_code=abc';
+  const invalid = [
+    undefined, '/relative', 'https://other.example/', 'http://verifier.example/',
+    'https://verifier.example:8443/', 'https://verifier.example/finish#response_code=%FF',
+  ];
+  for (const redirect of [uri, ...invalid]) {
+    let declines = 0;
+    const session = openWallet({
+      account, inventory, check() {}, mode: 'remote',
+      network: () => ({ pdp: { evaluate: async () => ({ trusted: true }) }, fetch: assert.fail }),
+      createRemote: async () => ({
+        ...peer([]), select: assert.fail, submit: assert.fail,
+        async decline() { ++declines; return redirect; },
+      }),
+      authenticate: assert.fail, sign: assert.fail, save: assert.fail,
+    });
+    try {
+      const params = new URLSearchParams({
+        client_id: client, response_type: 'vp_token', response_mode: 'direct_post',
+        nonce: 'remote-nonce', dcql_query: JSON.stringify(query),
+      });
+      const result = await session.present('openid4vp://?' + params, { review: async () => null });
+      assert.equal(declines, 1);
+      assert.deepEqual(result, { status: 'cancelled', delivery: redirect === uri
+        ? { channel: 'redirect', uri, response_code: 'abc' } : { channel: 'unavailable' } });
+    } finally {
+      await session.dispose();
+    }
   }
 });
 

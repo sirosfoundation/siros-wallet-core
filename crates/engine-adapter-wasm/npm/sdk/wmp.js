@@ -244,7 +244,7 @@ export async function createWmpPresentation({
         resolve({});
       } else if (expect === 'refused') {
         requireFrame(event.method === 'wmp.flow.error' && p.code === -31006);
-        resolve({});
+        resolve(p.data?.redirect_uri);
       } else {
         requireFrame(expect === 'complete' && event.method === 'wmp.flow.complete');
         resolve(object(p.result));
@@ -368,10 +368,11 @@ export async function createWmpPresentation({
     async decline() {
       const from = stage;
       requireFrame(from === 'match' || from === 'consent' || from === 'sign');
-      await step(from, 'refused', () => {
+      const redirect = await step(from, 'refused', () => {
         terminal = true;
         return from === 'consent' ? selection({ consent: false }) : complete(null, true);
       });
+      if (typeof redirect === 'string') return redirect;
     },
     cancel: () => dispose(),
   };

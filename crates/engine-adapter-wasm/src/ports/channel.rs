@@ -66,8 +66,10 @@ impl PresentationChannel for Channel {
         signal(&self.unmatched).await
     }
 
-    async fn decline(&self) -> Result<(), LocalError> {
-        signal(&self.decline).await
+    async fn decline(&self) -> Result<Option<String>, LocalError> {
+        JsHost::call(&self.decline, &())
+            .await
+            .map_err(|_| LocalError::Presentation)
     }
 
     async fn select(&self, params: Value) -> Result<Prompt, LocalError> {

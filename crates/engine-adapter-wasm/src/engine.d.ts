@@ -882,7 +882,8 @@ export interface PresentationChannel {
   start(link: string): Promise<PresentationPrompt>;
   matched(): Promise<void>;
   unmatched(): Promise<void>;
-  decline(): Promise<void>;
+  /** Return the optional redirect_uri from the terminal refusal for the wallet to check. */
+  decline(): Promise<void | string>;
   select(decision: { consent: true; selections: { query_id: string }[] }): Promise<PresentationPrompt>;
   submit(result: { vp_token: Record<string, string[]> } | { response_jwe: string }): Promise<{
     redirect_uri?: string;

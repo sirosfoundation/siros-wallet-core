@@ -785,7 +785,8 @@ impl<'r> Verifier<'r> {
     }
 
     /// The Redirect URIs its binding lists.
-    pub(crate) const fn redirects(&self) -> &Redirects {
+    #[must_use]
+    pub const fn redirects(&self) -> &Redirects {
         &self.redirects
     }
 

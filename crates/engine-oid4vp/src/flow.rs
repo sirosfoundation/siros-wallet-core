@@ -1328,7 +1328,15 @@ pub(crate) async fn run(
             Ok(answer) => answer.ids,
             Err(HostError::Declined) => {
                 if let Some(peer) = channel {
-                    return channel::declined(ctx, params, peer).await;
+                    return channel::declined(
+                        ctx,
+                        params,
+                        peer,
+                        &authenticated,
+                        current,
+                        json!({"declined": true}),
+                    )
+                    .await;
                 }
                 let held = unmet_reply(
                     &authenticated,
@@ -1834,7 +1842,15 @@ impl Reviewed<'_> {
     /// communicates with the verifier in a remote presentation.
     async fn denied(&self) -> Result<FlowStartResult, HandlerError> {
         if let Some(peer) = self.channel {
-            return channel::declined(self.ctx, self.params, peer).await;
+            return channel::declined(
+                self.ctx,
+                self.params,
+                peer,
+                self.authenticated,
+                self.registry,
+                json!({"refused": true, "reason": UnmetCode::AccessDenied.code().as_str(), "rule": "unmet"}),
+            )
+            .await;
         }
         let held = unmet_reply(
             self.authenticated,

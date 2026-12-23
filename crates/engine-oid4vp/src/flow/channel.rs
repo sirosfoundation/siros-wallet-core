@@ -6,7 +6,7 @@ use super::{
 use crate::arrive::Start;
 use crate::hold::Released;
 use crate::local::{PresentationChannel, Prompt};
-use engine_core::runtime::FlowContext;
+use engine_core::{oid4vci::auth_params::same_origin, runtime::FlowContext};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use siros_openid4vp::{
@@ -180,7 +180,27 @@ pub(super) async fn declined(
     ctx: &FlowContext,
     params: &FlowStartParams,
     peer: &dyn PresentationChannel,
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    mut completion: Value,
 ) -> Result<FlowStartResult, HandlerError> {
-    peer.decline().await.map_err(flow_error)?;
-    complete(ctx, params, json!({"declined":true})).await
+    // The WMP error carries only the verifier's optional §8.2 redirect. An invalid
+    // answer cannot undo the refusal or send the user to an unrelated origin.
+    let verifier = authenticated.verifier();
+    let answer = peer.decline().await.map_err(flow_error)?.and_then(|uri| {
+        let text = json!({"redirect_uri":uri}).to_string();
+        ResponseUriAnswer::parse(&text, registry, verifier.redirects()).ok()
+    });
+    if let (BoundEndpoint::ResponseUri { uri, .. }, Some(target), Some(fields)) = (
+        verifier.endpoint(),
+        answer.as_ref().and_then(ResponseUriAnswer::redirect),
+        completion.as_object_mut(),
+    ) {
+        if same_origin(uri.as_str(), target.as_str()) && target.response_code().is_ok() {
+            let result = redirected(ctx, target, Redirect::Open).await?;
+            fields.insert("redirect_uri".into(), json!(result.redirect_uri));
+            fields.insert("response_code".into(), json!(result.response_code));
+        }
+    }
+    complete(ctx, params, completion).await
 }

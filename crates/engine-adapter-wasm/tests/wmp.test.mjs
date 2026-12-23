@@ -67,7 +67,7 @@ function setup(t, mode, expectedLink = link) {
     if (method === 'wmp.flow.action') {
       assert.equal(params.action, 'select_credentials');
       if (params.params.consent) prompt('sign');
-      else notify('wmp.flow.error', { code: -31006 });
+      else notify('wmp.flow.error', { code: -31006, data: { redirect_uri: 'https://verifier.example/denied' } });
       return ack({ flow_id: parent, action: 'select_credentials', status: 'in_progress' });
     }
     if (method === 'wmp.flow.complete') {
@@ -131,7 +131,7 @@ test('a decline releases no signature and closes exactly once', async t => {
   const channel = await create();
   await channel.start(link);
   await channel.matched();
-  await channel.decline();
+  assert.equal(await channel.decline(), 'https://verifier.example/denied');
   await channel.cancel();
   assert.deepEqual(calls.filter(c => c.method === 'wmp.flow.action').map(c => c.params.params), [{ consent: false }]);
   assert.deepEqual(calls.slice(-2).map(c => c.method), ['wmp.flow.action', 'wmp.session.close']);

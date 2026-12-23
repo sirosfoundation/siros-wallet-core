@@ -108,8 +108,8 @@ pub trait PresentationChannel: Send + Sync {
     async fn matched(&self) -> Result<(), LocalError>;
     /// Report an unsatisfied request without disclosing wallet information.
     async fn unmatched(&self) -> Result<(), LocalError>;
-    /// Decline at the consent step.
-    async fn decline(&self) -> Result<(), LocalError>;
+    /// Decline at review or signing. Return the optional, unverified redirect URI.
+    async fn decline(&self) -> Result<Option<String>, LocalError>;
     /// Send only the disclosure decision and query IDs, then await the sign child.
     async fn select(&self, params: serde_json::Value) -> Result<Prompt, LocalError>;
     /// Complete the sign child and await the parent's terminal result.
