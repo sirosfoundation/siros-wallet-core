@@ -6584,6 +6584,47 @@ public object FfiConverterTypePaymentSettings: FfiConverterRustBuffer<PaymentSet
 
 
 /**
+ * Localized text from the public credential catalogue.
+ */
+data class PickerField (
+    /**
+     * JSON-encoded DCQL path.
+     */
+    var `path`: kotlin.String, 
+    /**
+     * Label in the picker language.
+     */
+    var `label`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickerField: FfiConverterRustBuffer<PickerField> {
+    override fun read(buf: ByteBuffer): PickerField {
+        return PickerField(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickerField) = (
+            FfiConverterString.allocationSize(value.`path`) +
+            FfiConverterString.allocationSize(value.`label`)
+    )
+
+    override fun write(value: PickerField, buf: ByteBuffer) {
+            FfiConverterString.write(value.`path`, buf)
+            FfiConverterString.write(value.`label`, buf)
+    }
+}
+
+
+
+/**
  * Static branding shared by a type and issuer in the current locale. Use only a
  * trusted catalogue and generic or issuer icons, never individualized cards.
  */
@@ -6611,7 +6652,11 @@ data class PickerGroup (
     /**
      * One local reference per selectable instance.
      */
-    var `references`: List<kotlin.String>
+    var `references`: List<kotlin.String>, 
+    /**
+     * Localized, public schema labels by serialized DCQL path. Never derive from holder claims.
+     */
+    var `claimLabels`: List<PickerField>
 ) {
     
     companion object
@@ -6629,6 +6674,7 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterOptionalString.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypePickerField.read(buf),
         )
     }
 
@@ -6638,7 +6684,8 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterString.allocationSize(value.`title`) +
             FfiConverterOptionalString.allocationSize(value.`issuer`) +
             FfiConverterByteArray.allocationSize(value.`icon`) +
-            FfiConverterSequenceString.allocationSize(value.`references`)
+            FfiConverterSequenceString.allocationSize(value.`references`) +
+            FfiConverterSequenceTypePickerField.allocationSize(value.`claimLabels`)
     )
 
     override fun write(value: PickerGroup, buf: ByteBuffer) {
@@ -6648,6 +6695,7 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterOptionalString.write(value.`issuer`, buf)
             FfiConverterByteArray.write(value.`icon`, buf)
             FfiConverterSequenceString.write(value.`references`, buf)
+            FfiConverterSequenceTypePickerField.write(value.`claimLabels`, buf)
     }
 }
 
@@ -16443,6 +16491,34 @@ public object FfiConverterSequenceTypePaymentMetadata: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypePaymentMetadata.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePickerField: FfiConverterRustBuffer<List<PickerField>> {
+    override fun read(buf: ByteBuffer): List<PickerField> {
+        val len = buf.getInt()
+        return List<PickerField>(len) {
+            FfiConverterTypePickerField.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickerField>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickerField.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickerField>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickerField.write(it, buf)
         }
     }
 }

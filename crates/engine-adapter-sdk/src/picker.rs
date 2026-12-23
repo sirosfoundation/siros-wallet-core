@@ -17,6 +17,15 @@ pub enum PickerFormat {
     SdJwt,
 }
 
+/// Localized text from the public credential catalogue.
+#[derive(uniffi::Record)]
+pub struct PickerField {
+    /// JSON-encoded DCQL path.
+    pub path: String,
+    /// Label in the picker language.
+    pub label: String,
+}
+
 /// Static branding shared by a type and issuer in the current locale. Use only a
 /// trusted catalogue and generic or issuer icons, never individualized cards.
 #[derive(uniffi::Record)]
@@ -33,6 +42,8 @@ pub struct PickerGroup {
     pub icon: Vec<u8>,
     /// One local reference per selectable instance.
     pub references: Vec<String>,
+    /// Localized, public schema labels by serialized DCQL path. Never derive from holder claims.
+    pub claim_labels: Vec<PickerField>,
 }
 
 /// Generate once per instance. Retire on replacement, removal or account switch.
@@ -67,11 +78,22 @@ pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<
             .map(|t| t.to_string())
             .map_err(|_| invalid())
     };
-    let proof = siros_picker::ProofLabels {
+    let mut labels = siros_picker::PickerLabels {
         title: label(CardText::Title)?,
         pseudonym: label(CardText::Pseudonym)?,
         age: label(CardText::Age)?,
+        claims: Vec::new(),
     };
+    for group in &groups {
+        if let Some(kind) = group.types.first() {
+            labels.claims.extend(
+                group
+                    .claim_labels
+                    .iter()
+                    .map(|field| (kind.clone(), field.path.clone(), field.label.clone())),
+            );
+        }
+    }
     let inputs = groups
         .iter()
         .map(|group| {
@@ -99,7 +121,7 @@ pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<
             references,
         })
         .collect();
-    siros_picker::encode_localized(&cards, Some(proof))
+    siros_picker::encode_localized(&cards, Some(labels))
         .map_err(|error| SdkError::Cannot(error.to_string()))
 }
 

@@ -30,6 +30,7 @@ pub(crate) struct Selector {
     pub format: Option<Format>,
     pub types: FxHashSet<String>,
     pub proof: Option<Vec<Function>>,
+    pub paths: Vec<String>,
 }
 
 pub(crate) enum Function {
@@ -156,6 +157,13 @@ struct Credential {
     meta: Option<Meta>,
     #[serde(rename = "_req")]
     functions: Option<Box<RawValue>>,
+    claims: Option<Box<RawValue>>,
+    claim_sets: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Claim {
+    path: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -238,7 +246,23 @@ impl Credential {
             .as_deref()
             .filter(|_| self.format.as_deref() == Some("zkp_req"))
             .and_then(preview);
+        // An alternative claim set requires the wallet's choice. Avoid
+        // presenting all the alternatives as mandatory disclosures.
+        let paths = self
+            .claims
+            .as_deref()
+            .filter(|_| self.claim_sets.is_none() && self.format.as_deref() != Some("zkp_req"))
+            .and_then(|raw| serde_json::from_str::<Prefix<Claim, MAX_QUERIES>>(raw.get()).ok())
+            .filter(|list| !list.clipped)
+            .map(|list| {
+                list.items
+                    .into_iter()
+                    .filter_map(|claim| serde_json::to_string(&claim.path).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         Selector {
+            paths,
             proof,
             query,
             format,

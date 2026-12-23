@@ -125,15 +125,20 @@ pub fn encode(groups: &[Group<'_>]) -> Result<Vec<u8>, Error> {
     encode_localized(groups, None)
 }
 
-/// Encode the snapshot with the wallet's precomputed proof labels.
+/// Encode the snapshot with the wallet's precomputed labels.
 ///
 /// # Errors
 /// Returns the same validation errors as [`encode`], including for invalid labels.
 pub fn encode_localized(
     groups: &[Group<'_>],
-    proof: Option<crate::ProofLabels>,
+    mut labels: Option<crate::PickerLabels>,
 ) -> Result<Vec<u8>, Error> {
-    if let Some(labels) = &proof {
+    if let Some(labels) = &mut labels {
+        labels
+            .claims
+            .retain(|(_, _, name)| name.len() <= MAX_LABEL && safe_text(name));
+        labels.claims.sort_unstable();
+        labels.claims.dedup();
         for label in [&labels.title, &labels.age, &labels.pseudonym] {
             if label.len() > MAX_LABEL || !safe_text(label) {
                 return Err(Error::InvalidGroup);
@@ -158,7 +163,7 @@ pub fn encode_localized(
     cards.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut types = FxHashMap::default();
     let mut index = Index {
-        proof,
+        labels,
         ..Index::default()
     };
     for kind in cards.iter().flat_map(|(card, _)| &card.types) {

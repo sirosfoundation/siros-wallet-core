@@ -125,22 +125,28 @@ mod picker {
 
     #[test]
     fn proof_rows_use_registered_wording_and_only_validated_request_ranges() {
-        let labels = siros_picker::ProofLabels {
+        let labels = siros_picker::PickerLabels {
             title: "Todistus".into(),
+            claims: vec![(
+                "eu.pid".into(),
+                r#"["ns","given_name"]"#.into(),
+                "Etunimi".into(),
+            )],
             age: "Ikä".into(),
             pseudonym: "Peitenimi".into(),
         };
         let snapshot = siros_picker::encode_localized(&[pid(&[A])], Some(labels)).unwrap();
         for (range, rows) in [
             ("18+", vec!["Peitenimi", "Ikä 18+"]),
-            ("18+\nOther", vec![]),
+            ("18+\nOther", vec!["Identity"]),
         ] {
             let input = request(json!({"credentials":[{"id":"q", "format":"zkp_req",
-                "_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]}]}));
+                "_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]},
+                {"id":"pid","format":"mso_mdoc","meta":{"doctype_value":"eu.pid"},"claims":[{"path":["ns","given_name"]}]}]}));
             let mut out = Capture::default();
             discover(&input, &mut Cursor::new(&snapshot), &mut out).unwrap();
-            assert_eq!(out.0.len(), 1);
-            assert_eq!(out.1, rows);
+            assert_eq!(out.0.len(), 2);
+            assert_eq!(out.1, [rows, vec!["Etunimi"]].concat());
         }
     }
 

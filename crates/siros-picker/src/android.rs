@@ -217,15 +217,33 @@ impl<'a> Card<'a> {
 }
 
 struct Preview {
-    title: C8String,
+    title: Option<C8String>,
     rows: Vec<C8String>,
 }
 
 impl Preview {
     fn new(selector: &Selector, index: &Index) -> Option<Self> {
-        let labels = index.proof.as_ref()?;
+        let labels = index.labels.as_ref()?;
         let text =
             |s: &str| (s.len() <= MAX_LABEL && safe_text(s)).then(|| C8String::from_str_lossy(s));
+        if selector.types.len() == 1 && !selector.paths.is_empty() {
+            let kind = selector.types.iter().next()?;
+            let rows = selector
+                .paths
+                .iter()
+                .map(|key| {
+                    let i = labels
+                        .claims
+                        .partition_point(|(t, p, _)| (t, p) < (kind, key));
+                    let (t, path, name) = labels.claims.get(i)?;
+                    if (t, path) != (kind, key) {
+                        return None;
+                    }
+                    text(name)
+                })
+                .collect::<Option<_>>()?;
+            return Some(Self { title: None, rows });
+        }
         let rows = selector
             .proof
             .as_ref()?
@@ -237,7 +255,7 @@ impl Preview {
             })
             .collect::<Option<_>>()?;
         Some(Self {
-            title: text(&labels.title)?,
+            title: Some(text(&labels.title)?),
             rows,
         })
     }
@@ -272,6 +290,7 @@ impl Set {
         &self,
         set: usize,
         cards: &FxHashMap<usize, Card<'_>>,
+        fallback: &FxHashMap<usize, [Field<'_>; 1]>,
         sink: &mut impl SetSink,
     ) -> Result<(), Error> {
         let hints: Vec<_> = self
@@ -301,9 +320,14 @@ impl Set {
             for id in &choice.rows {
                 let card = cards.get(id).ok_or(InvalidSnapshot)?;
                 let mut display = card.display();
-                if let Some(preview) = &choice.preview {
-                    display.title = preview.title.as_c8_str();
+                if let Some(title) = choice.preview.as_ref().and_then(|p| p.title.as_ref()) {
+                    display.title = title.as_c8_str();
                 }
+                let rows: &[Field<'_>] = if rows.is_empty() {
+                    fallback.get(id).ok_or(InvalidSnapshot)?
+                } else {
+                    rows
+                };
                 alternatives.extend(card.ids.iter().map(|id| {
                     SetEntry::new(id.as_c8_str(), display)
                         .with_fields(rows)
@@ -388,8 +412,22 @@ pub fn discover(
     for (id, row) in needed {
         let _ = cards.insert(id, Card::read(row, &directory.index, &pool, &mut seen)?);
     }
+    // Play Services drops entries without any field. With no unambiguous
+    // schema label, show only the localized type, never a raw claim path.
+    let fallback: FxHashMap<_, _> = cards
+        .iter()
+        .map(|(&id, card)| {
+            (
+                id,
+                [Field {
+                    name: card.title.as_c8_str(),
+                    value: None,
+                }],
+            )
+        })
+        .collect();
     for (position, set) in sets.iter().enumerate() {
-        set.emit(position, &cards, sink)?;
+        set.emit(position, &cards, &fallback, sink)?;
     }
     Ok(())
 }

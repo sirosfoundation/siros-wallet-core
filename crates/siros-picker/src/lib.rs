@@ -27,7 +27,7 @@ mod encoder;
 #[cfg(feature = "encoder")]
 pub use encoder::{Group, SelectionHint, encode, encode_localized};
 #[cfg(any(feature = "encoder", feature = "android"))]
-pub use snapshot::ProofLabels;
+pub use snapshot::PickerLabels;
 
 #[cfg(feature = "android")]
 mod android;
