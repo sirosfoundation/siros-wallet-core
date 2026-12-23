@@ -136,12 +136,13 @@ mod picker {
             pseudonym: "Peitenimi".into(),
         };
         let snapshot = siros_picker::encode_localized(&[pid(&[A])], Some(labels)).unwrap();
-        for (range, rows) in [
-            ("18+", vec!["Peitenimi", "Ikä 18+"]),
-            ("18+\nOther", vec!["Identity"]),
+        for (range, options, rows) in [
+            ("18+", Value::Null, vec!["Peitenimi", "Ikä 18+"]),
+            ("18+", json!([[0], [1]]), vec!["Identity"]),
+            ("18+\nOther", Value::Null, vec!["Identity"]),
         ] {
             let input = request(json!({"credentials":[{"id":"q", "format":"zkp_req",
-                "_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]},
+                "_req_sets":options,"_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]},
                 {"id":"pid","format":"mso_mdoc","meta":{"doctype_value":"eu.pid"},"claims":[{"path":["ns","given_name"]}]}]}));
             let mut out = Capture::default();
             discover(&input, &mut Cursor::new(&snapshot), &mut out).unwrap();
@@ -187,7 +188,7 @@ mod picker {
                 {"id":"md","format":"mso_mdoc","meta":{"doctype_value":"eu.pid"}},
                 {"id":"other","format":"mso_mdoc","meta":{"doctype_value":"missing"}},
                 {"id":"age","format":"zkp_req"},
-                {"id":"sd","format":"dc+sd-jwt","meta":{"vct_values":["parent"]}}
+                {"id":"sd","format":"dc+sd-jwt","meta":{"vct_values":["parent"],"doctype_value":[]}}
             ],
             "credential_sets":[{"options":[["other","age"],["md","age"],["sd"]]}]
         }});

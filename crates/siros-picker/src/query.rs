@@ -1,6 +1,6 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! Discovery only. The wallet verifies the original request and evaluates the full DCQL query.
-//! Deserialize only the envelope, type hints and sets. Serde skips claims and transactions.
+//! Use only type hints for discovery and public catalogue labels for the preview.
 
 use std::rc::Rc;
 
@@ -52,7 +52,7 @@ struct Params {
 // Preview only a complete list of recognized functions. Never echo arbitrary
 // request text, or infer anything from stored claims. The wallet verifies it.
 fn preview(raw: &RawValue) -> Option<Vec<Function>> {
-    let list: Prefix<Item, 2> = serde_json::from_str(raw.get()).ok()?;
+    let list: Prefix<Item, MAX_QUERIES> = serde_json::from_str(raw.get()).ok()?;
     if list.clipped || list.items.is_empty() {
         return None;
     }
@@ -157,6 +157,8 @@ struct Credential {
     meta: Option<Meta>,
     #[serde(rename = "_req")]
     functions: Option<Box<RawValue>>,
+    #[serde(rename = "_req_sets")]
+    function_sets: Option<IgnoredAny>,
     claims: Option<Box<RawValue>>,
     claim_sets: Option<IgnoredAny>,
 }
@@ -168,9 +170,19 @@ struct Claim {
 
 #[derive(Default, Deserialize)]
 struct Meta {
+    #[serde(default, deserialize_with = "hint")]
     source_format: Option<String>,
+    #[serde(default, deserialize_with = "hint")]
     doctype_value: Option<String>,
+    #[serde(default, deserialize_with = "hint")]
     vct_values: Option<Prefix<String, MAX_PLANS>>,
+}
+
+// A field used by a different format must not discard the whole query.
+// The wallet still validates the original metadata for the chosen format.
+fn hint<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
+    let raw = <&RawValue>::deserialize(de)?;
+    Ok(serde_json::from_str(raw.get()).ok())
 }
 
 pub(crate) fn plans(request: &[u8]) -> Vec<Plan> {
@@ -244,7 +256,7 @@ impl Credential {
         let proof = self
             .functions
             .as_deref()
-            .filter(|_| self.format.as_deref() == Some("zkp_req"))
+            .filter(|_| self.function_sets.is_none() && self.format.as_deref() == Some("zkp_req"))
             .and_then(preview);
         // An alternative claim set requires the wallet's choice. Avoid
         // presenting all the alternatives as mandatory disclosures.

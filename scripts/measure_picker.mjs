@@ -27,7 +27,7 @@ const request = Buffer.from(JSON.stringify({
 
 function run(snapshot, compiled, audit = false) {
     const unrelated = snapshot.indexOf(Buffer.alloc(1024, 0x2b));
-    let memory, calls = 0, reads = 0, bytes = 0, entries = 0, overlap = 0;
+    let memory, calls = 0, reads = 0, bytes = 0, entries = 0, fields = 0, overlap = 0;
     const view = () => Buffer.from(memory.buffer);
     const string = ptr => view().toString("utf8", ptr, view().indexOf(0, ptr));
     const host = {
@@ -64,7 +64,14 @@ function run(snapshot, compiled, audit = false) {
                     data: { request: 0, set: 0, slot: 0, query: 0, display_complete: false, wallet_ui_required: true },
                 });
             },
-            AddFieldToEntrySet() { assert.fail("Unexpected picker field"); },
+            AddFieldToEntrySet(_, name, value) {
+                calls++;
+                fields++;
+                if (audit) {
+                    assert.equal(string(name), "Driving Licence");
+                    assert.equal(value, 0);
+                }
+            },
         },
         credman_v7: {
             SetDelegationTypeForEntryInSet(_, delegation) { calls++; assert.equal(delegation, 0); },
@@ -76,6 +83,7 @@ function run(snapshot, compiled, audit = false) {
     instance.exports._start();
     const ms = performance.now() - start;
     assert.equal(entries, 1);
+    assert.equal(fields, entries);
     assert.equal(overlap, 0, "Picker read an unrelated icon");
     return { ms, calls, reads, bytes, linear: memory.buffer.byteLength };
 }
