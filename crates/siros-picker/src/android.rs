@@ -218,6 +218,7 @@ impl<'a> Card<'a> {
 
 struct Preview {
     title: Option<C8String>,
+    payment_info: Option<C8String>,
     rows: Vec<C8String>,
 }
 
@@ -228,7 +229,7 @@ impl Preview {
             |s: &str| (s.len() <= MAX_LABEL && safe_text(s)).then(|| C8String::from_str_lossy(s));
         if selector.types.len() == 1 && !selector.paths.is_empty() {
             let kind = selector.types.iter().next()?;
-            let rows = selector
+            let rows: Vec<_> = selector
                 .paths
                 .iter()
                 .map(|key| {
@@ -242,7 +243,22 @@ impl Preview {
                     text(name)
                 })
                 .collect::<Option<_>>()?;
-            return Some(Self { title: None, rows });
+            // The payment sheet omits ordinary fields. ABI §3, level 3+
+            // accepts the same localized labels separately from the issuer.
+            let payment_info = selector.payment.as_ref().and_then(|_| {
+                text(
+                    &rows
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                )
+            });
+            return Some(Self {
+                title: None,
+                payment_info,
+                rows,
+            });
         }
         let rows = selector
             .proof
@@ -256,6 +272,7 @@ impl Preview {
             .collect::<Option<_>>()?;
         Some(Self {
             title: Some(text(&labels.title)?),
+            payment_info: None,
             rows,
         })
     }
@@ -340,7 +357,10 @@ impl Set {
                             bank_icon: None,
                             payment_provider_icon: None,
                         },
-                        additional_info: None,
+                        additional_info: choice
+                            .preview
+                            .as_ref()
+                            .and_then(|p| p.payment_info.as_deref()),
                     }),
                     None => AnyEntry::Verification(display),
                 };
