@@ -98,7 +98,7 @@ impl Wallet {
             let app = axum::Router::new().route(
                 "/v1/evaluate",
                 axum::routing::post(|| async { axum::Json(json!({"decision":true, "context":{
-              "reason":"internal", "trust_metadata":{"label":"private"},
+              "display_name":"Example Verifier", "reason":"internal", "trust_metadata":{"label":"private"},
               "verifier_ids":[{"verifier_id_type":"semantic","verifier_id":"semantic_id:1","basis":"verified","unrelated":12}, {"malformed":true}]
             }})) }),
             );

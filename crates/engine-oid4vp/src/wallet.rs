@@ -366,12 +366,18 @@ impl WalletData {
     /// PaSO's value types, and the wallet's resources loaded in order. A step loads its own: a
     /// context stays on the thread that loaded it.
     pub(crate) fn context(&self) -> Result<Context<'static>, WalletError> {
-        Ok(Self::wording()?
+        Ok(Self::base_context()?
             .localized_modules(self.env.priority(), self.sources.iter().map(String::as_str))?)
     }
 
-    /// The request authentication context can be built without a wallet's UI resources.
+    /// The server binds a verifier name from the trust decision before it has
+    /// any wallet locale. Render the name verbatim with the usual text rules.
+    #[cfg(feature = "present")]
     pub(crate) fn wording() -> Result<Context<'static>, WalletError> {
+        Ok(Self::base_context()?.module(include_str!("verifier.mf2"))?)
+    }
+
+    fn base_context() -> Result<Context<'static>, WalletError> {
         let schemas = Schemas::new()
             .source(ISO)?
             .source(siros_paso::value::SCHEMAS)?;

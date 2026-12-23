@@ -315,7 +315,6 @@ pub enum DataShape {
 #[derive(Debug, Clone)]
 pub struct Received<'a> {
     form: ReceivedForm<'a>,
-    fetched_unsecured: Option<Cow<'a, str>>,
     digest: RequestDigest,
 }
 
@@ -349,6 +348,8 @@ pub enum ReceivedForm<'a> {
         /// as JSON-serialized strings"); or the payload of the Unsecured JWS Request Object
         /// fetched from its `request_uri` (RFC 9101 §5.2; RFC 7519 §6).
         parameters: String,
+        /// Original Unsecured JWS when fetched by reference. Absent for inline parameters.
+        object: Option<Cow<'a, str>>,
     },
 }
 
@@ -419,7 +420,6 @@ impl<'a> Received<'a> {
         };
         Ok(Self {
             form: ReceivedForm::DcApi { origin, request },
-            fetched_unsecured: None,
             digest,
         })
     }
@@ -431,7 +431,6 @@ impl<'a> Received<'a> {
             RequestDigest::of(&[uri.as_str().as_bytes(), &[0x10], object.text().as_bytes()]);
         Self {
             form: ReceivedForm::Uri { uri, object },
-            fetched_unsecured: None,
             digest,
         }
     }
@@ -451,8 +450,8 @@ impl<'a> Received<'a> {
                 uri,
                 client_id,
                 parameters,
+                object: fetched_unsecured,
             },
-            fetched_unsecured,
             digest,
         }
     }
@@ -461,7 +460,10 @@ impl<'a> Received<'a> {
     /// A peer must parse and bind this to the link again. It carries no signature.
     #[must_use]
     pub fn fetched_unsecured(&self) -> Option<&str> {
-        self.fetched_unsecured.as_deref()
+        match &self.form {
+            ReceivedForm::UnsignedUri { object, .. } => object.as_deref(),
+            _ => None,
+        }
     }
 
     /// How the request arrived.
