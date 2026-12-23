@@ -4,7 +4,8 @@ import { proofSeed } from './engine_adapter_wasm.js';
 // SIROS wallet state v4. Keep each display source separate for the registrar's
 // locale precedence. Never copy arbitrary wallet metadata into a registration.
 const display = new Set(['display', 'claims', 'category', 'transaction_data_types']);
-const protectedNames = new Set(['org.siros.secret_seed', 'auxiliary_data', 'secret_seed', 'refresh_token', 'dpop_jwk']);
+const protectedNames = new Set(['org.siros.secret_seed', 'org.siros.holder_commitments',
+  'org.siros.psc', 'holder_commitments', 'secret_members', 'auxiliary_data', 'secret_seed', 'refresh_token', 'dpop_jwk']);
 
 function publicJson(value) {
   return JSON.stringify(value, (name, field) => {
@@ -15,6 +16,19 @@ function publicJson(value) {
   });
 }
 
+// Keep issuer declarations separate. An explicit empty response overrides
+// the defaults, and the same credential type can have different permissions.
+export function sirosTransactionMetadata({ configuration, response, type_metadata }) {
+  const entries = [];
+  for (const [source, fields] of Object.entries({ configuration, response, type_metadata })) {
+    const { category, transaction_data_types } = fields ?? {};
+    if (typeof category !== 'string' && transaction_data_types === undefined) continue;
+    const value = publicJson({ category: typeof category === 'string' ? category : undefined, transaction_data_types });
+    entries.push({ type: 'org.siros.issuance.' + source, value });
+  }
+  return entries;
+}
+
 function displaySources(metadata) {
   const sources = {};
   const legacy = {};
@@ -22,7 +36,7 @@ function displaySources(metadata) {
   for (const entry of Array.isArray(metadata) ? metadata : []) {
     const type = entry?.type;
     if (typeof type !== 'string') continue;
-    const source = /^org\.siros\.issuance\.(issuer_display|configuration|response)$/.exec(type)?.[1];
+    const source = /^org\.siros\.issuance\.(issuer_display|configuration|response|type_metadata)$/.exec(type)?.[1];
     if (!source && !display.has(type)) continue;
     if (seen.has(type)) throw new Error('Ambiguous credential metadata');
     seen.add(type);
@@ -66,7 +80,7 @@ function readEntries(source) {
     return {
       record: {
         id: String(credentialId), format, data, key_id: kid || undefined,
-        type_metadata: meta?.type_metadata, extends: meta?.extends,
+        type_metadata: meta?.type_metadata ?? fields.type_metadata, extends: meta?.extends,
         issuer_display: meta?.issuer_display ?? fields.issuer_display,
         configuration: meta?.configuration ?? fields.configuration,
         response: meta?.response ?? fields.response,

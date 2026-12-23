@@ -25,7 +25,9 @@ use siros_explain::Explain;
 #[cfg(feature = "encoder")]
 mod encoder;
 #[cfg(feature = "encoder")]
-pub use encoder::{Group, SelectionHint, encode};
+pub use encoder::{Group, SelectionHint, encode, encode_localized};
+#[cfg(any(feature = "encoder", feature = "android"))]
+pub use snapshot::ProofLabels;
 
 #[cfg(feature = "android")]
 mod android;

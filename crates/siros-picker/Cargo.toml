@@ -15,10 +15,11 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["encoder"]
 encoder = ["dep:unicode-segmentation"]
-android = ["dep:android-credman"]
+android = ["dep:android-credman", "dep:siros-zkp-catalogues"]
 
 [dependencies]
 siros-explain.workspace = true
+siros-zkp-catalogues = { workspace = true, optional = true }
 android-credman = { optional = true, git = "https://github.com/sirosfoundation/siros-dc-matcher", rev = "baefbfc419a1a01b275afee05d20906fd2e06ead" }
 base64.workspace = true
 rustc-hash.workspace = true

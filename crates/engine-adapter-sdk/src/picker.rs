@@ -47,13 +47,31 @@ pub fn new_picker_reference() -> Result<String, SdkError> {
     Ok(Reference::new(bytes).token())
 }
 
-/// Encode a deterministic Android registry snapshot. Empty output means clear the registry.
+/// Encode the registry using the active locale’s zkp.mf2. Only resolved labels
+/// enter the snapshot. Empty output means clear the registry.
 ///
 /// # Errors
 ///
 /// Invalid groups, duplicate or malformed references, or a snapshot exceeding its bounds.
 #[uniffi::export]
-pub fn encode_picker(groups: Vec<PickerGroup>) -> Result<Vec<u8>, SdkError> {
+pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<Vec<u8>, SdkError> {
+    use siros_zkp_catalogues::plugin::CardText;
+    let invalid = || SdkError::Cannot("picker.invalid_wording".into());
+    let context = siros_i18n::Builder::default()
+        .build()
+        .module(&proof_wording)
+        .map_err(|_| invalid())?;
+    let label = |message: CardText| {
+        context
+            .resolve(&message)
+            .map(|t| t.to_string())
+            .map_err(|_| invalid())
+    };
+    let proof = siros_picker::ProofLabels {
+        title: label(CardText::Title)?,
+        pseudonym: label(CardText::Pseudonym)?,
+        age: label(CardText::Age)?,
+    };
     let inputs = groups
         .iter()
         .map(|group| {
@@ -81,7 +99,8 @@ pub fn encode_picker(groups: Vec<PickerGroup>) -> Result<Vec<u8>, SdkError> {
             references,
         })
         .collect();
-    siros_picker::encode(&cards).map_err(|error| SdkError::Cannot(error.to_string()))
+    siros_picker::encode_localized(&cards, Some(proof))
+        .map_err(|error| SdkError::Cannot(error.to_string()))
 }
 
 /// A returned Android entry, after resolving its reference against the unlocked account.

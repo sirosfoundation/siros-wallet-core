@@ -122,6 +122,24 @@ impl<'a> Pool<'a> {
 /// Rejects duplicate references, groups without a safe title or icon, and
 /// registrations outside the Credential Manager size budget.
 pub fn encode(groups: &[Group<'_>]) -> Result<Vec<u8>, Error> {
+    encode_localized(groups, None)
+}
+
+/// Encode the snapshot with the wallet's precomputed proof labels.
+///
+/// # Errors
+/// Returns the same validation errors as [`encode`], including for invalid labels.
+pub fn encode_localized(
+    groups: &[Group<'_>],
+    proof: Option<crate::ProofLabels>,
+) -> Result<Vec<u8>, Error> {
+    if let Some(labels) = &proof {
+        for label in [&labels.title, &labels.age, &labels.pseudonym] {
+            if label.len() > MAX_LABEL || !safe_text(label) {
+                return Err(Error::InvalidGroup);
+            }
+        }
+    }
     let mut seen = FxHashSet::default();
     let mut cards: FxHashMap<_, Vec<_>> = FxHashMap::default();
     for group in groups.iter().filter(|g| !g.references.is_empty()) {
@@ -139,7 +157,10 @@ pub fn encode(groups: &[Group<'_>]) -> Result<Vec<u8>, Error> {
     let mut cards: Vec<_> = cards.into_iter().collect();
     cards.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut types = FxHashMap::default();
-    let mut index = Index::default();
+    let mut index = Index {
+        proof,
+        ..Index::default()
+    };
     for kind in cards.iter().flat_map(|(card, _)| &card.types) {
         let _ = types.entry(*kind).or_insert_with(|| {
             let id = index.types.len() as u32;

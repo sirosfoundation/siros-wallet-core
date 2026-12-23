@@ -177,7 +177,10 @@ The Android AAR pairs the `siros-picker` encoder with `assets/matcher.wasm`.
 [Credential Manager ABI crates](https://github.com/sirosfoundation/siros-dc-matcher)
 supply its Android host calls. The Kotlin adapter generates a random
 `newPickerReference()` for each instance, stores the association privately and
-calls `encodePicker(groups)` with static branding. Clear the registry for empty
+calls `encodePicker(groups, proofWording)` with static branding and the system
+locale’s `siros/<language>/zkp.mf2` from the AAR. The SDK precomputes the labels
+at registration. The picker can show each requested function and a validated
+age range without reading any holder values. Clear the registry for empty
 output. Reuse unchanged registrations.
 
 Use `Accepted::match_wallet` in the wallet to turn a request and live credentials

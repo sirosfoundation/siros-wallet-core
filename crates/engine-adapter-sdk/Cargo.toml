@@ -32,10 +32,11 @@ bindgen = ["uniffi/cli"]
 # floor (1.94).
 mls = ["dep:wmp-mls"]
 
-picker = ["dep:siros-picker", "dep:getrandom"]
+picker = ["dep:siros-picker", "dep:getrandom", "dep:siros-i18n", "siros-zkp-catalogues/plugin"]
 
 [dependencies]
 base64.workspace = true
+siros-i18n = { workspace = true, features = ["load"], optional = true }
 siros-picker = { path = "../siros-picker", optional = true }
 getrandom = { version = "0.3", optional = true }
 engine-core = { path = "../engine-core" }

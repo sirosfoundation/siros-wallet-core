@@ -2,11 +2,12 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use android_credman::{
-    C8String, C8StringExt, DelegationType, EntrySet, SetEntry, SetSink, Slot, VerificationDisplay,
+    C8String, C8StringExt, DelegationType, EntrySet, Field, SetEntry, SetSink, Slot,
+    VerificationDisplay,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::query::{self, Selector};
+use crate::query::{self, Function, Selector};
 use crate::snapshot::{
     HEADER, Index, Label, MAGIC, MAX_BYTES, MAX_INDEX, MAX_LABEL, Row, Span, safe_text,
 };
@@ -215,7 +216,35 @@ impl<'a> Card<'a> {
     }
 }
 
+struct Preview {
+    title: C8String,
+    rows: Vec<C8String>,
+}
+
+impl Preview {
+    fn new(selector: &Selector, index: &Index) -> Option<Self> {
+        let labels = index.proof.as_ref()?;
+        let text =
+            |s: &str| (s.len() <= MAX_LABEL && safe_text(s)).then(|| C8String::from_str_lossy(s));
+        let rows = selector
+            .proof
+            .as_ref()?
+            .iter()
+            .map(|function| match function {
+                Function::Pseudonym => text(&labels.pseudonym),
+                Function::Age(None) => text(&labels.age),
+                Function::Age(Some(range)) => text(&format!("{} {range}", labels.age)),
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            title: text(&labels.title)?,
+            rows,
+        })
+    }
+}
+
 struct Choice {
+    preview: Option<Preview>,
     query: usize,
     rows: Vec<usize>,
 }
@@ -251,13 +280,33 @@ impl Set {
             .enumerate()
             .map(|(slot, choice)| self.hint(set, slot, choice.query))
             .collect();
+        let fields: Vec<Vec<Field<'_>>> = self
+            .slots
+            .iter()
+            .map(|choice| {
+                choice
+                    .preview
+                    .iter()
+                    .flat_map(|preview| &preview.rows)
+                    .map(|name| Field {
+                        name: name.as_c8_str(),
+                        value: None,
+                    })
+                    .collect()
+            })
+            .collect();
         let mut entries = Vec::new();
-        for (choice, hint) in self.slots.iter().zip(&hints) {
+        for ((choice, hint), rows) in self.slots.iter().zip(&hints).zip(&fields) {
             let mut alternatives = Vec::new();
             for id in &choice.rows {
                 let card = cards.get(id).ok_or(InvalidSnapshot)?;
+                let mut display = card.display();
+                if let Some(preview) = &choice.preview {
+                    display.title = preview.title.as_c8_str();
+                }
                 alternatives.extend(card.ids.iter().map(|id| {
-                    SetEntry::new(id.as_c8_str(), card.display())
+                    SetEntry::new(id.as_c8_str(), display)
+                        .with_fields(rows)
                         .with_data(hint.as_c8_str())
                         .with_delegation(DelegationType::NoDelegation)
                 }));
@@ -318,6 +367,7 @@ pub fn discover(
                     .ok_or(Error::Limit)?;
             }
             slots.push(Choice {
+                preview: Preview::new(&selector, &directory.index),
                 query: selector.query,
                 rows,
             });

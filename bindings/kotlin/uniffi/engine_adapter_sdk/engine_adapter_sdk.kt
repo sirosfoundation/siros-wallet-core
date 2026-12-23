@@ -1291,7 +1291,7 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_decode_proof_job(`job`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_engine_adapter_sdk_fn_func_encode_picker(`groups`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_engine_adapter_sdk_fn_func_encode_picker(`groups`: RustBuffer.ByValue,`proofWording`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1630,7 +1630,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_picker() != 20034.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_picker() != 37348.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer() != 4178.toShort()) {
@@ -17412,17 +17412,18 @@ public object FfiConverterSequenceSequenceUInt: FfiConverterRustBuffer<List<List
     
 
         /**
-         * Encode a deterministic Android registry snapshot. Empty output means clear the registry.
+         * Encode the registry using the active locale’s zkp.mf2. Only resolved labels
+         * enter the snapshot. Empty output means clear the registry.
          *
          * # Errors
          *
          * Invalid groups, duplicate or malformed references, or a snapshot exceeding its bounds.
          */
-    @Throws(SdkException::class) fun `encodePicker`(`groups`: List<PickerGroup>): kotlin.ByteArray {
+    @Throws(SdkException::class) fun `encodePicker`(`groups`: List<PickerGroup>, `proofWording`: kotlin.String): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_encode_picker(
-        FfiConverterSequenceTypePickerGroup.lower(`groups`),_status)
+        FfiConverterSequenceTypePickerGroup.lower(`groups`),FfiConverterString.lower(`proofWording`),_status)
 }
     )
     }

@@ -29,6 +29,46 @@ pub(crate) struct Selector {
     pub query: usize,
     pub format: Option<Format>,
     pub types: FxHashSet<String>,
+    pub proof: Option<Vec<Function>>,
+}
+
+pub(crate) enum Function {
+    Pseudonym,
+    Age(Option<String>),
+}
+
+#[derive(Deserialize)]
+struct Item {
+    fn_id: String,
+    params: Option<Params>,
+}
+
+#[derive(Deserialize)]
+struct Params {
+    range: Option<String>,
+}
+
+// Preview only a complete list of recognized functions. Never echo arbitrary
+// request text, or infer anything from stored claims. The wallet verifies it.
+fn preview(raw: &RawValue) -> Option<Vec<Function>> {
+    let list: Prefix<Item, 2> = serde_json::from_str(raw.get()).ok()?;
+    if list.clipped || list.items.is_empty() {
+        return None;
+    }
+    list.items
+        .into_iter()
+        .map(|item| match item.fn_id.as_str() {
+            "pseudonym" => Some(Function::Pseudonym),
+            "age_check" => {
+                let range = item.params.and_then(|params| params.range);
+                if let Some(value) = &range {
+                    let _ = siros_zkp_catalogues::age::AgeRange::parse(value).ok()?;
+                }
+                Some(Function::Age(range))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 // Even a 1 MiB request can contain hundreds of thousands of tiny elements.
@@ -114,6 +154,8 @@ struct Credential {
     id: String,
     format: Option<String>,
     meta: Option<Meta>,
+    #[serde(rename = "_req")]
+    functions: Option<Box<RawValue>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -191,7 +233,13 @@ impl Credential {
             ),
             _ => (None, Vec::new()),
         };
+        let proof = self
+            .functions
+            .as_deref()
+            .filter(|_| self.format.as_deref() == Some("zkp_req"))
+            .and_then(preview);
         Selector {
+            proof,
             query,
             format,
             types: types.into_iter().filter(|name| !name.is_empty()).collect(),

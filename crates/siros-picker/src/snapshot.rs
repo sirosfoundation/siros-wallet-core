@@ -65,11 +65,25 @@ pub(crate) struct Row {
     pub references: Span,
 }
 
+/// Static text resolved from the wallet’s localized proof catalogue at registration.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProofLabels {
+    /// Localized proof card title.
+    pub title: String,
+    /// Row label for a service-specific pseudonym.
+    pub pseudonym: String,
+    /// Row label for an age check.
+    pub age: String,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Index {
     pub types: Vec<String>,
     pub rows: Vec<Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<ProofLabels>,
 }
 
 pub(crate) fn safe_text(text: &str) -> bool {

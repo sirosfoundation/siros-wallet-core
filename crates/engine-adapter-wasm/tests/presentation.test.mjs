@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import init from '../../../target/npm-pkg/engine_adapter_wasm.js';
-import { sirosInventory } from '../../../target/npm-pkg/siros.js';
+import { sirosInventory, sirosTransactionMetadata } from '../../../target/npm-pkg/siros.js';
 import { beginReview, openWallet, consumePresentationSignature } from '../../../target/npm-pkg/session.js';
 
 const read = file => readFileSync('target/sdk-fixture/' + file);
@@ -14,6 +14,20 @@ const query = JSON.parse(read('query.json'));
 const endpoint = 'https://verifier.example/response';
 const client = 'redirect_uri:' + endpoint;
 const account = 'alice';
+
+test('SIROS v4 keeps TS12 declarations separate without letting partial metadata introduce a type or ancestor', () => {
+  const category = 'urn:eu:europa:ec:eudi:sua:sca';
+  const metadata = sirosTransactionMetadata({
+    type_metadata: { category, vct: 'other', extends: 'base' },
+    response: { transaction_data_types: {}, get auxiliary_data() { throw new Error('unexpected read'); } },
+  });
+  assert.throws(() => sirosTransactionMetadata({ response: { transaction_data_types: { auxiliary_data: null } } }));
+  const source = { account, read: () => ({ credentials: [{ credentialId: 1, metadata }], presentations: [] }) };
+  const record = options => sirosInventory({ ...source, ...options }).inventory.read().entries[0].record;
+  assert.deepEqual(JSON.parse(record().type_metadata), { category });
+  assert.deepEqual(JSON.parse(record().response), { transaction_data_types: {} });
+  assert.equal(record({ metadata: () => ({ type_metadata: '{}' }) }).type_metadata, '{}');
+});
 
 test('local and remote presentation use the same wallet, approval screen and key', async () => {
   await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });

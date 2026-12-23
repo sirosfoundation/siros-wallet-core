@@ -78,7 +78,7 @@ mod picker {
     use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     #[derive(Debug, Default, PartialEq)]
-    struct Capture(Vec<(String, Value)>);
+    struct Capture(Vec<(String, Value)>, Vec<String>);
 
     impl SetSink for Capture {
         fn add_entry_set<K: EntryKind>(&mut self, set: &EntrySet<'_, K>) {
@@ -86,11 +86,11 @@ mod picker {
                 for entry in options.alternatives() {
                     let token = entry.cred_id().as_str();
                     assert!(Reference::from_token(token).is_some());
-                    assert!(
-                        entry.fields().is_empty()
-                            && entry.link().is_none()
-                            && entry.metadata_display_text().is_none()
-                    );
+                    for field in entry.fields() {
+                        assert!(field.value.is_none());
+                        self.1.push(field.name.as_str().to_owned());
+                    }
+                    assert!(entry.link().is_none() && entry.metadata_display_text().is_none());
                     assert_eq!(entry.delegation(), Some(DelegationType::NoDelegation));
                     let data: Value = serde_json::from_str(entry.data().unwrap().as_str()).unwrap();
                     assert_eq!(data["set"].to_string(), set.id().as_str());
@@ -121,6 +121,27 @@ mod picker {
         json!({"requests":[{"protocol":"openid4vp-v1-unsigned","data":{"dcql_query":query}}]})
             .to_string()
             .into_bytes()
+    }
+
+    #[test]
+    fn proof_rows_use_registered_wording_and_only_validated_request_ranges() {
+        let labels = siros_picker::ProofLabels {
+            title: "Todistus".into(),
+            age: "Ikä".into(),
+            pseudonym: "Peitenimi".into(),
+        };
+        let snapshot = siros_picker::encode_localized(&[pid(&[A])], Some(labels)).unwrap();
+        for (range, rows) in [
+            ("18+", vec!["Peitenimi", "Ikä 18+"]),
+            ("18+\nOther", vec![]),
+        ] {
+            let input = request(json!({"credentials":[{"id":"q", "format":"zkp_req",
+                "_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]}]}));
+            let mut out = Capture::default();
+            discover(&input, &mut Cursor::new(&snapshot), &mut out).unwrap();
+            assert_eq!(out.0.len(), 1);
+            assert_eq!(out.1, rows);
+        }
     }
 
     #[test]
