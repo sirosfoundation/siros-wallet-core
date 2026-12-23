@@ -27,7 +27,7 @@ export function registrationFinding(item) {
 }
 
 /** One screen, one immutable selection at a time. Rust still checks the returned choice. */
-export function beginReview(screen, strongAuthentication = false) {
+export function beginReview(screen, strongAuthentication = false, channel = 'link') {
   function start(plan, loaded) {
     const slots = screen.plans[plan]?.slots ?? [];
     return view(plan, slots.map(slot => [...slot.selected]), false, loaded);
@@ -50,7 +50,9 @@ export function beginReview(screen, strongAuthentication = false) {
     const confirming = !confirmed && transactions.length === 1;
     const labels = confirming ? transactions[0].ui_labels : screen.ui_labels;
     const actions = Object.fromEntries(Object.entries(labels).filter(([, label]) => readable(label)));
-    const shown = slots.flatMap((slot, index) => !confirming || slot.transaction
+    // A DC API confirmation includes every disclosure. Check and approve the same set.
+    const final = !confirming || channel === 'dc_api';
+    const shown = slots.flatMap((slot, index) => final || slot.transaction
       ? [{ slot, index, picks: [...picks[index]] }] : []);
 
     // Wallet contract §§4.3, 4.10.2 and 5.3. Never combine transactions or authorize
@@ -71,7 +73,7 @@ export function beginReview(screen, strongAuthentication = false) {
     return {
       plan, slots: shown, actions, transactions, confirming,
       ready, complete, missingAuthentication,
-      choice: ready && !confirming ? { plan, slots: picks.map(row => [...row]) } : undefined,
+      choice: ready && final ? { plan, slots: picks.map(row => [...row]) } : undefined,
       selectPlan: index => start(index, loaded),
       select(index, option) {
         const { multiple, options } = slots[index];

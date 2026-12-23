@@ -47,7 +47,8 @@ from `read()`. Replace the credential list on changes. Keep signing keys in the 
 An optional `prover` loads on the first approved proof.
 
 Use `beginReview(screen, strongAuthentication)` from `review.js` for preselection,
-transaction confirmation and disclosure readiness. Render each returned view,
+transaction confirmation and disclosure readiness. Pass `'dc_api'` as the third
+argument to display the transaction and all disclosures on one screen. Render each returned view,
 report image loads and failures, and return `view.choice` only on final approval.
 
 The example uses app-provided services. `inventory.read()` returns current copies,

@@ -29,4 +29,4 @@ export interface PresentationReview {
 }
 
 /** Start fresh for each review callback. Each interaction returns the next view. */
-export function beginReview(screen: ReviewScreen, strongAuthentication?: boolean): PresentationReview;
+export function beginReview(screen: ReviewScreen, strongAuthentication?: boolean, channel?: 'link' | 'dc_api'): PresentationReview;
