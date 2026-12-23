@@ -426,14 +426,20 @@ impl<'d> Vocabulary<'d> {
     }
 
     /// `name` as the wallet's `context` words a text the framework wrote (`ClaimText::Text`).
+    /// A headless verifier check without a locale keeps the validated label verbatim.
     ///
     /// # Errors
     ///
-    /// `context` words no such text.
+    /// The loaded wallet catalogue cannot word this text.
     pub fn worded(&self, context: &Context) -> Result<Option<Text>, ResolveError> {
         self.name
             .as_ref()
             .map(|name| {
+                if context.locale().is_none() {
+                    let mut text = siros_i18n::TextWriter::new();
+                    text.push_str(name.as_str());
+                    return Ok(text.finish());
+                }
                 context.resolve(&ClaimText::Text {
                     value: name.as_str().to_owned(),
                 })

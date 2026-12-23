@@ -1,6 +1,0 @@
-@locale und
-@dir ltr
----
-
-[openid4vp.wallet]
-text = {$value}
