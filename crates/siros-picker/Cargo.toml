@@ -15,10 +15,16 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["encoder"]
 encoder = ["dep:unicode-segmentation"]
-android = ["dep:android-credman", "dep:siros-zkp-catalogues"]
+android = [
+    "dep:android-credman", "dep:siros-zkp-catalogues",
+    "dep:siros-openid4vp", "dep:siros-paso", "dep:siros-syntax",
+]
 
 [dependencies]
 siros-explain.workspace = true
+siros-openid4vp = { workspace = true, optional = true }
+siros-paso = { path = "../siros-paso", default-features = false, optional = true }
+siros-syntax = { workspace = true, optional = true }
 siros-zkp-catalogues = { workspace = true, optional = true }
 android-credman = { optional = true, git = "https://github.com/sirosfoundation/siros-dc-matcher", rev = "baefbfc419a1a01b275afee05d20906fd2e06ead" }
 base64.workspace = true
@@ -27,6 +33,9 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[build-dependencies]
+siros-syntax = { workspace = true, optional = true, features = ["write"] }
 
 [lints]
 workspace = true

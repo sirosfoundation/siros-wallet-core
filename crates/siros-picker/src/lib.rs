@@ -1,6 +1,9 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! Credential Manager only discovers plausible types. Its selection is a hint for
 //! the unlocked wallet, which must match the original request and obtain consent.
+//! A simple TS12 payment may preview the request's payee and amount on its
+//! named slot, including for unsigned requests. Registration keeps no transaction
+//! data. Discovery never verifies a signature, delegates consent or replaces review.
 //! The wallet builds the snapshot with `encoder`. The shipped WASM uses `android`
 //! alone. Both sides share the versioned format and opaque reference encoding.
 
@@ -31,6 +34,8 @@ pub use snapshot::PickerLabels;
 
 #[cfg(feature = "android")]
 mod android;
+#[cfg(feature = "android")]
+mod payment;
 #[cfg(feature = "android")]
 mod query;
 #[cfg(any(feature = "encoder", feature = "android"))]

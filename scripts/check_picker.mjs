@@ -18,7 +18,10 @@ const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
         GetCredentialsSize: noop,
         ReadCredentialsBuffer: noop,
     },
-    credman_v2: { AddEntrySet: noop, AddEntryToSet: noop, AddFieldToEntrySet: noop },
+    credman_v2: {
+        AddEntrySet: noop, AddEntryToSet: noop, AddFieldToEntrySet: noop,
+        AddPaymentEntryToSet: noop, AddPaymentEntryToSetV2: noop,
+    },
     credman_v7: { SetDelegationTypeForEntryInSet: noop },
 });
 assert(exports.memory instanceof WebAssembly.Memory);

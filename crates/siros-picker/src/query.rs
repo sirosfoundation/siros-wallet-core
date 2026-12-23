@@ -1,6 +1,6 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! Discovery only. The wallet verifies the original request and evaluates the full DCQL query.
-//! Use only type hints for discovery and public catalogue labels for the preview.
+//! Only type hints affect discovery. Public labels and transaction previews affect display.
 
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use serde::{
 };
 use serde_json::value::RawValue;
 
-use crate::Format;
+use crate::{Format, payment};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_QUERIES: usize = 64;
@@ -30,6 +30,7 @@ pub(crate) struct Selector {
     pub format: Option<Format>,
     pub types: FxHashSet<String>,
     pub proof: Option<Vec<Function>>,
+    pub payment: Option<payment::Payment>,
     pub paths: Vec<String>,
 }
 
@@ -136,6 +137,7 @@ struct GeneralJws {
 #[derive(Deserialize)]
 struct Payload {
     dcql_query: Query,
+    transaction_data: Option<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
@@ -198,7 +200,11 @@ pub(crate) fn plans(request: &[u8]) -> Vec<Plan> {
             break;
         }
         if let Some(payload) = payload(raw) {
-            payload.dcql_query.append_plans(request, &mut plans);
+            payload.dcql_query.append_plans(
+                request,
+                &mut plans,
+                payload.transaction_data.as_deref(),
+            );
         }
     }
     plans
@@ -236,7 +242,7 @@ fn payload(raw: &RawValue) -> Option<Payload> {
 impl Credential {
     // OpenID4VP 1.0 B.2/B.3 and zkp_req §1.1. A proof request with no type hint
     // remains plausible for every credential of its source format, including age proofs.
-    fn selector(self, query: usize) -> Selector {
+    fn selector(self, query: usize, payment: Option<&payment::Payment>) -> Selector {
         let meta = self.meta.unwrap_or_default();
         let format = match self.format.as_deref() {
             Some("zkp_req") => Some(meta.source_format.as_deref().unwrap_or("mso_mdoc")),
@@ -274,6 +280,13 @@ impl Credential {
             })
             .unwrap_or_default();
         Selector {
+            payment: payment
+                .filter(|p| {
+                    p.query == self.id
+                        && self.format.as_deref() == Some("dc+sd-jwt")
+                        && matches!(types.as_slice(), [name] if !name.is_empty())
+                })
+                .cloned(),
             paths,
             proof,
             query,
@@ -284,15 +297,23 @@ impl Credential {
 }
 
 impl Query {
-    fn append_plans(self, request: usize, plans: &mut Vec<Plan>) {
+    fn append_plans(
+        self,
+        request: usize,
+        plans: &mut Vec<Plan>,
+        transaction_data: Option<&RawValue>,
+    ) {
         let remaining = MAX_PLANS.saturating_sub(plans.len());
         let alternatives = self.alternatives(remaining);
+        let payment = transaction_data
+            .filter(|_| alternatives.is_some())
+            .and_then(payment::preview);
         let selectors: Vec<_> = self
             .credentials
             .items
             .into_iter()
             .enumerate()
-            .map(|(i, credential)| Rc::new(credential.selector(i)))
+            .map(|(i, credential)| Rc::new(credential.selector(i, payment.as_ref())))
             .collect();
         if let Some(choices) = alternatives {
             for indices in choices {

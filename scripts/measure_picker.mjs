@@ -21,11 +21,12 @@ const token = [
     }),
     Buffer.alloc(64).toString("base64url"),
 ].join(".");
-const request = Buffer.from(JSON.stringify({
+const ageRequest = Buffer.from(JSON.stringify({
     requests: [{ protocol: "openid4vp-v1-signed", data: { request: token } }],
 }));
 
-function run(snapshot, compiled, audit = false) {
+function run(snapshot, compiled, audit = false, request = ageRequest) {
+    const payments = [];
     const unrelated = snapshot.indexOf(Buffer.alloc(1024, 0x2b));
     let memory, calls = 0, reads = 0, bytes = 0, entries = 0, fields = 0, overlap = 0;
     const view = () => Buffer.from(memory.buffer);
@@ -50,6 +51,14 @@ function run(snapshot, compiled, audit = false) {
         },
         credman_v2: {
             AddEntrySet() { calls++; },
+            AddPaymentEntryToSet: assert.fail,
+            AddPaymentEntryToSetV2(id, merchant, title, issuer, icon, length, amount, ...tail) {
+                entries++;
+                const { data } = JSON.parse(string(tail.at(-3)));
+                assert.equal(data.display_complete, false);
+                assert.equal(data.wallet_ui_required, true);
+                payments.push([tail.at(-1), string(merchant), string(amount)]);
+            },
             AddEntryToSet(id, icon, length, title, issuer, disclaimer, warning, metadata) {
                 calls++;
                 entries++;
@@ -82,10 +91,10 @@ function run(snapshot, compiled, audit = false) {
     memory = instance.exports.memory;
     instance.exports._start();
     const ms = performance.now() - start;
-    assert.equal(entries, 1);
+    assert.equal(entries, request === ageRequest ? 1 : 2);
     assert.equal(fields, entries);
     assert.equal(overlap, 0, "Picker read an unrelated icon");
-    return { ms, calls, reads, bytes, linear: memory.buffer.byteLength };
+    return { payments, ms, calls, reads, bytes, linear: memory.buffer.byteLength };
 }
 
 const input = readFileSync(0);
@@ -98,13 +107,31 @@ if (mode === "cold") {
     for (const row of input.toString().trim().split("\n")) {
         const [count, ns, data] = row.split(" ");
         const snapshot = Buffer.from(data, "base64");
+        if (count === "payment") {
+            // Same credential in both slots. Only the query named by TS12 may preview
+            // this unverified request. Never round a malformed amount into a valid one.
+            const credentials = ["other", "pay"].map(id => ({
+                id, format: "dc+sd-jwt", meta: { vct_values: ["bank"] },
+            }));
+            for (const amount of [129.95, 129.951]) {
+                const payment = base64({
+                    type: "urn:eudi:sca:payment:1", credential_ids: ["pay"],
+                    payload: { amount, currency: "EUR", payee: { name: "Shop", id: "123" } },
+                });
+                const data = { dcql_query: { credentials }, transaction_data: [payment] };
+                const body = JSON.stringify({ requests: [{ protocol: "openid4vp-v1-unsigned", data }] });
+                const { payments } = run(snapshot, compiled, false, Buffer.from(body));
+                assert.deepEqual(payments, amount === 129.95 ? [[1, "Shop", "129.95 EUR"]] : []);
+            }
+            continue;
+        }
         assert.equal(snapshot.includes(Buffer.alloc(1024, 0x2b)), count !== "1");
         const { bytes, reads, calls, linear } = run(snapshot, compiled, true);
         const cold = Array.from({ length: 21 }, () =>
             Number(execFileSync(process.execPath, [script, file, "cold"], { input: snapshot })));
         for (let n = 0; n < 10; n++) run(snapshot, compiled);
         const warm = Array.from({ length: 101 }, () => run(snapshot, compiled).ms);
-        console.log([count, ns / 1000, wasm.length, snapshot.length, request.length, bytes, reads, calls,
+        console.log([count, ns / 1000, wasm.length, snapshot.length, ageRequest.length, bytes, reads, calls,
             linear, median(cold), median(warm)].join(","));
     }
 }

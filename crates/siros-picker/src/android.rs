@@ -2,8 +2,8 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use android_credman::{
-    C8String, C8StringExt, DelegationType, EntrySet, Field, SetEntry, SetSink, Slot,
-    VerificationDisplay,
+    AnyEntry, C8String, C8StringExt, DelegationType, EntrySet, Field, Payment, PaymentDisplay,
+    SetEntry, SetSink, Slot, VerificationDisplay,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -263,6 +263,7 @@ impl Preview {
 
 struct Choice {
     preview: Option<Preview>,
+    payment: Option<crate::payment::Payment>,
     query: usize,
     rows: Vec<usize>,
 }
@@ -328,6 +329,21 @@ impl Set {
                 } else {
                     rows
                 };
+                let display = match &choice.payment {
+                    Some(p) => AnyEntry::Payment(Payment {
+                        display: PaymentDisplay {
+                            merchant_name: &p.merchant,
+                            transaction_amount: &p.amount,
+                            payment_method_name: display.title,
+                            payment_method_subtitle: display.subtitle,
+                            payment_method_icon: display.icon,
+                            bank_icon: None,
+                            payment_provider_icon: None,
+                        },
+                        additional_info: None,
+                    }),
+                    None => AnyEntry::Verification(display),
+                };
                 alternatives.extend(card.ids.iter().map(|id| {
                     SetEntry::new(id.as_c8_str(), display)
                         .with_fields(rows)
@@ -381,8 +397,13 @@ pub fn discover(
             if rows.is_empty() {
                 continue 'plan;
             }
+            let mut payment = selector.payment.clone();
             for &id in &rows {
                 let row = directory.index.rows.get(id).ok_or(InvalidSnapshot)?;
+                // Untyped rows remain candidates for wallet review only.
+                if row.types.is_empty() {
+                    payment = None;
+                }
                 if row.references.1 == 0 || row.references.1 % 16 != 0 {
                     return Err(InvalidSnapshot);
                 }
@@ -392,6 +413,7 @@ pub fn discover(
             }
             slots.push(Choice {
                 preview: Preview::new(&selector, &directory.index),
+                payment,
                 query: selector.query,
                 rows,
             });

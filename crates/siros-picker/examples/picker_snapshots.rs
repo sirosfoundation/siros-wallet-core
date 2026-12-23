@@ -40,5 +40,14 @@ fn main() -> Result<(), siros_picker::Error> {
         samples.sort_unstable();
         println!("{count} {} {}", samples[50], STANDARD.encode(snapshot));
     }
+    let bank = encode(&[Group {
+        format: Format::SdJwt,
+        types: &["bank"],
+        title: "Test account",
+        issuer: None,
+        icon: &[0x1a; 1024],
+        references: &[SELECTED],
+    }])?;
+    println!("payment 0 {}", STANDARD.encode(bank));
     Ok(())
 }
