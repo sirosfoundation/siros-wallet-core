@@ -254,6 +254,7 @@ impl<'a> Fetch<'a> {
                     uri.as_str(),
                     client_id,
                     object.payload,
+                    Some(text),
                 ))
             }
             Err(cause) => Err(refused(cause)),

@@ -307,6 +307,29 @@ fn accept() -> Value {
     json!({"consent":true,"selections":[{"query_id":"pid"}]})
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetched_redirect_request_reaches_the_wallet_without_a_signature_claim() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as b64, Engine as _};
+    let body = json!({
+        "client_id":CLIENT, "nonce":NONCE, "response_type":"vp_token","response_mode":"direct_post",
+        "dcql_query":{"credentials":[{"id":"pid","format":"dc+sd-jwt",
+            "meta":{"vct_values":["urn:eudi:pid:1"]},"claims":[{"path":["given_name"]}]}]}
+    });
+    let head = b64.encode(br#"{"alg":"none","typ":"oauth-authz-req+jwt"}"#);
+    let jwt = format!("{head}.{}.", b64.encode(body.to_string()));
+    let offer = json!({"flows": {}, "oid4vp": {}, (EXTENSION): {"versions":[1]}});
+    let mut wallet = Wallet::with_offer(json!(jwt), offer).await;
+    wallet.flow = "fetched".into();
+    wallet.start_link(&format!(
+        "openid4vp://?client_id={CLIENT}&request_uri=https://verifier.example/request"
+    ));
+    let message = wallet.next("wmp.flow.start").await;
+    let ask = &message["params"];
+    assert_eq!(ask[EXTENSION]["request_object"], jwt);
+    assert_eq!(ask["verified_request"]["signed"], false);
+    assert_eq!(ask["verified_request"]["signature_verification"], "none");
+}
+
 /// WMP Core §9.5, OpenID4x §§2.3 and 3.2.5. Only an opted-in wallet
 /// receives the signed object. Show the exact entries before consent and keep
 /// the object out of progress replay and the later signing prompt.

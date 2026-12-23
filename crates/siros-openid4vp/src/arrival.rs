@@ -12,7 +12,6 @@
 //! forms' constructors, `UriArrival::of` and `Fetch::resume`, under `uri`. Records commit to its
 //! digest.
 
-#[cfg(feature = "dc-api")]
 use std::borrow::Cow;
 use std::fmt;
 
@@ -316,6 +315,7 @@ pub enum DataShape {
 #[derive(Debug, Clone)]
 pub struct Received<'a> {
     form: ReceivedForm<'a>,
+    fetched_unsecured: Option<Cow<'a, str>>,
     digest: RequestDigest,
 }
 
@@ -419,6 +419,7 @@ impl<'a> Received<'a> {
         };
         Ok(Self {
             form: ReceivedForm::DcApi { origin, request },
+            fetched_unsecured: None,
             digest,
         })
     }
@@ -430,6 +431,7 @@ impl<'a> Received<'a> {
             RequestDigest::of(&[uri.as_str().as_bytes(), &[0x10], object.text().as_bytes()]);
         Self {
             form: ReceivedForm::Uri { uri, object },
+            fetched_unsecured: None,
             digest,
         }
     }
@@ -437,7 +439,12 @@ impl<'a> Received<'a> {
     /// An unsigned request by URI under the `redirect_uri` prefix: the URI, its `client_id`, and
     /// its parameters as JSON text; its digest over the URI and the parameters.
     #[cfg(feature = "uri")]
-    pub(crate) fn unsigned_uri(uri: &'a str, client_id: ClientId<'a>, parameters: String) -> Self {
+    pub(crate) fn unsigned_uri(
+        uri: &'a str,
+        client_id: ClientId<'a>,
+        parameters: String,
+        fetched_unsecured: Option<Cow<'a, str>>,
+    ) -> Self {
         let digest = RequestDigest::of(&[uri.as_bytes(), &[0x11], parameters.as_bytes()]);
         Self {
             form: ReceivedForm::UnsignedUri {
@@ -445,8 +452,16 @@ impl<'a> Received<'a> {
                 client_id,
                 parameters,
             },
+            fetched_unsecured,
             digest,
         }
+    }
+
+    /// The original Unsecured JWS for a fetched `redirect_uri` request, if any.
+    /// A peer must parse and bind this to the link again. It carries no signature.
+    #[must_use]
+    pub fn fetched_unsecured(&self) -> Option<&str> {
+        self.fetched_unsecured.as_deref()
     }
 
     /// How the request arrived.

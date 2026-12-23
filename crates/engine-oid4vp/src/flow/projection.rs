@@ -196,7 +196,12 @@ pub(super) fn prompts(
     if extended {
         // Only match carries the JWS. Never place it in verified_request
         // (repeated at sign), consent progress or the completion.
-        let evidence = match request.request_object() {
+        // An unsecured request_uri also needs its original bytes for local
+        // validation. Never count them as evidence of signature verification.
+        let evidence = match request
+            .request_object()
+            .or_else(|| request.envelope().received().fetched_unsecured())
+        {
             Some(jws) => json!({ "request_object": jws }),
             None => json!({}),
         };
