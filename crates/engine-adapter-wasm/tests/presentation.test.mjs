@@ -58,6 +58,12 @@ test('discovery uses actual paths with configuration labels and rematches every 
   assert.deepEqual(pickerConfirmation(screen, request, shown).choice.slots, [[0]]);
   items.push({ id: ['birthdate'], label: 'Birth date' });
   assert.equal(pickerConfirmation(screen, request, shown), undefined);
+  option.format = 'zkp_req';
+  option.items = [{ id: ['_req', 0], label: 'Age', value: 'Between \u206813\u2069 and \u206817\u2069 years old' }];
+  const proof = [[['["_req",0]', 'Age']]];
+  assert.equal(pickerConfirmation(screen, request, proof).details.summary, 'Between 13 and 17 years old');
+  option.items[0].value = 'Age \u206818+';
+  assert.equal(pickerConfirmation(screen, request, proof), undefined);
 });
 
 function personalId() {

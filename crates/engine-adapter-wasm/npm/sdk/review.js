@@ -124,7 +124,12 @@ export function pickerConfirmation(screen, request, shown) {
       if (item.items?.length || !Array.isArray(rows[i])) return;
       const [path, label] = rows[i];
       if (JSON.stringify(item.id) !== path || reviewLabel(item.label) !== label) return;
-      labels.push(option.format === 'zkp_req' ? reviewLabel(item.value) : label);
+      // MF2 isolates each number in a localized age range. Only unwrap those
+      // complete pairs. Unmatched or other direction controls still require review.
+      const text = option.format === 'zkp_req'
+        ? reviewText(item.value)?.replace(/\u2068(\p{Nd}+)\u2069/gu, '$1') : label;
+      if (!text?.trim()) return;
+      labels.push(text);
     }
   }
   const host = new URL(request.verifiedOrigin).host;
