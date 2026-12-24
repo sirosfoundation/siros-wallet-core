@@ -1,6 +1,7 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 import { WasmEngine } from './engine_adapter_wasm.js';
 import { abortable } from './browser.js';
+import { pickerConfirmation } from './review.js';
 import { createInventory } from './inventory.js';
 import { createIssuance } from './issuance.js';
 
@@ -62,9 +63,9 @@ function approval(screen, choice, reading) {
   };
 }
 
-function presentation(options, inventory, task, handlers, proofs) {
+function presentation(options, inventory, task, handlers, proofs, request) {
   const { signal, network, check } = task;
-  let flow, reading, approved, authenticated;
+  let flow, reading, approved, authenticated, confirmation;
 
   function authorized() {
     check();
@@ -85,7 +86,16 @@ function presentation(options, inventory, task, handlers, proofs) {
       authenticated = false;
       requireApproval(reading);
       const shown = reading;
-      const choice = await handlers.review(structuredClone(screen));
+      // Deployment policy in addition to expected_origins (OpenID4VP A.2).
+      // A DNS-bound verifier on the web must be the site Android or the browser identified.
+      if (request?.verifiedOrigin?.startsWith('https://') && screen.verifier.type === 'x509_san_dns' &&
+          screen.verifier.id.toLowerCase() !== 'x509_san_dns:' + new URL(request.verifiedOrigin).hostname) {
+        throw failure('untrusted_verifier');
+      }
+      const compact = options.confirmPicker && pickerConfirmation(screen, request, handlers.pickerRows);
+      confirmation = compact && await options.confirmPicker(compact.details, signal);
+      if (compact) requireApproval(confirmation);
+      const choice = compact?.choice ?? await handlers.review(structuredClone(screen));
       check();
       requireApproval(choice);
       const answer = structuredClone(choice);
@@ -95,7 +105,9 @@ function presentation(options, inventory, task, handlers, proofs) {
     },
     async authentication(ask) {
       requireApproval(approved && ask.flow_id === flow);
-      const result = await options.authenticate(ask, signal);
+      requireApproval(!confirmation || ask.need === 'presence');
+      const result = confirmation ?? await options.authenticate(ask, signal);
+      confirmation = undefined;
       check();
       requireApproval(result);
       await approved.reading.refreshStatus(network, approved.ids, check);
@@ -192,7 +204,7 @@ async function present(options, inventory, task, handlers, wallet, request) {
   signal.addEventListener('abort', cleanup, { once: true });
   try {
     check();
-    const finish = presentation(options, inventory, task, handlers, proofs);
+    const finish = presentation(options, inventory, task, handlers, proofs, request);
     channel = await chooseChannel(options, request, signal);
     check();
     if (channel) {
@@ -362,6 +374,7 @@ export function openWallet(options) {
 
   return {
     account,
+    picker: () => copies().picker(),
     match: (...args) => copies().match(...args),
     matchDcApi: (...args) => copies().matchDcApi(...args),
     present: (request, handlers) => run(handlers.signal, async task => {

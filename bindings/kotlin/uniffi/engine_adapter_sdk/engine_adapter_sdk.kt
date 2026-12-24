@@ -1291,7 +1291,7 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_decode_proof_job(`job`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_engine_adapter_sdk_fn_func_encode_picker(`groups`: RustBuffer.ByValue,`proofWording`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_engine_adapter_sdk_fn_func_encode_picker(`groups`: RustBuffer.ByValue,`proofWording`: RustBuffer.ByValue,`review`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1630,7 +1630,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_picker() != 37348.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_picker() != 5751.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer() != 4178.toShort()) {
@@ -6592,9 +6592,9 @@ data class PickerField (
      */
     var `path`: kotlin.String, 
     /**
-     * Label in the picker language.
+     * Public wording if available in the picker language.
      */
-    var `label`: kotlin.String
+    var `label`: kotlin.String?
 ) {
     
     companion object
@@ -6607,18 +6607,18 @@ public object FfiConverterTypePickerField: FfiConverterRustBuffer<PickerField> {
     override fun read(buf: ByteBuffer): PickerField {
         return PickerField(
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: PickerField) = (
             FfiConverterString.allocationSize(value.`path`) +
-            FfiConverterString.allocationSize(value.`label`)
+            FfiConverterOptionalString.allocationSize(value.`label`)
     )
 
     override fun write(value: PickerField, buf: ByteBuffer) {
             FfiConverterString.write(value.`path`, buf)
-            FfiConverterString.write(value.`label`, buf)
+            FfiConverterOptionalString.write(value.`label`, buf)
     }
 }
 
@@ -6654,9 +6654,13 @@ data class PickerGroup (
      */
     var `references`: List<kotlin.String>, 
     /**
-     * Localized, public schema labels by serialized DCQL path. Never derive from holder claims.
+     * Available paths with optional public labels. Never include a value.
      */
-    var `claimLabels`: List<PickerField>
+    var `claimLabels`: List<PickerField>, 
+    /**
+     * Omitted for legacy registrations.
+     */
+    var `shape`: PickerShape?
 ) {
     
     companion object
@@ -6675,6 +6679,7 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterByteArray.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceTypePickerField.read(buf),
+            FfiConverterOptionalTypePickerShape.read(buf),
         )
     }
 
@@ -6685,7 +6690,8 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterOptionalString.allocationSize(value.`issuer`) +
             FfiConverterByteArray.allocationSize(value.`icon`) +
             FfiConverterSequenceString.allocationSize(value.`references`) +
-            FfiConverterSequenceTypePickerField.allocationSize(value.`claimLabels`)
+            FfiConverterSequenceTypePickerField.allocationSize(value.`claimLabels`) +
+            FfiConverterOptionalTypePickerShape.allocationSize(value.`shape`)
     )
 
     override fun write(value: PickerGroup, buf: ByteBuffer) {
@@ -6696,6 +6702,48 @@ public object FfiConverterTypePickerGroup: FfiConverterRustBuffer<PickerGroup> {
             FfiConverterByteArray.write(value.`icon`, buf)
             FfiConverterSequenceString.write(value.`references`, buf)
             FfiConverterSequenceTypePickerField.write(value.`claimLabels`, buf)
+            FfiConverterOptionalTypePickerShape.write(value.`shape`, buf)
+    }
+}
+
+
+
+/**
+ * Credential shape computed by the unlocked wallet. No claim values or proof inputs.
+ */
+data class PickerShape (
+    /**
+     * True if the ordinary form can be presented.
+     */
+    var `ordinary`: kotlin.Boolean, 
+    /**
+     * Installed proof systems supported by this card.
+     */
+    var `systems`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickerShape: FfiConverterRustBuffer<PickerShape> {
+    override fun read(buf: ByteBuffer): PickerShape {
+        return PickerShape(
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickerShape) = (
+            FfiConverterBoolean.allocationSize(value.`ordinary`) +
+            FfiConverterSequenceString.allocationSize(value.`systems`)
+    )
+
+    override fun write(value: PickerShape, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ordinary`, buf)
+            FfiConverterSequenceString.write(value.`systems`, buf)
     }
 }
 
@@ -15321,6 +15369,38 @@ public object FfiConverterOptionalTypePaymentSettings: FfiConverterRustBuffer<Pa
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypePickerShape: FfiConverterRustBuffer<PickerShape?> {
+    override fun read(buf: ByteBuffer): PickerShape? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypePickerShape.read(buf)
+    }
+
+    override fun allocationSize(value: PickerShape?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypePickerShape.allocationSize(value)
+        }
+    }
+
+    override fun write(value: PickerShape?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypePickerShape.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeProofKey: FfiConverterRustBuffer<ProofKey?> {
     override fun read(buf: ByteBuffer): ProofKey? {
         if (buf.get().toInt() == 0) {
@@ -17495,11 +17575,11 @@ public object FfiConverterSequenceSequenceUInt: FfiConverterRustBuffer<List<List
          *
          * Invalid groups, duplicate or malformed references, or a snapshot exceeding its bounds.
          */
-    @Throws(SdkException::class) fun `encodePicker`(`groups`: List<PickerGroup>, `proofWording`: kotlin.String): kotlin.ByteArray {
+    @Throws(SdkException::class) fun `encodePicker`(`groups`: List<PickerGroup>, `proofWording`: kotlin.String, `review`: kotlin.String): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_encode_picker(
-        FfiConverterSequenceTypePickerGroup.lower(`groups`),FfiConverterString.lower(`proofWording`),_status)
+        FfiConverterSequenceTypePickerGroup.lower(`groups`),FfiConverterString.lower(`proofWording`),FfiConverterString.lower(`review`),_status)
 }
     )
     }

@@ -1,5 +1,5 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
-import { createMatcher } from './engine_adapter_wasm.js';
+import { createMatcher, pickerSystems } from './engine_adapter_wasm.js';
 import { wording } from './wording.js';
 
 // Plain data only. Compare the host's current fields against owned copies, including
@@ -26,6 +26,31 @@ function settingsFor(source, settings = {}, proofs) {
 // freshness for a later presentation. Never turn a missing observation into 'valid'.
 function fresh(observation, now) {
   return observation?.expiresAt != null && observation.issuedAt <= now && now < observation.expiresAt;
+}
+
+// Project the same registered forms used by matching. Paths describe presence,
+// never the values. An mdoc data element is atomic (OpenID4VP B.2).
+function paths(values, mdoc, labels, parent = [], out = {}) {
+  if (values && typeof values === 'object') {
+    for (const key of Object.keys(values)) {
+      if (mdoc && parent[0] === 'eu.nym_auth.v1' && ['bsc', 'psc'].includes(key)) continue;
+      const path = [...parent, Array.isArray(values) ? Number(key) : key];
+      if (!mdoc || path.length === 2) {
+        const key = JSON.stringify(path);
+        const schema = JSON.stringify(path.map(s => typeof s === 'number' ? null : s));
+        out[key] = { ...labels[schema], ...labels[key] };
+      }
+      if (!mdoc || path.length < 2) paths(values[key], mdoc, labels, path, out);
+    }
+  }
+  return out;
+}
+
+function translations(entries) {
+  return Object.fromEntries((entries ?? []).flatMap(({ locale, lang, label, name }) => {
+    const text = label ?? name;
+    return typeof text === 'string' && text.trim() ? [[locale ?? lang ?? '', text]] : [];
+  }));
 }
 
 export function createInventory(source) {
@@ -217,6 +242,42 @@ export function createInventory(source) {
 
   return {
     account, check, read, close,
+    picker() {
+      const { live } = snapshot();
+      const cards = new Map();
+      for (const { id, format, view, usable } of matcher.read(live).credentials ?? []) {
+        if (!usable) continue;
+        const { record } = records.get(id);
+        const { type, values, metadata, issuer_display } = JSON.parse(view);
+        const card = cards.get(id) ?? {
+          type, ancestors: record.extends, systems: [], ordinary: false, titles: {}, subtitles: {}, claimLabels: {},
+        };
+        if (format === 'zkp_req') {
+          if (live.settings.proof_credentials.includes(id)) {
+            card.systems = pickerSystems(record.data).filter(s => live.settings.proof_systems.includes(s));
+          }
+        } else {
+          card.ordinary = true;
+          const labels = {};
+          card.subtitles = translations(issuer_display);
+          // The credential response may personalize display data. Use the public
+          // layers only for the locked sheet in that case.
+          const response = record.response && JSON.parse(record.response);
+          const sources = response?.display || response?.claims
+            ? [record.type_metadata, record.configuration].filter(Boolean).map(s => JSON.parse(s)) : [metadata];
+          for (const source of sources) {
+            Object.assign(card.titles, translations(source?.display));
+            for (const claim of source?.claims ?? []) {
+              const key = JSON.stringify(claim.path);
+              labels[key] = { ...labels[key], ...translations(claim.display) };
+            }
+          }
+          card.claimLabels = paths(values, format === 'mso_mdoc', labels);
+        }
+        if (card.ordinary || card.systems.length) cards.set(id, card);
+      }
+      return cards;
+    },
     match(query, proofs) {
       return matcher.match(query, snapshot(proofs).live);
     },

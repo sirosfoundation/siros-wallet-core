@@ -14,6 +14,8 @@ fn pid(references: &[Reference]) -> Group<'_> {
         title: "Identity",
         issuer: Some("Static issuer"),
         icon: b"issuer-logo",
+        fields: vec![],
+        shape: None,
         references,
     }
 }
@@ -124,22 +126,76 @@ mod picker {
     }
 
     #[test]
+    fn same_type_cards_do_not_pool_fields_or_proof_options() {
+        use siros_picker::{PickerLabels, ProofSystem, Shape};
+        let card = |references, path: &str, functions: &[&str]| Group {
+            fields: vec![(path.into(), Some("Label".into()))],
+            shape: Some(Shape {
+                ordinary: true,
+                systems: vec![ProofSystem {
+                    id: "circuit".into(),
+                    backends: vec!["backend".into()],
+                    options: vec![functions.iter().map(|s| s.to_string()).collect()],
+                    prf: functions.contains(&"pseudonym").then(|| "aes-128".into()),
+                }],
+            }),
+            ..pid(references)
+        };
+        let snapshot = siros_picker::encode_localized(
+            &[
+                card(&[A], r#"["ns","name"]"#, &["age_check"]),
+                card(&[B], r#"["ns","other"]"#, &["pseudonym"]),
+                card(&[C], r#"["ns","other"]"#, &["age_check", "pseudonym"]),
+            ],
+            Some(PickerLabels {
+                title: "Proof".into(),
+                age: "Age".into(),
+                pseudonym: "Pseudonym".into(),
+                review: "Review".into(),
+            }),
+        )
+        .unwrap();
+        let data = json!({
+            "client_metadata":{"vp_formats_supported":{"zkp_req":{"system_id_values":["circuit"],"proof_backend_values":["backend"]}}},
+            "dcql_query":{"credentials":[
+                {"id":"id","format":"mso_mdoc","meta":{"doctype_value":"eu.pid"},"claims":[{"path":["ns","name"]}]},
+                {"id":"proof","format":"zkp_req","meta":{"doctype_value":"eu.pid"},"_req":[
+                    {"fn_id":"pseudonym","params":{"prf":"aes-128"}},{"fn_id":"age_check","params":{"range":"18+"}}
+                ]}
+            ]}
+        });
+        let input = json!({"requests":[{"protocol":"openid4vp-v1-unsigned","data":data}]});
+        let mut out = Capture::default();
+        discover(
+            input.to_string().as_bytes(),
+            &mut Cursor::new(snapshot),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            out.0.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+            [A.token(), C.token()]
+        );
+        assert_eq!(out.1, ["Label", "Pseudonym", "Age 18+"]);
+    }
+
+    #[test]
     fn proof_rows_use_registered_wording_and_only_validated_request_ranges() {
         let labels = siros_picker::PickerLabels {
             title: "Todistus".into(),
-            claims: vec![(
-                "eu.pid".into(),
-                r#"["ns","given_name"]"#.into(),
-                "Etunimi".into(),
-            )],
+            review: "Tarkista".into(),
             age: "Ikä".into(),
             pseudonym: "Peitenimi".into(),
         };
-        let snapshot = siros_picker::encode_localized(&[pid(&[A])], Some(labels)).unwrap();
+        let card = Group {
+            fields: vec![(r#"["ns","given_name"]"#.into(), Some("Etunimi".into()))],
+            ..pid(&[A])
+        };
+        let snapshot = siros_picker::encode_localized(&[card], Some(labels)).unwrap();
         for (range, options, rows) in [
             ("18+", Value::Null, vec!["Peitenimi", "Ikä 18+"]),
-            ("18+", json!([[0], [1]]), vec!["Identity"]),
-            ("18+\nOther", Value::Null, vec!["Identity"]),
+            ("18+", json!([[0], [1]]), vec!["Tarkista"]),
+            ("18+\nOther", Value::Null, vec!["Tarkista"]),
         ] {
             let input = request(json!({"credentials":[{"id":"q", "format":"zkp_req",
                 "_req_sets":options,"_req":[{"fn_id":"pseudonym"}, {"fn_id":"age_check","params":{"range":range}}]},

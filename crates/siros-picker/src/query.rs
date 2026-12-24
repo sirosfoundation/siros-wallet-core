@@ -1,6 +1,6 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! Discovery only. The wallet verifies the original request and evaluates the full DCQL query.
-//! Only type hints affect discovery. Public labels and transaction previews affect display.
+//! Check available paths and proof options, never values. Public labels and transaction previews affect display.
 
 use std::rc::Rc;
 
@@ -31,41 +31,42 @@ pub(crate) struct Selector {
     pub types: FxHashSet<String>,
     pub proof: Option<Vec<Function>>,
     pub payment: Option<payment::Payment>,
-    pub paths: Vec<String>,
+    pub paths: Vec<Vec<String>>,
+    // Each option must run on one system. Never union capabilities across systems.
+    pub proof_options: Option<Vec<Vec<usize>>>,
+    pub formats: Option<Rc<serde_json::Value>>,
+    pub ambiguous: bool,
 }
 
 pub(crate) enum Function {
-    Pseudonym,
+    Pseudonym(Option<String>),
     Age(Option<String>),
 }
 
-#[derive(Deserialize)]
-struct Item {
-    fn_id: String,
-    params: Option<Params>,
-}
-
-#[derive(Deserialize)]
-struct Params {
-    range: Option<String>,
-}
-
-// Preview only a complete list of recognized functions. Never echo arbitrary
-// request text, or infer anything from stored claims. The wallet verifies it.
-fn preview(raw: &RawValue) -> Option<Vec<Function>> {
-    let list: Prefix<Item, MAX_QUERIES> = serde_json::from_str(raw.get()).ok()?;
-    if list.clipped || list.items.is_empty() {
+// Legacy registrations may lack a circuit list. Only recognized functions
+// and validated age ranges can be displayed on their rows.
+fn preview(raw: &serde_json::Value) -> Option<Vec<Function>> {
+    let list = raw.as_array()?;
+    if list.is_empty() || list.len() > MAX_QUERIES {
         return None;
     }
-    list.items
-        .into_iter()
-        .map(|item| match item.fn_id.as_str() {
-            "pseudonym" => Some(Function::Pseudonym),
+    list.iter()
+        .map(|item| match item.get("fn_id")?.as_str()? {
+            "pseudonym" => Some(Function::Pseudonym(
+                item.get("params")
+                    .and_then(|p| p.get("prf"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+            )),
             "age_check" => {
-                let range = item.params.and_then(|params| params.range);
-                if let Some(value) = &range {
-                    let _ = siros_zkp_catalogues::age::AgeRange::parse(value).ok()?;
-                }
+                let range = match item.get("params").and_then(|p| p.get("range")) {
+                    Some(range) => {
+                        let text = range.as_str()?;
+                        let _ = siros_zkp_catalogues::age::AgeRange::parse(text).ok()?;
+                        Some(text.to_owned())
+                    }
+                    None => None,
+                };
                 Some(Function::Age(range))
             }
             _ => None,
@@ -137,6 +138,7 @@ struct GeneralJws {
 #[derive(Deserialize)]
 struct Payload {
     dcql_query: Query,
+    client_metadata: Option<serde_json::Value>,
     transaction_data: Option<Box<RawValue>>,
 }
 
@@ -158,15 +160,16 @@ struct Credential {
     format: Option<String>,
     meta: Option<Meta>,
     #[serde(rename = "_req")]
-    functions: Option<Box<RawValue>>,
+    functions: Option<serde_json::Value>,
     #[serde(rename = "_req_sets")]
-    function_sets: Option<IgnoredAny>,
+    function_sets: Option<Vec<Vec<usize>>>,
     claims: Option<Box<RawValue>>,
-    claim_sets: Option<IgnoredAny>,
+    claim_sets: Option<Prefix<Prefix<String, MAX_QUERIES>, MAX_QUERIES>>,
 }
 
 #[derive(Deserialize)]
 struct Claim {
+    id: Option<String>,
     path: Vec<serde_json::Value>,
 }
 
@@ -200,7 +203,12 @@ pub(crate) fn plans(request: &[u8]) -> Vec<Plan> {
             break;
         }
         if let Some(payload) = payload(raw) {
+            let formats = payload
+                .client_metadata
+                .and_then(|m| m.pointer("/vp_formats_supported/zkp_req").cloned())
+                .map(Rc::new);
             payload.dcql_query.append_plans(
+                formats,
                 request,
                 &mut plans,
                 payload.transaction_data.as_deref(),
@@ -242,7 +250,12 @@ fn payload(raw: &RawValue) -> Option<Payload> {
 impl Credential {
     // OpenID4VP 1.0 B.2/B.3 and zkp_req §1.1. A proof request with no type hint
     // remains plausible for every credential of its source format, including age proofs.
-    fn selector(self, query: usize, payment: Option<&payment::Payment>) -> Selector {
+    fn selector(
+        self,
+        query: usize,
+        payment: Option<&payment::Payment>,
+        formats: Option<Rc<serde_json::Value>>,
+    ) -> Selector {
         let meta = self.meta.unwrap_or_default();
         let format = match self.format.as_deref() {
             Some("zkp_req") => Some(meta.source_format.as_deref().unwrap_or("mso_mdoc")),
@@ -259,24 +272,38 @@ impl Credential {
             ),
             _ => (None, Vec::new()),
         };
-        let proof = self
-            .functions
-            .as_deref()
-            .filter(|_| self.function_sets.is_none() && self.format.as_deref() == Some("zkp_req"))
-            .and_then(preview);
-        // An alternative claim set requires the wallet's choice. Avoid
-        // presenting all the alternatives as mandatory disclosures.
+        let zkp = self.format.as_deref() == Some("zkp_req");
+        let proof = self.functions.as_ref().filter(|_| zkp).and_then(preview);
+        let ambiguous = self.function_sets.is_some() || self.claim_sets.is_some();
+        let proof_options = zkp.then(|| {
+            self.function_sets
+                .unwrap_or_else(|| vec![(0..proof.as_ref().map_or(0, Vec::len)).collect()])
+        });
         let paths = self
             .claims
             .as_deref()
-            .filter(|_| self.claim_sets.is_none() && self.format.as_deref() != Some("zkp_req"))
+            .filter(|_| !zkp)
             .and_then(|raw| serde_json::from_str::<Prefix<Claim, MAX_QUERIES>>(raw.get()).ok())
             .filter(|list| !list.clipped)
             .map(|list| {
-                list.items
-                    .into_iter()
-                    .filter_map(|claim| serde_json::to_string(&claim.path).ok())
-                    .collect()
+                let path = |c: &Claim| serde_json::to_string(&c.path).ok();
+                match self.claim_sets {
+                    None => vec![list.items.iter().filter_map(path).collect()],
+                    Some(sets) if !sets.clipped => sets
+                        .items
+                        .into_iter()
+                        .filter(|set| !set.clipped)
+                        .filter_map(|set| {
+                            set.items
+                                .iter()
+                                .map(|id| {
+                                    path(list.items.iter().find(|c| c.id.as_ref() == Some(id))?)
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
             })
             .unwrap_or_default();
         Selector {
@@ -288,6 +315,9 @@ impl Credential {
                 })
                 .cloned(),
             paths,
+            proof_options,
+            formats,
+            ambiguous,
             proof,
             query,
             format,
@@ -299,6 +329,7 @@ impl Credential {
 impl Query {
     fn append_plans(
         self,
+        formats: Option<Rc<serde_json::Value>>,
         request: usize,
         plans: &mut Vec<Plan>,
         transaction_data: Option<&RawValue>,
@@ -313,7 +344,9 @@ impl Query {
             .items
             .into_iter()
             .enumerate()
-            .map(|(i, credential)| Rc::new(credential.selector(i, payment.as_ref())))
+            .map(|(i, credential)| {
+                Rc::new(credential.selector(i, payment.as_ref(), formats.clone()))
+            })
             .collect();
         if let Some(choices) = alternatives {
             for indices in choices {

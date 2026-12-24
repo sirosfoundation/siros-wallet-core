@@ -17,6 +17,8 @@ fn main() -> Result<(), siros_picker::Error> {
             title: "Driving Licence",
             issuer: Some("Transportstyrelsen"),
             icon: &[0x1a; 1024],
+            shape: None,
+            fields: vec![],
             references: &[SELECTED],
         }];
         if !others.is_empty() {
@@ -26,6 +28,8 @@ fn main() -> Result<(), siros_picker::Error> {
                 title: "Personal identification",
                 issuer: Some("Test Authority"),
                 icon: &[0x2b; 1024],
+                shape: None,
+                fields: vec![],
                 references: &others,
             });
         }
@@ -44,7 +48,7 @@ fn main() -> Result<(), siros_picker::Error> {
         title: "Proof".into(),
         age: "Age".into(),
         pseudonym: "Pseudonym".into(),
-        claims: vec![("bank".into(), r#"["iban"]"#.into(), "IBAN".into())],
+        review: "Review in wallet".into(),
     };
     let bank = encode_localized(
         &[Group {
@@ -53,6 +57,8 @@ fn main() -> Result<(), siros_picker::Error> {
             title: "Test account",
             issuer: Some("Test Bank"),
             icon: &[0x1a; 1024],
+            shape: None,
+            fields: vec![(r#"["iban"]"#.into(), Some("IBAN".into()))],
             references: &[SELECTED],
         }],
         Some(labels),

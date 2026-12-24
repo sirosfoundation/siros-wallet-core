@@ -1,5 +1,5 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
-//! Layout v1: magic including version, little-endian u32 index size and total size,
+//! Layout v2: magic including version, little-endian u32 index size and total size,
 //! a compact JSON index, then pooled blobs. Every span is relative to the pool.
 //! Only the index and matching groups' spans are read by Credential Manager.
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Format;
 
-pub(crate) const MAGIC: [u8; 4] = *b"SPK\x01";
+pub(crate) const MAGIC: [u8; 4] = *b"SPK\x02";
 pub(crate) const HEADER: usize = 12;
 // android-credman Host::credentials uses this same upper bound.
 pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -60,9 +60,36 @@ pub(crate) struct Row {
     pub format: Format,
     pub types: Vec<u32>,
     pub title: Label,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, Option<String>)>,
     pub issuer: Option<Label>,
     pub icon: Span,
     pub references: Span,
+}
+
+/// Available DCQL paths and installed proof circuits for one card. Never claim values.
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    /// Whether this credential also has an ordinary presentation form.
+    pub ordinary: bool,
+    /// One record per usable installed circuit. Never combine records.
+    pub systems: Vec<ProofSystem>,
+}
+
+/// Precomputed from the catalogue at registration (zkp_req §1.3).
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct ProofSystem {
+    /// Circuit identifier.
+    pub id: String,
+    /// Compatible proof backends.
+    pub backends: Vec<String>,
+    /// Alternative complete combinations of function identifiers.
+    pub options: Vec<Vec<String>>,
+    /// Pseudonym parameter required by this circuit, if applicable.
+    pub prf: Option<String>,
 }
 
 /// Static text resolved from the wallet’s localized catalogue at registration.
@@ -75,9 +102,8 @@ pub struct PickerLabels {
     pub pseudonym: String,
     /// Row label for an age check.
     pub age: String,
-    /// Public schema labels by type and serialized claim path. Never inventory individual claims.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub claims: Vec<(String, String, String)>,
+    /// Localized invitation to review an ambiguous or unnamed disclosure.
+    pub review: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]

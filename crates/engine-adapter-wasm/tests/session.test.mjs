@@ -26,6 +26,7 @@ async function fixture(t, options = {}) {
     export const bindings = {};
     export class WasmEngine { constructor(config) { return bindings.engine(config); } }
     export const createMatcher = () => bindings.matcher;
+    export const pickerSystems = () => { throw new Error('Unexpected picker'); };
     export const verifyIssuanceBatch = () => { throw new Error('Unexpected issuance'); };
   `);
   const load = name => import(pathToFileURL(join(dir, name)));

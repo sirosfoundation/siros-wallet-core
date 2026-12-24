@@ -219,53 +219,179 @@ impl<'a> Card<'a> {
 struct Preview {
     title: Option<C8String>,
     rows: Vec<C8String>,
+    // Exact paths and wording returned only on a simple, named disclosure.
+    shown: Option<String>,
+}
+
+fn present(paths: &[(String, Option<String>)], key: &str) -> bool {
+    if paths.binary_search_by(|(s, _)| s.as_str().cmp(key)).is_ok() {
+        return true;
+    }
+    // OpenID4VP §6.3. A null path component selects all array elements.
+    if !key.contains("null") {
+        return false;
+    }
+    let Ok(query) = serde_json::from_str::<Vec<serde_json::Value>>(key) else {
+        return false;
+    };
+    paths.iter().any(|(path, _)| {
+        serde_json::from_str::<Vec<serde_json::Value>>(path).is_ok_and(|steps| {
+            steps.len() == query.len()
+                && steps
+                    .iter()
+                    .zip(&query)
+                    .all(|(a, b)| a == b || b.is_null() && a.is_u64())
+        })
+    })
 }
 
 impl Preview {
-    fn new(selector: &Selector, index: &Index) -> Option<Self> {
-        let labels = index.labels.as_ref()?;
-        let text =
-            |s: &str| (s.len() <= MAX_LABEL && safe_text(s)).then(|| C8String::from_str_lossy(s));
-        if selector.types.len() == 1 && !selector.paths.is_empty() {
-            let kind = selector.types.iter().next()?;
-            let rows: Vec<_> = selector
-                .paths
-                .iter()
-                .map(|key| {
-                    let i = labels
-                        .claims
-                        .partition_point(|(t, p, _)| (t, p) < (kind, key));
-                    let (t, path, name) = labels.claims.get(i)?;
-                    if (t, path) != (kind, key) {
-                        return None;
+    fn new(selector: &Selector, row: &Row, index: &Index) -> Option<Self> {
+        let labels = index.labels.as_ref();
+        let fallback = || Self {
+            title: None,
+            rows: labels
+                .map(|l| C8String::from_str_lossy(&l.review))
+                .into_iter()
+                .collect(),
+            shown: None,
+        };
+        if let Some(options) = &selector.proof_options {
+            let Some(labels) = labels else {
+                return row.shape.is_none().then(fallback);
+            };
+            let Some(items) = &selector.proof else {
+                return row.shape.is_none().then(fallback);
+            };
+            let indices = if let Some(shape) = &row.shape {
+                let formats = selector.formats.as_ref()?;
+                let lists = |key: &str, value: &str| {
+                    formats
+                        .get(key)
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(value)))
+                };
+                let mut feasible = options.iter().take(64).filter(|ids| {
+                    if ids.is_empty() || ids.len() > items.len() {
+                        return false;
                     }
-                    text(name)
+                    let mut functions = Vec::new();
+                    let mut prf = None;
+                    for &id in *ids {
+                        match items.get(id) {
+                            Some(Function::Age(_)) => functions.push("age_check"),
+                            Some(Function::Pseudonym(kind)) => {
+                                functions.push("pseudonym");
+                                prf = kind.as_ref();
+                            }
+                            None => return false,
+                        }
+                    }
+                    functions.sort_unstable();
+                    shape.systems.iter().any(|system| {
+                        system.prf.as_ref() == prf
+                            && system.options.iter().any(|option| *option == functions)
+                            && lists("system_id_values", &system.id)
+                            && system
+                                .backends
+                                .iter()
+                                .any(|b| lists("proof_backend_values", b))
+                    })
+                });
+                let first = feasible.next()?;
+                if feasible.any(|ids| ids != first) {
+                    return Some(fallback());
+                }
+                first.clone()
+            } else if selector.ambiguous {
+                return Some(fallback());
+            } else {
+                (0..items.len()).collect()
+            };
+            let rows = indices
+                .iter()
+                .map(|&i| {
+                    Some(match items.get(i)? {
+                        Function::Pseudonym(_) => C8String::from_str_lossy(&labels.pseudonym),
+                        Function::Age(None) => C8String::from_str_lossy(&labels.age),
+                        Function::Age(Some(range)) => {
+                            C8String::from_str_lossy(&format!("{} {range}", labels.age))
+                        }
+                    })
                 })
                 .collect::<Option<_>>()?;
-            return Some(Self { title: None, rows });
+            let shown = if row.shape.is_some() && !selector.ambiguous && indices.len() <= 4 {
+                let fields = indices
+                    .iter()
+                    .map(|&i| {
+                        let label = match items.get(i)? {
+                            Function::Pseudonym(_) => &labels.pseudonym,
+                            Function::Age(Some(_)) => &labels.age,
+                            Function::Age(None) => return None,
+                        };
+                        Some((format!(r#"["_req",{i}]"#), label))
+                    })
+                    .collect::<Option<Vec<_>>>();
+                fields
+                    .and_then(|f| serde_json::to_string(&f).ok())
+                    .filter(|s| s.len() <= 768)
+            } else {
+                None
+            };
+            return Some(Self {
+                title: Some(C8String::from_str_lossy(&labels.title)),
+                rows,
+                shown,
+            });
         }
-        let rows = selector
-            .proof
-            .as_ref()?
-            .iter()
-            .map(|function| match function {
-                Function::Pseudonym => text(&labels.pseudonym),
-                Function::Age(None) => text(&labels.age),
-                Function::Age(Some(range)) => text(&format!("{} {range}", labels.age)),
-            })
-            .collect::<Option<_>>()?;
+        if row.shape.as_ref().is_some_and(|s| !s.ordinary) {
+            return None;
+        }
+        if selector.paths.is_empty() {
+            return Some(fallback());
+        }
+        let mut feasible = selector.paths.iter().filter(|paths| {
+            row.shape
+                .as_ref()
+                .is_none_or(|_| paths.iter().all(|p| present(&row.fields, p)))
+        });
+        let paths = feasible.next()?;
+        if feasible.next().is_some() || paths.is_empty() {
+            return Some(fallback());
+        }
+        let mut rows = vec![];
+        let mut fields = Vec::new();
+        for path in paths {
+            let pos = row.fields.partition_point(|(p, _)| p < path);
+            if let Some((_, Some(name))) = row.fields.get(pos).filter(|(p, _)| p == path)
+                && row.fields.get(pos + 1).is_none_or(|(p, _)| p != path)
+                && safe_text(name)
+                && name.len() <= MAX_LABEL
+            {
+                rows.push(C8String::from_str_lossy(name));
+                fields.push((path, name));
+            }
+        }
+        let mut shown = None;
+        if fields.len() != paths.len() {
+            rows.extend(fallback().rows);
+        } else if row.shape.is_some() && !selector.ambiguous && fields.len() <= 4 {
+            shown = serde_json::to_string(&fields)
+                .ok()
+                .filter(|text| text.len() <= 768);
+        }
         Some(Self {
-            title: Some(text(&labels.title)?),
+            title: None,
             rows,
+            shown,
         })
     }
 }
 
 struct Choice {
-    preview: Option<Preview>,
     payment: Option<crate::payment::Payment>,
     query: usize,
-    rows: Vec<usize>,
+    rows: Vec<(usize, Preview)>,
 }
 
 struct Set {
@@ -275,15 +401,18 @@ struct Set {
 }
 
 impl Set {
-    fn hint(&self, set: usize, slot: usize, query: usize) -> C8String {
+    fn hint(&self, set: usize, slot: usize, choice: &Choice, preview: &Preview) -> C8String {
         let request = self.request;
-        let fallback = if self.wallet_only {
-            r#","wallet_only":true"#
+        let query = choice.query;
+        let extra = if self.wallet_only {
+            r#","wallet_only":true"#.to_owned()
+        } else if let Some(shown) = preview.shown.as_ref().filter(|_| choice.payment.is_none()) {
+            format!(r#","shown":{shown}"#)
         } else {
-            ""
+            String::new()
         };
         C8String::from_str_lossy(&format!(
-            r#"{{"request":{request},"set":{set},"slot":{slot},"query":{query},"display_complete":false,"wallet_ui_required":true{fallback}}}"#
+            r#"{{"request":{request},"set":{set},"slot":{slot},"query":{query},"display_complete":false,"wallet_ui_required":true{extra}}}"#
         ))
     }
 
@@ -294,54 +423,49 @@ impl Set {
         fallback: &FxHashMap<usize, [Field<'_>; 1]>,
         sink: &mut impl SetSink,
     ) -> Result<(), Error> {
-        let hints: Vec<_> = self
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(slot, choice)| self.hint(set, slot, choice.query))
-            .collect();
-        let fields: Vec<Vec<Field<'_>>> = self
-            .slots
-            .iter()
-            .map(|choice| {
-                choice
-                    .preview
+        // Keep each candidate's fields, subtitle and selection metadata together.
+        let mut prepared = Vec::new();
+        for (slot, choice) in self.slots.iter().enumerate() {
+            let mut rows = Vec::new();
+            for (id, preview) in &choice.rows {
+                let card = cards.get(id).ok_or(InvalidSnapshot)?;
+                let fields: Vec<_> = preview
+                    .rows
                     .iter()
-                    .flat_map(|preview| &preview.rows)
                     .map(|name| Field {
                         name: name.as_c8_str(),
                         value: None,
                     })
-                    .collect()
-            })
-            .collect();
-        // The Play payment sheet hides fields and additional_info. Keep the
-        // issuer and append only the public labels from this query's preview.
-        let mut subtitles = FxHashMap::default();
-        for choice in self.slots.iter().filter(|c| c.payment.is_some()) {
-            let Some(preview) = &choice.preview else {
-                continue;
-            };
-            for id in &choice.rows {
-                let issuer = &cards.get(id).ok_or(InvalidSnapshot)?.issuer;
-                let label = issuer
-                    .iter()
-                    .chain(&preview.rows)
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                if label.len() <= MAX_LABEL && !preview.rows.is_empty() {
-                    let _ = subtitles.insert((choice.query, *id), C8String::from_str_lossy(&label));
-                }
+                    .collect();
+                // Play's payment sheet hides fields. Include their wording in the subtitle.
+                let subtitle = choice.payment.as_ref().and_then(|_| {
+                    let text = card
+                        .issuer
+                        .iter()
+                        .chain(&preview.rows)
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    (text.len() <= MAX_LABEL && !preview.rows.is_empty())
+                        .then(|| C8String::from_str_lossy(&text))
+                });
+                rows.push((
+                    id,
+                    card,
+                    preview,
+                    fields,
+                    subtitle,
+                    self.hint(set, slot, choice, preview),
+                ));
             }
+            prepared.push(rows);
         }
         let mut entries = Vec::new();
-        for ((choice, hint), rows) in self.slots.iter().zip(&hints).zip(&fields) {
+        for (choice, options) in self.slots.iter().zip(&prepared) {
             let mut alternatives = Vec::new();
-            for id in &choice.rows {
-                let card = cards.get(id).ok_or(InvalidSnapshot)?;
+            for (id, card, preview, rows, subtitle, hint) in options {
                 let mut display = card.display();
-                if let Some(title) = choice.preview.as_ref().and_then(|p| p.title.as_ref()) {
+                if let Some(title) = &preview.title {
                     display.title = title.as_c8_str();
                 }
                 let rows: &[Field<'_>] = if rows.is_empty() {
@@ -355,8 +479,8 @@ impl Set {
                             merchant_name: &p.merchant,
                             transaction_amount: &p.amount,
                             payment_method_name: display.title,
-                            payment_method_subtitle: subtitles
-                                .get(&(choice.query, *id))
+                            payment_method_subtitle: subtitle
+                                .as_ref()
                                 .map(|s| s.as_c8_str())
                                 .or(display.subtitle),
                             payment_method_icon: display.icon,
@@ -416,12 +540,19 @@ pub fn discover(
         let mut slots = Vec::new();
         let mut left = remaining;
         for selector in plan.slots {
-            let rows = directory.candidates(&selector);
+            let rows: Vec<_> = directory
+                .candidates(&selector)
+                .into_iter()
+                .filter_map(|id| {
+                    let row = directory.index.rows.get(id)?;
+                    Some((id, Preview::new(&selector, row, &directory.index)?))
+                })
+                .collect();
             if rows.is_empty() {
                 continue 'plan;
             }
             let mut payment = selector.payment.clone();
-            for &id in &rows {
+            for &(id, _) in &rows {
                 let row = directory.index.rows.get(id).ok_or(InvalidSnapshot)?;
                 // Untyped rows remain candidates for wallet review only.
                 if row.types.is_empty() {
@@ -435,14 +566,13 @@ pub fn discover(
                     .ok_or(Error::Limit)?;
             }
             slots.push(Choice {
-                preview: Preview::new(&selector, &directory.index),
                 payment,
                 query: selector.query,
                 rows,
             });
         }
         remaining = left;
-        for &id in slots.iter().flat_map(|slot| &slot.rows) {
+        for &(id, _) in slots.iter().flat_map(|slot| &slot.rows) {
             let _ = needed.insert(id, directory.index.rows.get(id).ok_or(InvalidSnapshot)?);
         }
         sets.push(Set {

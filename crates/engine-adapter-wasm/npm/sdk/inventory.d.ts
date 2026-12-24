@@ -44,7 +44,19 @@ export interface InventoryReading {
   key(id: string, algorithm: string): string;
 }
 
+export interface PickerCard {
+  type: string;
+  ancestors?: string[];
+  systems: string[];
+  ordinary: boolean;
+  titles: Record<string, string>;
+  subtitles: Record<string, string>;
+  claimLabels: Record<string, Record<string, string>>;
+}
+
 export interface WalletInventory {
+  /** Value-free shapes and public wording for the currently usable copies. */
+  picker(): Map<string, PickerCard>;
   readonly account: string;
   check(): void;
   read(proofs?: ProofSupport): InventoryReading;

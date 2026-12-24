@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import init from '../../../target/npm-pkg/engine_adapter_wasm.js';
 import { sirosInventory, sirosTransactionMetadata } from '../../../target/npm-pkg/siros.js';
+import { pickerConfirmation } from '../../../target/npm-pkg/review.js';
 import { beginReview, openWallet, consumePresentationSignature } from '../../../target/npm-pkg/session.js';
 
 const read = file => readFileSync('target/sdk-fixture/' + file);
@@ -27,6 +28,36 @@ test('SIROS v4 keeps TS12 declarations separate without letting partial metadata
   assert.deepEqual(JSON.parse(record().type_metadata), { category });
   assert.deepEqual(JSON.parse(record().response), { transaction_data_types: {} });
   assert.equal(record({ metadata: () => ({ type_metadata: '{}' }) }).type_metadata, '{}');
+});
+
+test('discovery uses actual paths with configuration labels and rematches every shown row', async () => {
+  await init({ module_or_path: readFileSync('target/npm-pkg/engine_adapter_wasm_bg.wasm') });
+  const metadata = sirosTransactionMetadata({ configuration: {
+    display: [{ name: 'Identity', locale: 'en' }],
+    claims: ['given_name', 'absent'].map(key => ({ path: [key], display: [{ name: 'Given name', locale: 'en' }] })),
+  } });
+  const session = openWallet({ account, check() {}, network() { return {}; },
+    ...sirosInventory({ account, read: () => ({
+      credentials: [{ credentialId: 1, format: 'dc+sd-jwt', data, kid: 'key', metadata }],
+      keys: [{ kid: 'key', algorithm: 'ES256' }], presentations: [],
+    }) }),
+  });
+  const card = session.picker().get('1');
+  await session.dispose();
+  const path = '["given_name"]';
+  assert.deepEqual(card.claimLabels[path], { en: 'Given name' });
+  assert.deepEqual(card.claimLabels['["birthdate"]'], {});
+  assert.equal(card.claimLabels['["absent"]'], undefined);
+  const items = [{ id: ['given_name'], label: 'Given name', value: 'Personal value' }];
+  const option = { credential_id: '1', card: { title: 'Identity' }, items };
+  const screen = { verifier: { type: 'origin', id: 'https://verifier.example' },
+    ui_labels: { transaction_title: 'Share', affirmative_action_label: 'Yes', denial_action_label: 'No' },
+    plans: [{ slots: [{ required: true, selected: [0], options: [option] }] }] };
+  const request = { verifiedOrigin: screen.verifier.id, selection: [{ credentialId: '1' }] };
+  const shown = [[[path, 'Given name']]];
+  assert.deepEqual(pickerConfirmation(screen, request, shown).choice.slots, [[0]]);
+  items.push({ id: ['birthdate'], label: 'Birth date' });
+  assert.equal(pickerConfirmation(screen, request, shown), undefined);
 });
 
 function personalId() {

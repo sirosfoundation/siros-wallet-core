@@ -23,7 +23,11 @@ pub struct Group<'a> {
     pub issuer: Option<&'a str>,
     /// A shared issuer logo or generic wallet icon, in a format Android accepts.
     pub icon: &'a [u8],
-    /// Opaque references only. No inventory of individual claims or proofs.
+    /// Localized public schema labels for this group, keyed by serialized DCQL path.
+    pub fields: Vec<(String, Option<String>)>,
+    /// None only for legacy registrations with unknown capabilities.
+    pub shape: Option<crate::Shape>,
+    /// Opaque references only.
     pub references: &'a [Reference],
 }
 
@@ -32,6 +36,8 @@ struct Card<'a> {
     format: Format,
     types: Vec<&'a str>,
     title: String,
+    fields: Vec<(String, Option<String>)>,
+    shape: Option<crate::Shape>,
     issuer: Option<String>,
     icon: &'a [u8],
 }
@@ -69,7 +75,25 @@ impl<'a> Card<'a> {
         let mut types = group.types.to_vec();
         types.sort_unstable();
         types.dedup();
+        let mut fields = group.fields.clone();
+        for (_, name) in &mut fields {
+            if name
+                .as_ref()
+                .is_some_and(|s| s.len() > MAX_LABEL || !safe_text(s))
+            {
+                *name = None;
+            }
+        }
+        fields.sort_unstable();
+        fields.dedup();
+        let mut shape = group.shape.clone();
+        if let Some(shape) = &mut shape {
+            shape.systems.sort_unstable();
+            shape.systems.dedup();
+        }
         Ok(Self {
+            fields,
+            shape,
             format: group.format,
             types,
             title,
@@ -112,7 +136,7 @@ impl<'a> Pool<'a> {
     }
 }
 
-/// Encode a versioned labels-only snapshot from wallet-local groups.
+/// Encode a versioned value-free snapshot from wallet-local groups.
 ///
 /// Stable bytes make comparison with the last successful publication sufficient
 /// to suppress unchanged updates. Empty input signals the host to clear the
@@ -131,15 +155,15 @@ pub fn encode(groups: &[Group<'_>]) -> Result<Vec<u8>, Error> {
 /// Returns the same validation errors as [`encode`], including for invalid labels.
 pub fn encode_localized(
     groups: &[Group<'_>],
-    mut labels: Option<crate::PickerLabels>,
+    labels: Option<crate::PickerLabels>,
 ) -> Result<Vec<u8>, Error> {
-    if let Some(labels) = &mut labels {
-        labels
-            .claims
-            .retain(|(_, _, name)| name.len() <= MAX_LABEL && safe_text(name));
-        labels.claims.sort_unstable();
-        labels.claims.dedup();
-        for label in [&labels.title, &labels.age, &labels.pseudonym] {
+    if let Some(labels) = &labels {
+        for label in [
+            &labels.title,
+            &labels.age,
+            &labels.pseudonym,
+            &labels.review,
+        ] {
             if label.len() > MAX_LABEL || !safe_text(label) {
                 return Err(Error::InvalidGroup);
             }
@@ -186,6 +210,8 @@ pub fn encode_localized(
         index.rows.push(Row {
             format: card.format,
             types: ids,
+            fields: std::mem::take(&mut card.fields),
+            shape: card.shape.take(),
             title: pool.label(&card.title, type_id(&card.title))?,
             issuer: card
                 .issuer

@@ -1,5 +1,5 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
-//! Credential Manager only discovers plausible types. Its selection is a hint for
+//! Credential Manager discovers plausible credentials. Its selection is a hint for
 //! the unlocked wallet, which must match the original request and obtain consent.
 //! A simple TS12 payment may preview the request's payee and amount on its
 //! named slot, including for unsigned requests. Registration keeps no transaction
@@ -30,7 +30,7 @@ mod encoder;
 #[cfg(feature = "encoder")]
 pub use encoder::{Group, SelectionHint, encode, encode_localized};
 #[cfg(any(feature = "encoder", feature = "android"))]
-pub use snapshot::PickerLabels;
+pub use snapshot::{PickerLabels, ProofSystem, Shape};
 
 #[cfg(feature = "android")]
 mod android;

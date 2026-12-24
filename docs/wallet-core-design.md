@@ -265,8 +265,8 @@ against its complete message inventory using `Context::check`.
 
 Resolve messages in the core. Give the UI final text with optional styling.
 The consent digest covers the displayed characters so plain and styled renderers
-agree. Reject missing or unusable mandatory wording. Every Credential Manager entry
-signals incomplete display and requires the full wallet review (§10.3).
+agree. Reject missing or unusable mandatory wording. A Credential Manager selection may use the wallet's biometric confirmation
+when the authenticated disclosure exactly matches the displayed labels (§10.3).
 
 ### 4.15 Type audit
 
@@ -429,10 +429,17 @@ One unusable credential must leave the others available.
 - A dedicated nym_auth mdoc registers only as `zkp_req`. A qualifying item-layout
   mdoc of another type can expose both forms under one ID. Rejecting that proof
   form leaves its ordinary mdoc registration available.
-- [Android discovery](../crates/siros-picker/src/lib.rs) uses a versioned type
-  index, static localized labels, shared branding and random per-instance references.
-  Keep all credential values, claim inventories, proof settings and transactions
-  in the wallet. Every entry needs wallet review, including an age proof.
+- [Android discovery](../crates/siros-picker/src/lib.rs) uses a versioned index of
+  available paths with optional localized labels, shared branding, opaque references
+  and supported combinations of proof functions per installed circuit. Treat the
+  shape itself as sensitive. Keep values, witnesses, private metadata and stored
+  transactions out of the registry. Never infer availability from a translation.
+  Recheck every selection against the current wallet. The browser SDK refuses
+  a signed DNS verifier on a different web host. Only short, unambiguous exact
+  disclosures can combine consent with the wallet's biometric prompt, which
+  must identify the site, disclosure and any missing registration certificate.
+  Keep full review for transactions, other warnings, alternatives, skipped
+  displays, unlabelled rows and any additional disclosure.
 - `Accepted::match_wallet` owns the full matching decision. It retains the review
   across host callbacks. Resolve picker references locally in slot order against
   the original request, origin and current account. An ambiguous or stale pick

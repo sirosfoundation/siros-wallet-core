@@ -16,15 +16,37 @@ function publicJson(value) {
   });
 }
 
-// Keep issuer declarations separate. An explicit empty response overrides
-// the defaults, and the same credential type can have different permissions.
-export function sirosTransactionMetadata({ configuration, response, type_metadata }) {
+// Persist display names only, never rendered cards, auxiliary data or claim
+// values. OpenID4VCI §12.2.4 uses name, SD-JWT VC type metadata uses label.
+function names(display, field = 'name') {
+  if (!Array.isArray(display)) return;
+  const entries = display.flatMap(row => {
+    const locale = row?.locale ?? row?.lang;
+    const name = row?.[field] ?? row?.name ?? row?.label;
+    return typeof name === 'string' && name.trim() && (locale == null || typeof locale === 'string')
+      ? [{ locale: locale || undefined, [field]: name }] : [];
+  });
+  return entries.length ? entries : undefined;
+}
+
+// Keep issuer declarations separate. An explicit empty response overrides defaults.
+export function sirosTransactionMetadata({ configuration, response, type_metadata, issuer_display }) {
   const entries = [];
+  const issuer = names(issuer_display);
+  if (issuer) entries.push({ type: 'org.siros.issuance.issuer_display', value: publicJson(issuer) });
   for (const [source, fields] of Object.entries({ configuration, response, type_metadata })) {
     const { category, transaction_data_types } = fields ?? {};
-    if (typeof category !== 'string' && transaction_data_types === undefined) continue;
-    const value = publicJson({ category: typeof category === 'string' ? category : undefined, transaction_data_types });
-    entries.push({ type: 'org.siros.issuance.' + source, value });
+    const claims = Array.isArray(fields?.claims) && fields.claims.flatMap(claim => {
+      const display = names(claim?.display, source === 'type_metadata' ? 'label' : 'name');
+      const path = claim?.path;
+      return display && Array.isArray(path) && path.length && path.every(s =>
+        s === null || typeof s === 'string' || (Number.isSafeInteger(s) && s >= 0)) ? [{ path, display }] : [];
+    });
+    const value = publicJson({
+      category: typeof category === 'string' ? category : undefined, transaction_data_types,
+      display: names(fields?.display), claims: claims?.length ? claims : undefined,
+    });
+    if (value !== '{}') entries.push({ type: 'org.siros.issuance.' + source, value });
   }
   return entries;
 }

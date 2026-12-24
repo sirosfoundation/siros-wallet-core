@@ -14,8 +14,9 @@ interface Copy {
   credentialConfigurationId: string;
 }
 
-/** Public transaction declarations for storage on one newly issued copy. */
+/** Public display fields and transaction declarations for storage on one newly issued copy. */
 export function sirosTransactionMetadata(sources: {
+  issuer_display?: unknown;
   configuration?: unknown;
   response?: unknown;
   type_metadata?: unknown;

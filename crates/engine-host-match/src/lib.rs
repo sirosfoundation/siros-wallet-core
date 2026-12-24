@@ -352,6 +352,38 @@ pub enum ProjectionError {
     },
 }
 
+/// Systems that can use this mdoc's layout (nym_auth 0.7, Layouts).
+/// This tests structural availability only. The wallet still checks the opening,
+/// proof date and verifier policy on the selected credential.
+#[must_use]
+pub fn picker_systems(data: &str) -> Vec<String> {
+    use siros_zkp_catalogues::{
+        layout::{DecoyMdoc, ItemMdoc, Layout},
+        mdoc::read_mdoc,
+    };
+    let Ok(mdoc) = StoredMdoc::parse(data) else {
+        return Vec::new();
+    };
+    let Some(layout) = Layout::of(&mdoc) else {
+        return Vec::new();
+    };
+    let item = match layout {
+        Layout::Item => match ItemMdoc::read(&mdoc) {
+            Ok(item) => Some(item),
+            Err(_) => return Vec::new(),
+        },
+        Layout::DecoyDigest if DecoyMdoc::read(&mdoc).is_err() => return Vec::new(),
+        Layout::V1Items if read_mdoc(&mdoc).is_err() => return Vec::new(),
+        _ => None,
+    };
+    layout
+        .systems()
+        .iter()
+        .filter(|s| item.as_ref().is_none_or(|m| m.supports(**s)))
+        .map(|s| s.id().to_string())
+        .collect()
+}
+
 /// A trust and time snapshot shared by all credentials of one registration pass (design §10.3).
 /// Each credential carries its own resolved metadata.
 pub struct Registrar {
@@ -914,21 +946,9 @@ fn mdoc(id: &str, stored: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Parts,
             own_mdoc(id, resolved, stored, issuer_curve)?,
             Some(nym_form(&nym, stored)),
         ),
-        Ok(nym) => {
-            let displayed = [
-                ("issuer_display", resolved.issuer_display),
-                ("configuration", resolved.configuration),
-                ("response", resolved.response),
-            ];
-            if let Some((member, _)) = displayed.iter().find(|(_, text)| text.is_some()) {
-                return Err(ProjectionError::Resolved {
-                    credential: id.to_owned(),
-                    member,
-                    cause: "display metadata, given for a nym_auth credential".to_owned(),
-                });
-            }
-            (nym_form(&nym, stored), None)
-        }
+        // A dedicated nym_auth mdoc keeps the proof catalogue's wording.
+        // Ordinary OID4VCI display data cannot add a disclosable form.
+        Ok(nym) => (nym_form(&nym, stored), None),
         Err(nym_auth::RegistrationError::NoLayout) => {
             (own_mdoc(id, resolved, stored, issuer_curve)?, None)
         }

@@ -22,8 +22,17 @@ pub enum PickerFormat {
 pub struct PickerField {
     /// JSON-encoded DCQL path.
     pub path: String,
-    /// Label in the picker language.
-    pub label: String,
+    /// Public wording if available in the picker language.
+    pub label: Option<String>,
+}
+
+/// Credential shape computed by the unlocked wallet. No claim values or proof inputs.
+#[derive(uniffi::Record)]
+pub struct PickerShape {
+    /// True if the ordinary form can be presented.
+    pub ordinary: bool,
+    /// Installed proof systems supported by this card.
+    pub systems: Vec<String>,
 }
 
 /// Static branding shared by a type and issuer in the current locale. Use only a
@@ -42,8 +51,10 @@ pub struct PickerGroup {
     pub icon: Vec<u8>,
     /// One local reference per selectable instance.
     pub references: Vec<String>,
-    /// Localized, public schema labels by serialized DCQL path. Never derive from holder claims.
+    /// Available paths with optional public labels. Never include a value.
     pub claim_labels: Vec<PickerField>,
+    /// Omitted for legacy registrations.
+    pub shape: Option<PickerShape>,
 }
 
 /// Generate once per instance. Retire on replacement, removal or account switch.
@@ -58,6 +69,37 @@ pub fn new_picker_reference() -> Result<String, SdkError> {
     Ok(Reference::new(bytes).token())
 }
 
+// nym_auth system rulebooks §2. An age-only circuit has one assertion.
+// A pseudonym circuit may include an age assertion in the same proof.
+fn capability(id: &str) -> Option<siros_picker::ProofSystem> {
+    use siros_zkp_catalogues::{catalogue::Prf, system::NymAuthSystem};
+    let system = NymAuthSystem::ALL
+        .into_iter()
+        .find(|s| s.id().as_str() == id)?;
+    let prf = system.prf().map(|p| {
+        match p {
+            Prf::Aes128 => "aes-128",
+            Prf::Sha256 => "sha-256",
+            Prf::HashdhBls12381G1 => "hashdh-bls12381g1",
+        }
+        .to_owned()
+    });
+    let options = if system.age_only() {
+        vec![vec!["age_check".into()]]
+    } else {
+        vec![
+            vec!["pseudonym".into()],
+            vec!["age_check".into(), "pseudonym".into()],
+        ]
+    };
+    Some(siros_picker::ProofSystem {
+        id: id.into(),
+        backends: system.backends().iter().map(ToString::to_string).collect(),
+        options,
+        prf,
+    })
+}
+
 /// Encode the registry using the active locale’s zkp.mf2. Only resolved labels
 /// enter the snapshot. Empty output means clear the registry.
 ///
@@ -65,7 +107,11 @@ pub fn new_picker_reference() -> Result<String, SdkError> {
 ///
 /// Invalid groups, duplicate or malformed references, or a snapshot exceeding its bounds.
 #[uniffi::export]
-pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<Vec<u8>, SdkError> {
+pub fn encode_picker(
+    groups: Vec<PickerGroup>,
+    proof_wording: String,
+    review: String,
+) -> Result<Vec<u8>, SdkError> {
     use siros_zkp_catalogues::plugin::CardText;
     let invalid = || SdkError::Cannot("picker.invalid_wording".into());
     let context = siros_i18n::Builder::default()
@@ -78,22 +124,12 @@ pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<
             .map(|t| t.to_string())
             .map_err(|_| invalid())
     };
-    let mut labels = siros_picker::PickerLabels {
+    let labels = siros_picker::PickerLabels {
         title: label(CardText::Title)?,
         pseudonym: label(CardText::Pseudonym)?,
         age: label(CardText::Age)?,
-        claims: Vec::new(),
+        review,
     };
-    for group in &groups {
-        if let Some(kind) = group.types.first() {
-            labels.claims.extend(
-                group
-                    .claim_labels
-                    .iter()
-                    .map(|field| (kind.clone(), field.path.clone(), field.label.clone())),
-            );
-        }
-    }
     let inputs = groups
         .iter()
         .map(|group| {
@@ -115,6 +151,15 @@ pub fn encode_picker(groups: Vec<PickerGroup>, proof_wording: String) -> Result<
                 PickerFormat::SdJwt => Format::SdJwt,
             },
             types,
+            fields: group
+                .claim_labels
+                .iter()
+                .map(|f| (f.path.clone(), f.label.clone()))
+                .collect(),
+            shape: group.shape.as_ref().map(|s| siros_picker::Shape {
+                ordinary: s.ordinary,
+                systems: s.systems.iter().filter_map(|id| capability(id)).collect(),
+            }),
             title: &group.title,
             issuer: group.issuer.as_deref(),
             icon: &group.icon,

@@ -26,6 +26,8 @@ export function consumePresentationSignature(request: PresentationSigningRequest
 
 export interface PresentationHandlers {
   signal?: AbortSignal;
+  /** Rows from the pending native selection only. Never accept from request parameters. */
+  pickerRows?: unknown;
   review(screen: ReviewScreen): Promise<ReviewChoice | null>;
   heldError: NonNullable<WalletHost['act']>;
   /** Return after handing a Digital Credentials response to its original caller. */
@@ -38,6 +40,8 @@ export interface SessionOptions {
   check(): void;
   network(signal: AbortSignal): WalletNetwork;
   inventory?: InventorySource;
+  /** Explicit confirmation on the system biometric prompt, limited to short, exact disclosures. */
+  confirmPicker?(details: { host: string; summary: string; unregistered: boolean }, signal: AbortSignal): Promise<AuthenticationResult | null>;
   authenticate?(request: AuthenticationParams, signal: AbortSignal): Promise<AuthenticationResult | null>;
   sign?(request: PresentationSigningRequest): Promise<Uint8Array>;
   openProofs?: OpenProofs;
@@ -50,7 +54,7 @@ export interface SessionOptions {
   /** Protected account-specific storage for authorization across page reloads. */
   kv?: FlowStash;
 }
-export interface WalletSession extends Pick<WalletInventory, 'account' | 'match' | 'matchDcApi'> {
+export interface WalletSession extends Pick<WalletInventory, 'account' | 'picker' | 'match' | 'matchDcApi'> {
   present(request: PresentationRequest, handlers: PresentationHandlers):
     Promise<PresentationOutcome & { historyWarning?: boolean }>;
   issue(offer: IssueOffer, handlers: IssuanceHandlers): Promise<IssuanceOutcome>;

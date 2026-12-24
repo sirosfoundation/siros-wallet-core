@@ -67,3 +67,9 @@ fn registrar(trust_store: Option<&str>, now: f64) -> Result<Registrar, JsValue> 
         .ok_or_else(|| JsValue::from_str(&format!("{now} is no unix time")))?;
     Registrar::new(trust_store, seconds).map_err(|e| JsValue::from_str(&e.to_string()))
 }
+
+/// Proof systems structurally available on this registered mdoc, before wallet policy.
+#[wasm_bindgen(js_name = pickerSystems)]
+pub fn picker_systems(data: &str) -> Vec<String> {
+    engine_host_match::picker_systems(data)
+}

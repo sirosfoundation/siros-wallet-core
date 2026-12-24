@@ -99,3 +99,36 @@ export function beginReview(screen, strongAuthentication = false, channel = 'lin
   }
   return start(screen.plans.length === 1 ? 0 : undefined, new Set());
 }
+
+// A picker result only narrows the offer. Compare every selected row to the
+// wallet's current, authenticated review before offering biometric confirmation.
+export function pickerConfirmation(screen, request, shown) {
+  const { verifier, plans } = screen;
+  if (!request?.selection || !Array.isArray(shown) || plans.length !== 1 ||
+      !request.verifiedOrigin.startsWith('https://') ||
+      !['origin', 'x509_san_dns'].includes(verifier.type) ||
+      verifier.name || verifier.client_name || verifier.icon) return;
+  const findings = verifier.items ?? [];
+  if (findings.length && (findings.length !== 1 || registrationFinding(findings[0]) !== 'unregistered')) return;
+  const { slots, choice } = beginReview(screen, false, 'dc_api');
+  if (!choice || slots.length !== shown.length || slots.length !== request.selection.length) return;
+  const labels = [];
+  for (const { slot, index, picks } of slots) {
+    if (slot.transaction || !slot.required || slot.multiple || slot.options.length !== 1 ||
+        picks.length !== 1 || picks[0] !== 0) return;
+    const [option] = slot.options;
+    const rows = shown[index];
+    if (option.credential_id !== request.selection[index]?.credentialId || !Array.isArray(rows) ||
+        rows.length !== option.items.length || !rows.length) return;
+    for (const [i, item] of option.items.entries()) {
+      if (item.items?.length || !Array.isArray(rows[i])) return;
+      const [path, label] = rows[i];
+      if (JSON.stringify(item.id) !== path || reviewLabel(item.label) !== label) return;
+      labels.push(option.format === 'zkp_req' ? reviewLabel(item.value) : label);
+    }
+  }
+  const host = new URL(request.verifiedOrigin).host;
+  const summary = labels.join(' · ');
+  if (!summary || summary.length > 80 || host.length > 48 || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(summary)) return;
+  return { choice, details: { host, summary, unregistered: findings.length === 1 } };
+}
