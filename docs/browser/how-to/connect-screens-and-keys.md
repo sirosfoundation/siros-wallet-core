@@ -43,8 +43,11 @@ export async function engineFetch(request: EngineHttpRequest): Promise<EngineHtt
 }
 ```
 
-The browser applies CORS to each request. For an issuer or a verifier that sends no CORS headers,
-route its requests through your own proxy.
+Direct browser requests require CORS. For a verifier without browser support, select WMP
+before opening the link. If the wallet and engine have different origins, set the server’s
+`ENGINE_WALLET_ORIGINS` to the comma-separated wallet origins, including scheme and port.
+This enables the browser binding on `/wmp` and `/wmp/events` only. Never replay a link or
+submission through a different transport after an error.
 
 ## 2. Sign with your keys
 

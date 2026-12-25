@@ -988,7 +988,7 @@
       ]
     },
     {
-      "name": "the WMP orchestrator and its shared request validation",
+      "name": "the WMP orchestrator, browser transport and shared request validation",
       "crates": [
         {
           "name": "engine-adapter-server",
@@ -999,6 +999,16 @@
         "siros-zkp-catalogues/test-fixtures"
       ],
       "exact": [
+        {
+          "name": "tower-http",
+          "features": [
+            "cors",
+            "default",
+            "follow-redirect",
+            "futures-util",
+            "tower"
+          ]
+        },
         {
           "name": "siros-zkp-catalogues",
           "features": [

@@ -38,13 +38,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 
 use tokio_stream::StreamExt;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::EngineServer;
 use wmp_core::context::RequestContext;
@@ -52,9 +53,31 @@ use wmp_core::context::RequestContext;
 /// The router of the engine's HTTP endpoints: the WMP transport routes,
 /// the authzen proxy routes, and the probes.
 pub fn router(server: Arc<EngineServer>) -> Router {
-    Router::new()
+    let mut wallet = Router::new()
         .route("/wmp", get(get_wmp_ws).post(post_wmp))
-        .route("/wmp/events", get(get_events))
+        .route("/wmp/events", get(get_events));
+    // Fetch §3.3 and WMP transport §4. Only the two browser binding routes
+    // need preflight. The authenticated request still goes through the usual gate.
+    if !server.config.wallet_origins.is_empty() {
+        let origins = server
+            .config
+            .wallet_origins
+            .iter()
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .filter_map(|s| s.parse().ok());
+        wallet = wallet.route_layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_methods([Method::POST, Method::GET])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::HeaderName::from_static("x-tenant-id"),
+                    header::HeaderName::from_static("wmp-session-id"),
+                ]),
+        );
+    }
+    wallet
         // The event-stream ticket mint (wmp-transport §4.3.1): a browser
         // EventSource can set no Authorization header, so the stream GET
         // authenticates by a single-use ticket this authenticated POST

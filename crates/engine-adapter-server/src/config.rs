@@ -37,6 +37,9 @@ pub struct Config {
     /// The address the HTTP server listens on (`ENGINE_ADDR`, default
     /// `0.0.0.0:8780`).
     pub listen_addr: String,
+    /// Exact browser wallet origins for WMP HTTP and SSE. Empty keeps same-origin only.
+    #[serde(default)]
+    pub wallet_origins: Vec<String>,
     /// The maximum incoming WMP message size in bytes (default 1 MiB, the
     /// transport spec's minimum is 64 KiB).
     pub max_message_size: usize,
@@ -202,6 +205,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8780".to_owned(),
+            wallet_origins: Vec::new(),
             max_message_size: 1 << 20,
             default_session_ttl_secs: 3600,
             as_external_url: String::new(),
@@ -289,6 +293,9 @@ impl Config {
         };
         if let Some(value) = text("ENGINE_LISTEN_ADDR").or_else(|| text("ENGINE_ADDR")) {
             config.listen_addr = value;
+        }
+        if let Some(value) = text("ENGINE_WALLET_ORIGINS") {
+            config.wallet_origins = value.split(',').map(|s| s.trim().to_owned()).collect();
         }
         if let Some(value) = text("ENGINE_MAX_MESSAGE_SIZE") {
             if let Ok(parsed) = value.trim().parse() {

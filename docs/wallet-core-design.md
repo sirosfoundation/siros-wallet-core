@@ -452,6 +452,9 @@ One unusable credential must leave the others available.
 deployment capabilities. The SDK, Wasm, headless holder and CLI use `Oid4vpFlow`.
 A remote WMP session uses the server adapter and the same Rust logic for request
 authentication, DCQL and delivery. A refusal never dispatches to another presenter.
+For cross-origin WMP, allow the configured wallet origins on the HTTP and SSE binding.
+Select WMP before opening a link when the verifier does not support browser CORS.
+The browser SDK never forwards requests through a generic HTTP proxy.
 
 **Local wallet.** Require the trust service and a fresh wallet snapshot before
 fetching a one-use request. Apply the verifier decision before offering choices.

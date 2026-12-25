@@ -1172,3 +1172,41 @@ async fn the_engine_serves_a_client_held_encrypted_issuance_end_to_end() {
         "the engine sent no §10 event itself (the wallet's flow is the single sender)"
     );
 }
+
+// Fetch §4.8. Both WMP routes need the wallet origin, including the SSE GET.
+#[tokio::test]
+async fn browser_wallet_preflight_is_scoped_to_the_binding_and_configured_origin() {
+    let origin = "https://wallet.example";
+    let app = engine_adapter_server::transport::router(Arc::new(EngineServer::new(Config {
+        wallet_origins: vec![origin.to_owned()],
+        ..Config::default()
+    })));
+    for (path, method, from, expected) in [
+        ("/wmp", "POST", origin, true),
+        ("/wmp/events", "GET", origin, true),
+        ("/wmp", "POST", "https://other.example", false),
+        ("/v1/evaluate", "POST", origin, false),
+        ("/no-such-route", "POST", origin, false),
+    ] {
+        let request = Request::builder()
+            .method("OPTIONS")
+            .uri(path)
+            .header("origin", from)
+            .header("access-control-request-method", method)
+            .header(
+                "access-control-request-headers",
+                "authorization,content-type,wmp-session-id,x-tenant-id",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let reply = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            reply
+                .headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.as_bytes()),
+            expected.then_some(origin.as_bytes()),
+            "{path} {from}"
+        );
+    }
+}

@@ -25,20 +25,14 @@ export interface ObliviousTransport {
 export interface BrowserNetworkOptions extends BrowserSession {
   /** Permit sending requests directly to issuers and verifiers. Off by default. */
   direct?: boolean;
-  /** Permit the SIROS backend's /proxy. Off by default. */
-  proxy?: boolean;
   /** For development only. Engine requests must separately allow plaintext. */
   allowHttp?: boolean;
   /** Return undefined only if oblivious transport is optional. Throw when required but unavailable. */
   oblivious?(): ObliviousTransport | undefined;
-  /** Optional account-scoped key for transient CORS hints across operations. */
-  session?: object;
-  owner?: string | null;
 }
 
 /** Use with the initialized Wasm module. One instance per operation. */
 export function createBrowserNetwork(options: BrowserNetworkOptions): WalletNetwork;
-export function forgetCors(session: object): void;
 /** Stop waiting on an asynchronous UI or host callback when cancelled. The host still owns cleanup. */
 export function abortable<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>;
 export function browserFetch(url: URL | string, init: RequestInit): Promise<Response>;

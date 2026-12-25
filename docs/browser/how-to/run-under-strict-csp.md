@@ -4,8 +4,8 @@ This guide runs the engine on a page whose Content Security Policy refuses `'uns
 
 Before you start, you need:
 
-- the list of origins that your page's `fetch` callback reaches: your issuers, your verifiers and
-  your trust service, or your own proxy for them;
+- the origins of the wallet backend, trust service and WMP server, plus any issuers
+  and verifiers the browser contacts directly
 - for zero-knowledge proofs, the origin that serves the circuit artifacts.
 
 ## Steps
@@ -24,8 +24,9 @@ Before you start, you need:
    Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://issuer.example https://verifier.example
    ```
 
-   The engine takes these URLs from the offers and the requests it reads. To allow a fixed list,
-   route the engine's requests through your own proxy, and allow the proxy's origin.
+   For presentations over WMP, allow the engine origin in `connect-src`. The WMP server
+   fetches the request and delivers the response. For direct presentation, include the
+   verifier origin and check that it allows [browser requests](connect-screens-and-keys.md).
 
 3. For zero-knowledge proofs, allow the prover's worker:
    - allow the worker's script in the page's `worker-src`;
