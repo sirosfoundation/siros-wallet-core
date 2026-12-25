@@ -236,8 +236,8 @@ order, and loads only a file that matches the pin:
 1. `presenter.cacheName`: a Cache Storage cache, which needs a secure
    context. A cached copy that fails the pin is deleted.
 2. `presenter.circuitsUrl`: the URL of the v1 Longfellow file
-   (`circuits.zst`) under any name. The realeyes example serves it as
-   `public/circuits/mdoc-circuits.zst`.
+   (`circuits.zst`) under any name. The Realeyes example uses its content-addressed URL
+   in the [SIROS catalogue](https://circuits.siros.org/).
 3. `presenter.mirrors`: base URLs, each ending in `/`. A system's file is
    a base followed by its pinned name, such as `nym_auth_mdoc_v07.lfa2.zst` or
    `nym_auth_mdoc_v07_item.lfa2.zst`.

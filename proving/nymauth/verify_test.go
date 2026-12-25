@@ -9,16 +9,12 @@ import (
 	"time"
 )
 
-// Check runtime linkage, both packaging modes and rejection before trust.
+// Check runtime linkage, catalogue archives and rejection before trust.
 func TestPinnedSystems(t *testing.T) {
 	ctx := t.Context()
 	for _, id := range []string{Compact, Item, CompactAge, ItemAge} {
 		file := Directory("../artifacts/longfellow-v2")
-		load := bundled
-		if load == nil {
-			load = file
-		}
-		v, err := Open(ctx, id, load)
+		v, err := Open(ctx, id, file)
 		if err != nil {
 			t.Fatal(err)
 		}

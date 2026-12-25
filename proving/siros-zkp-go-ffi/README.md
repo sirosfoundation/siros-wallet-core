@@ -10,15 +10,14 @@ and run `bash proving/siros-zkp-go-ffi/package.sh` from the repository root.
 Use Go 1.24 or newer, cgo, a C linker and GNU binutils on Linux. The consumer needs no Rust toolchain.
 Keep the module, header, static library and circuit files from one revision.
 
-Add the module directory to the application's Go workspace and build with
-`-tags 'nymv2 nymv2bundle'`. For external archives use `-tags nymv2` and pass
-`nymauth.Directory(dir)` or a custom loader to `Open`.
+Build with `-tags nymv2`. Set `dir` to the staged `artifacts/longfellow-v2`
+directory or supply a custom loader to `Open`. The module contains no circuits.
 
 ```go
 import "github.com/sirosfoundation/siros-wallet-core/proving/nymauth"
 
 // At startup, open one verifier per allowed system.
-backend, err := nymauth.Open(ctx, nymauth.ItemAge, nil)
+backend, err := nymauth.Open(ctx, nymauth.ItemAge, nymauth.Directory(dir))
 if err != nil { return err }
 
 // After matching the response to the original offer and credential query.

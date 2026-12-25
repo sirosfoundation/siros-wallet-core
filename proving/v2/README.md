@@ -1,6 +1,10 @@
 # Optional Longfellow v2 runtime
 
-The checkout includes [four pinned SIROS circuits](../artifacts/longfellow-v2).
+The build downloads the four archives by digest from the
+[SIROS circuit catalogue](https://github.com/sirosfoundation/go-zk-circuits/commit/40c460afe6c90eef76c9e0f4d9ed7315e4e684d1)
+with curl. It checks them against the prover pins before staging them in the ignored
+`proving/artifacts/longfellow-v2/` directory. Prepopulate that directory for offline builds.
+`--check` verifies local files without fetching. Presentations never contact the catalogue.
 From `proving/v2/`, stage the Longfellow runtime with Git over SSH, or use
 `python3 stage.py --source /path/to/longfellow-zk` with a local clone.
 Use Python 3, a C compiler and the wallet toolchain.

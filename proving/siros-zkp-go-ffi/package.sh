@@ -14,7 +14,7 @@ mkdir -p "$out"/{lib,nymauth,siros-zkp-go-ffi/include,artifacts/longfellow-v2}
 cp ../LICENSE go.mod "$out/"
 cp nymauth/*.go "$out/nymauth/"
 cp siros-zkp-go-ffi/include/*.h "$out/siros-zkp-go-ffi/include/"
-cp artifacts/longfellow-v2/{files.go,*.lfa2.zst} "$out/artifacts/longfellow-v2/"
+cp artifacts/longfellow-v2/*.lfa2.zst "$out/artifacts/longfellow-v2/"
 archive=libsiros_zkp_go_ffi.a
 if [ "$(uname -s)" = Linux ]; then
   # Other cgo dependencies (including BBS) can statically link their own Rust
@@ -33,7 +33,6 @@ git rev-parse HEAD > "$out/REVISION"
 (
   cd "$out"
   export GOWORK=off
-  CGO_ENABLED=1 go test -tags 'nymv2 nymv2bundle' ./nymauth
   CGO_ENABLED=1 go test -tags nymv2 ./nymauth
   python3 - <<'PY'
 from hashlib import sha256

@@ -16,12 +16,12 @@ fetch() {
     curl --proto '=https' -fsSL -o "artifacts/$system/$name" "$url"
     echo "$pin  artifacts/$system/$name" | sha256sum -c -
 }
-# The v1 systems' rulebooks name readdit-demo 1cf3f26.
-v1=$readdit/1cf3f2610318e896b0a1cde4b30d6b15d94ccfd0/native
-fetch longfellow circuits.zst "$v1/longfellow/circuits/mdoc/circuits.zst" \
-    6c4b96ed431ee547a3a2e5b62621943a9a0a44646267653bf2db0fcc269b5c3b
-fetch vega shapes.zst "$v1/vega/circuits/mdoc/shapes.zst" \
-    b457ba5382eb7604ef035e790f2cb24f0cd5fdcd065f383ff1c2c49fab1bb4df
+# The catalogue serves the two v1 archives under their rulebook hashes.
+catalogue=https://api.circuits.siros.org/v1/artifacts/sha256
+longfellow=6c4b96ed431ee547a3a2e5b62621943a9a0a44646267653bf2db0fcc269b5c3b
+vega=b457ba5382eb7604ef035e790f2cb24f0cd5fdcd065f383ff1c2c49fab1bb4df
+fetch longfellow circuits.zst "$catalogue/$longfellow" "$longfellow"
+fetch vega shapes.zst "$catalogue/$vega" "$vega"
 # systems/longfellow-nym_auth-0.7.md, Sections 8 and 10: readdit-demo ee003eeb.
 v07=$readdit/ee003eebbf9b49e475a697290cbd9798bf250dc7/native/longfellow/nym-auth-zk-v07
 fetch longfellow-v07 nym_auth_mdoc_v07.lfa2.zst "$v07/circuits/nym_auth_mdoc_v07.lfa2.zst" \

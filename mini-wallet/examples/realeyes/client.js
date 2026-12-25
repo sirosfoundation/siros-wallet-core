@@ -90,7 +90,7 @@ const wallet = new MiniWallet({
   // construction) is the library's default over the seam.
   presenter: {
     wasmUrl: "/presenter/siros_zkp_req_wasm.js",
-    circuitsUrl: "/circuits/mdoc-circuits.zst",
+    circuitsUrl: "https://api.circuits.siros.org/v1/artifacts/sha256/6c4b96ed431ee547a3a2e5b62621943a9a0a44646267653bf2db0fcc269b5c3b",
   },
   wasmUrl: "/engine2/engine_adapter_wasm_bg.wasm",
   // The engine module, loaded the page's way (a URL import here; a

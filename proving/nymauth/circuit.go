@@ -75,8 +75,7 @@ type Verifier struct {
 	archive []byte
 }
 
-// Open loads a pinned system once, before advertising it. A nil loader selects
-// the optional nymv2bundle build. Use Directory or a host loader for sidecars.
+// Open loads a pinned system once, before advertising it. Pass Directory or a host loader.
 func Open(ctx context.Context, system string, load Loader) (*Verifier, error) {
 	if !Available() {
 		return nil, ErrUnavailable
@@ -89,10 +88,7 @@ func Open(ctx context.Context, system string, load Loader) (*Verifier, error) {
 		return nil, ErrCircuit
 	}
 	if load == nil {
-		load = bundled
-	}
-	if load == nil {
-		return nil, fmt.Errorf("%w: pass a loader or build with nymv2bundle", ErrCircuit)
+		return nil, fmt.Errorf("%w: pass a circuit loader", ErrCircuit)
 	}
 	data, err := load(ctx, c)
 	if err != nil {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and verify the optional Longfellow runtime, outside the Cargo build."""
+"""Stage the pinned Longfellow runtime and catalogue archives outside the Cargo build."""
 
 import argparse
 import hashlib
@@ -53,15 +53,42 @@ def stage(source):
         (work / "rust").rename(DEST)
 
 
+# The catalogue revision pins the same bytes across builds, including before
+# the public API is promoted. Reuse the prover's pins, never a downloaded pin.
+CATALOGUE = ("https://raw.githubusercontent.com/sirosfoundation/go-zk-circuits/"
+             "40c460afe6c90eef76c9e0f4d9ed7315e4e684d1/artifacts/sha256")
+
+
+def circuits(check_only):
+    dest = ROOT.parent / "artifacts/longfellow-v2"
+    for profile, directory in (("compact", "compact"), ("compact_age", "compact-age"),
+                               ("item", ""), ("item_age", "age")):
+        pin = (ROOT / "nym2/artifacts" / directory / "pin.bin").read_bytes()
+        path = dest / f"nym_auth_mdoc_v2_{profile}.lfa2.zst"
+        if not path.exists() and not check_only:
+            dest.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest) as scratch:
+                download = Path(scratch) / path.name
+                subprocess.run(["curl", "--proto", "=https", "-fsSL", "--retry", "3",
+                                "--max-filesize", "100000", "-o", download,
+                                f"{CATALOGUE}/{pin.hex()}"], check=True)
+                if hashlib.sha256(download.read_bytes()).digest() != pin:
+                    raise SystemExit(f"Wrong catalogue digest for {path.name}")
+                download.replace(path)
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).digest() != pin:
+            raise SystemExit(f"Missing or incorrect catalogue archive: {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="use a local Google Git repository, including a bare one")
-    parser.add_argument("--check", action="store_true", help="only check the staged source, without fetching")
+    parser.add_argument("--check", action="store_true", help="check staged source and archives without fetching")
     args = parser.parse_args()
     if not DEST.exists() and not args.check:
         stage(args.source)
     check(DEST / "src")
-    print(f"Verified Longfellow {REV} with the nym_auth runtime patch")
+    circuits(args.check)
+    print(f"Verified Longfellow {REV} with the nym_auth patch and four catalogue archives")
 
 
 if __name__ == "__main__":
