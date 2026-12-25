@@ -65,7 +65,10 @@ export function beginReview(screen, strongAuthentication = false, channel = 'lin
         && (payment ? visible([payment.counterparty, payment.amount], true) : items?.length > 0))
       && shown.every(({ slot, picks }) => picks.every(index => {
         const option = slot.options[index];
-        return readable(option?.card.title) && !!option.items?.length && visible(option.items, option.format === 'zkp_req');
+        // OpenID4VP §8.4: a card may bind the transaction without disclosing extra attributes.
+        return readable(option?.card.title) && Array.isArray(option.items)
+          && (option.items.length > 0 || (slot.transaction && option.format === 'dc+sd-jwt'))
+          && visible(option.items, option.format === 'zkp_req');
       }));
     const ready = complete && !missingAuthentication && picks.some(row => row.length)
       && shown.every(({ slot, picks }) => !slot.required || picks.length);

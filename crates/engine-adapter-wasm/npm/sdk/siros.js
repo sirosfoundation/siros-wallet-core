@@ -79,7 +79,7 @@ function displaySources(metadata) {
   return sources;
 }
 
-function readEntries(source) {
+function readEntries(source, settings) {
   const { credentials, presentations, keys = [] } = source.read();
   const byKey = new Map();
   for (const key of keys) byKey.set(key.kid, byKey.has(key.kid) ? undefined : key);
@@ -90,12 +90,26 @@ function readEntries(source) {
       uses.get(id).push(presentationId);
     }
   }
-  return credentials.map(entry => {
+  return credentials.flatMap(entry => {
     const { credentialId, format, data, kid, batchId, instanceId, credentialIssuerIdentifier, credentialConfigurationId } = entry;
     if (!Number.isSafeInteger(credentialId) || credentialId < 0) throw new Error('Invalid SIROS credential ID');
     const copy = { credentialId, format, data, kid, batchId, instanceId, credentialIssuerIdentifier, credentialConfigurationId };
     const meta = source.metadata?.(copy);
     const fields = displaySources(entry.metadata);
+    // PaSO Proof Metadata §§6–7. Only the wallet's enrolled issuer material
+    // belongs here, never keys supplied by a presentation request or display data.
+    // Rust verifies the original JWT against this copy on every read.
+    if (settings.paso && Array.isArray(entry.metadata)) {
+      const held = entry.metadata.filter(item => item?.type === 'paso.jwt');
+      if (held.length > 1) return [];
+      if (held.length) {
+        try {
+          const { jwt, served_from, keys } = JSON.parse(held[0].value);
+          if (typeof jwt !== 'string' || typeof served_from !== 'string') return [];
+          settings.payment_metadata.push({ id: String(credentialId), iss: credentialIssuerIdentifier, jwt, served_from, keys });
+        } catch { return []; } // A corrupt record excludes only this copy.
+      }
+    }
     const local = byKey.get(kid);
     const key = source.key ? source.key(copy) : !kid ? { status: 'unbound' } :
       local?.algorithm && { status: 'signature', key_id: kid, algorithm: local.algorithm };
@@ -174,9 +188,11 @@ export function sirosInventory(source) {
     inventory: {
       account: source.account, locales: source.locales, proofs: source.proofs ?? proofs?.support,
       check: () => { source.read(); },
-      read: () => ({
-        entries: readEntries(source), documents: source.documents?.(), settings: source.settings?.(),
-      }),
+      read() {
+        const settings = { ...source.settings?.() };
+        if (settings.paso) settings.payment_metadata = [...(settings.payment_metadata ?? [])];
+        return { entries: readEntries(source, settings), documents: source.documents?.(), settings };
+      },
     },
     openProofs: source.openProofs ?? proofs?.openProofs,
   };
