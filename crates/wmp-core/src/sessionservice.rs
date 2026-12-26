@@ -284,7 +284,7 @@ impl SessionService {
         let id = self.new_session_id()?;
         let token = self.new_resumption_token()?;
         let expires = now + ttl;
-        let mut meta = std::collections::BTreeMap::new();
+        let mut meta = crate::types::OrderedMap::new();
         meta.insert(METADATA_KEY_VERSION.to_owned(), selected.to_string());
         if !p.wmp.sender.is_empty() {
             meta.insert(METADATA_KEY_SENDER.to_owned(), p.wmp.sender.clone());
@@ -697,7 +697,7 @@ impl SessionService {
     }
 
     fn negotiate_capabilities(&self, offered: Option<&Capabilities>) -> Capabilities {
-        static EMPTY: Capabilities = Capabilities(std::collections::BTreeMap::new());
+        static EMPTY: Capabilities = Capabilities(crate::types::OrderedMap::new());
         let offered = offered.unwrap_or(&EMPTY);
         if let Some(custom) = &self.cfg.capabilities {
             return custom(offered);
@@ -765,23 +765,7 @@ impl SessionService {
     }
 }
 
-/// Lower-case hex, for the default session identifier.
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    /// The lower-case hex digit for a value below 16.
-    fn hex_digit(v: u8) -> char {
-        if v < 10 {
-            (b'0' + v) as char
-        } else {
-            (b'a' + (v - 10)) as char
-        }
-    }
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(hex_digit(b >> 4));
-        out.push(hex_digit(b & 0x0f));
-    }
-    out
-}
+pub(crate) use base16ct::lower::encode_string as hex_lower;
 
 /// A clock: the current time, unix seconds. go-wmp reads `time.Now` inside
 /// the service; the mirror injects the clock so tests are deterministic.

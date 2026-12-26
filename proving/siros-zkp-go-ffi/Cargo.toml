@@ -1,0 +1,25 @@
+[package]
+name = "siros-zkp-go-ffi"
+version = "0.11.0"
+description = "C binding for Go verifiers using the experimental Longfellow v2 nym_auth systems"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+base64 = "0.23.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve", "cbor"] }
+siros-zkp-catalogues = { workspace = true }
+siros-zkp-backend-longfellow = { workspace = true, features = ["v2"] }
+
+[lints]
+workspace = true

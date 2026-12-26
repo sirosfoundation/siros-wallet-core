@@ -59,7 +59,7 @@ async fn creates_a_dpop_proof_with_the_htm_htu_and_jwk() {
     assert_eq!(parts.len(), 3);
 
     // Decode the header and check the typ and jwk.
-    let header = decode_b64(parts[0]);
+    let header = jose_rs::base64url::decode(parts[0]).expect("base64url");
     let header_json: serde_json::Value = serde_json::from_slice(&header).expect("parse header");
     assert_eq!(
         header_json.get("typ").and_then(|v| v.as_str()),
@@ -68,7 +68,7 @@ async fn creates_a_dpop_proof_with_the_htm_htu_and_jwk() {
     assert!(header_json.get("jwk").is_some());
 
     // Decode the payload and check the htm and htu.
-    let payload = decode_b64(parts[1]);
+    let payload = jose_rs::base64url::decode(parts[1]).expect("base64url");
     let claims: DpopClaims = serde_json::from_slice(&payload).expect("parse claims");
     assert_eq!(claims.htm, "POST");
     assert_eq!(claims.htu, "https://as.example/token");
@@ -91,7 +91,7 @@ async fn the_access_token_hash_and_nonce_are_in_the_claims() {
     .expect("proof");
 
     let parts: Vec<&str> = proof.split('.').collect();
-    let payload = decode_b64(parts[1]);
+    let payload = jose_rs::base64url::decode(parts[1]).expect("base64url");
     let claims: DpopClaims = serde_json::from_slice(&payload).expect("parse claims");
     assert!(claims.ath.is_some());
     // RFC 9449 §4.2: ath = base64url(SHA-256(access_token)) — the
@@ -125,34 +125,6 @@ fn a_200_is_not_a_nonce_error() {
         body: Vec::new(),
     };
     assert!(!is_dpop_nonce_error(&response));
-}
-
-fn decode_b64(s: &str) -> Vec<u8> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in bytes {
-        if let Some(v) = value(b) {
-            buffer = (buffer << 6) | v as u32;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push(((buffer >> bits) & 0xff) as u8);
-            }
-        }
-    }
-    out
 }
 
 struct FakeRng;
@@ -327,9 +299,10 @@ async fn the_first_proof_falls_back_when_the_host_mismatches() {
         .expect("resolved");
     // Not the host's proof: the engine's, on the advertised curve.
     assert_ne!(resolved, proof);
-    let header: serde_json::Value = serde_json::from_slice(&decode_b64(
-        resolved.split('.').next().expect("header segment"),
-    ))
+    let header: serde_json::Value = serde_json::from_slice(
+        &jose_rs::base64url::decode(resolved.split('.').next().expect("header segment"))
+            .expect("encoded header"),
+    )
     .expect("header");
     assert_eq!(header["alg"], "ES384");
     assert_eq!(header["jwk"]["crv"], "P-384");
@@ -374,7 +347,7 @@ async fn a_mismatching_proof_after_the_token_is_a_flow_error() {
 #[tokio::test]
 async fn a_proof_without_the_jwk_header_mismatches() {
     // A compact JWS whose header carries alg alone.
-    let header = base64_url(b"{\"alg\":\"ES256\",\"typ\":\"dpop+jwt\"}");
+    let header = jose_rs::base64url::encode(b"{\"alg\":\"ES256\",\"typ\":\"dpop+jwt\"}");
     let proof = format!("{header}.e30.e30");
     let host = ProvingHost::proving(&proof);
     let es256 = [engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256];
@@ -386,26 +359,6 @@ async fn a_proof_without_the_jwk_header_mismatches() {
     };
     assert_eq!(alg, "ES256");
     assert_eq!(crv, "");
-}
-
-fn base64_url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(n >> 18 & 0x3f) as usize] as char);
-        out.push(ALPHABET[(n >> 12 & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[(n >> 6 & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(n & 0x3f) as usize] as char);
-        }
-    }
-    out
 }
 
 #[test]
@@ -426,14 +379,14 @@ fn the_engine_held_key_signs_a_verifiable_proof() {
     // The header: typ dpop+jwt, the public JWK, ES256.
     let parts: Vec<&str> = proof.split('.').collect();
     assert_eq!(parts.len(), 3);
-    let header = decode_b64(parts[0]);
+    let header = jose_rs::base64url::decode(parts[0]).expect("base64url");
     let header: serde_json::Value = serde_json::from_slice(&header).expect("header");
     assert_eq!(header["typ"], "dpop+jwt");
     assert_eq!(header["alg"], "ES256");
     assert_eq!(header["jwk"]["kty"], "EC");
 
     // The claims: htm/htu binding, the ath digest, the nonce.
-    let payload = decode_b64(parts[1]);
+    let payload = jose_rs::base64url::decode(parts[1]).expect("base64url");
     let claims: serde_json::Value = serde_json::from_slice(&payload).expect("claims");
     assert_eq!(claims["htm"], "POST");
     assert_eq!(claims["htu"], "https://as.example/token");

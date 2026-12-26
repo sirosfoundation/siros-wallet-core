@@ -2,7 +2,7 @@
 //! rulebook's systems and a proof backend for it at a proof date (`zkp_req`, Section 1.3) —
 //! the second phase of the standard pattern.
 
-use siros_codec::date::Date;
+use crate::date::Date;
 use siros_zkp_req::{usable_backend, PairRefusal, ProofBackend, QueryOption, ZkpFormats};
 
 use crate::age::Bounds;

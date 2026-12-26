@@ -12,3 +12,17 @@ spruceid/isomdl at commit fd2612df263e46481c2b0be6129432160ef60e02. Licence of t
 Apache-2.0.
 
 The file holds the standard's published example as data.
+
+non_preferred.json
+
+An IssuerSigned of ISO/IEC 18013-5:2021 §8.3.2.1.2.2 whose heads are longer than RFC 8949
+§4.1's shortest, and whose maps hold their keys in another order than §4.2.1's. Its value digests
+and its ES256 signature cover the bytes as written (§9.1.2.5; RFC 9052 §4.4). The file holds:
+
+- `issuer_signed`: the IssuerSigned, base64url without padding.
+- `flipped`: the same with one byte of family_name's value changed.
+- `items`: each IssuerSignedItemBytes as written.
+- `issuer_auth`: issuerAuth as written.
+- `sig_structure`: the Sig_structure the issuer signed.
+
+scripts/gen_mdoc_non_preferred_vector.py writes it, byte by byte from RFC 8949 §3.

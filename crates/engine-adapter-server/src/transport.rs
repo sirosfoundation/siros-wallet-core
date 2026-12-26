@@ -9,7 +9,7 @@
 //!
 //! **Authentication (wmp-transport §4.3.1, wmp-core §4.4.8):** every
 //! route here reads its credential through one gate,
-//! [`authenticate`]: a bearer token validated against the AS's JWKS,
+//! `authenticate`: a bearer token validated against the AS's JWKS,
 //! or a DPoP proof verified by the [`crate::dpop`] verifier — alone in
 //! the `Authorization` header (the WMP form) or beside an access token
 //! (RFC 9449 §7.1's form, the proof in the `DPoP` header, bound by
@@ -38,13 +38,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 
 use tokio_stream::StreamExt;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::EngineServer;
 use wmp_core::context::RequestContext;
@@ -52,9 +53,31 @@ use wmp_core::context::RequestContext;
 /// The router of the engine's HTTP endpoints: the WMP transport routes,
 /// the authzen proxy routes, and the probes.
 pub fn router(server: Arc<EngineServer>) -> Router {
-    Router::new()
+    let mut wallet = Router::new()
         .route("/wmp", get(get_wmp_ws).post(post_wmp))
-        .route("/wmp/events", get(get_events))
+        .route("/wmp/events", get(get_events));
+    // Fetch §3.3 and WMP transport §4. Only the two browser binding routes
+    // need preflight. The authenticated request still goes through the usual gate.
+    if !server.config.wallet_origins.is_empty() {
+        let origins = server
+            .config
+            .wallet_origins
+            .iter()
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .filter_map(|s| s.parse().ok());
+        wallet = wallet.route_layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_methods([Method::POST, Method::GET])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::HeaderName::from_static("x-tenant-id"),
+                    header::HeaderName::from_static("wmp-session-id"),
+                ]),
+        );
+    }
+    wallet
         // The event-stream ticket mint (wmp-transport §4.3.1): a browser
         // EventSource can set no Authorization header, so the stream GET
         // authenticates by a single-use ticket this authenticated POST
@@ -731,11 +754,18 @@ async fn post_events_ticket(
         &cursor,
         now,
     ) {
-        Some(minted) => minted,
-        None => {
+        Ok(minted) => minted,
+        Err(crate::events_ticket::TicketError::Entropy) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the ticket source is unavailable; retry",
+            )
+                .into_response()
+        }
+        Err(crate::events_ticket::TicketError::Poisoned) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the ticket store cannot answer",
             )
                 .into_response()
         }
@@ -819,8 +849,16 @@ async fn get_events(
             {
                 // Expired, used, or bound to another session or
                 // principal (§4.3.1): refused with 401.
-                None => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
-                Some(cursor) => (
+                Ok(None) => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
+                // The box cannot be read: the store failure's 503, never a 401.
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the ticket store cannot answer",
+                    )
+                        .into_response()
+                }
+                Ok(Some(cursor)) => (
                     wmp_core::principal::Principal::new(&session_record.owner, "")
                         .in_mode(server.config.principal_mode),
                     // An empty cursor is NO cursor (§4.3.3): the ticket
@@ -1006,7 +1044,10 @@ async fn get_events(
                     .data(String::from_utf8_lossy(&event.data)),
             )
         });
-    Sse::new(stream)
+    // Flush the subscription now. Firefox waits for body bytes before it
+    // starts the flow. A comment never advances the cursor (WMP Transport §4.3).
+    let ready = tokio_stream::once(Ok(Event::default().comment("ready")));
+    Sse::new(ready.chain(stream))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

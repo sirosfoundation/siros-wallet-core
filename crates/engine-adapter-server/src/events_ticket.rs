@@ -34,6 +34,17 @@ pub struct TicketRecord {
     pub expires_at: i64,
 }
 
+/// Why the ticket box cannot answer. The route answers `503`, as for every other store failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TicketError {
+    /// The crypto source answered no entropy, so no ticket is minted.
+    #[error("the ticket source is unavailable")]
+    Entropy,
+    /// The box's lock is poisoned, so no ticket is stored or redeemed.
+    #[error("the ticket store's lock is poisoned")]
+    Poisoned,
+}
+
 /// The issued tickets of one server (wmp-transport §4.3.1). A ticket is
 /// minted by one instance and redeemed by whichever instance serves the
 /// stream GET — a deployment behind a load balancer shares the box's
@@ -58,7 +69,12 @@ impl TicketBox {
     /// The entropy: at least 128 bits from the crypto source (§4.3.1);
     /// a source that cannot answer mints no ticket — the route answers
     /// `503`, never a guessable ticket.
-    #[allow(clippy::result_large_err)]
+    ///
+    /// # Errors
+    ///
+    /// [`TicketError::Entropy`] when the source answers nothing, and
+    /// [`TicketError::Poisoned`] when the box cannot store the ticket: a
+    /// ticket the box does not hold is never handed out.
     pub fn issue(
         &self,
         entropy: &wmp_core::sessionservice::EntropyFn,
@@ -66,27 +82,26 @@ impl TicketBox {
         principal_id: &str,
         cursor: &str,
         now: i64,
-    ) -> Option<(String, i64)> {
+    ) -> Result<(String, i64), TicketError> {
         let mut raw = [0u8; 16]; // 128 bits, §4.3.1
         if !entropy(&mut raw) {
-            return None;
+            return Err(TicketError::Entropy);
         }
         let ticket = wmp_core::token::base64url_unpadded(&raw);
         let expires_at = now + MAX_TICKET_TTL_SECS;
-        if let Ok(mut tickets) = self.tickets.lock() {
-            // Drop what expired while issuing.
-            tickets.retain(|_, record| record.expires_at > now);
-            tickets.insert(
-                ticket.clone(),
-                TicketRecord {
-                    session_id: session_id.to_owned(),
-                    principal_id: principal_id.to_owned(),
-                    cursor: cursor.to_owned(),
-                    expires_at,
-                },
-            );
-        }
-        Some((ticket, MAX_TICKET_TTL_SECS))
+        let mut tickets = self.tickets.lock().map_err(|_| TicketError::Poisoned)?;
+        // Drop what expired while issuing.
+        tickets.retain(|_, record| record.expires_at > now);
+        tickets.insert(
+            ticket.clone(),
+            TicketRecord {
+                session_id: session_id.to_owned(),
+                principal_id: principal_id.to_owned(),
+                cursor: cursor.to_owned(),
+                expires_at,
+            },
+        );
+        Ok((ticket, MAX_TICKET_TTL_SECS))
     }
 
     /// Takes a ticket for `session_id` and `principal_id` (wmp-transport
@@ -95,21 +110,29 @@ impl TicketBox {
     /// principal. Answers the cursor it was issued for, or `None` for a
     /// ticket that is expired, used, or bound to another session or
     /// principal (the stream answers `401`).
+    ///
+    /// # Errors
+    ///
+    /// [`TicketError::Poisoned`] when the box cannot be read: the stream
+    /// answers `503`, since the ticket's state is unknown.
     pub fn redeem(
         &self,
         ticket: &str,
         session_id: &str,
         principal_id: &str,
         now: i64,
-    ) -> Option<String> {
-        let mut tickets = self.tickets.lock().ok()?;
-        let record = tickets.remove(ticket)?; // single-use: spent either way
+    ) -> Result<Option<String>, TicketError> {
+        let mut tickets = self.tickets.lock().map_err(|_| TicketError::Poisoned)?;
+        // Single-use: spent either way.
+        let Some(record) = tickets.remove(ticket) else {
+            return Ok(None);
+        };
         if record.expires_at <= now {
-            return None;
+            return Ok(None);
         }
         if record.session_id != session_id || record.principal_id != principal_id {
-            return None;
+            return Ok(None);
         }
-        Some(record.cursor)
+        Ok(Some(record.cursor))
     }
 }

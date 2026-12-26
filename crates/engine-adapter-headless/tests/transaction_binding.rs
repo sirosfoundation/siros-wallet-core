@@ -1,48 +1,63 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
-//! The headless presenter's transaction-data binding (wmp-openid4x
-//! §3.2.5; EC TS12 v1.0.1 §3.6): the KB-JWT the presenter assembles over
-//! a served entry carries the digest the verifier verifies — the
-//! verifier's own hash crate (siros-verifier-core src/sdjwt.rs: sha2
-//! over the raw ASCII bytes, base64url without padding) computes the
-//! expected value, so the composition is checked across the two sides of
-//! the repo boundary — and, under a TS12 rulebook, §3.6's `jti`,
-//! `response_mode` and `amr`. Every refusal is the transaction refusal
-//! (`UNSUPPORTED_TRANSACTION_DATA` → the verifier's
-//! `invalid_transaction_data`): never a presentation that binds nothing,
-//! never a KB the verifier's check would refuse.
+//! Signed requests through the deployment's OpenID4VP flow, sealed store,
+//! AuthZEN consent and WSCD. Check direct_post and DC API responses.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
+use axum::{routing::post, Json, Router};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256, Sha384};
 
-use engine_adapter_headless::host::{parse_amr_factors, HeadlessHost};
-use engine_adapter_headless::store::{SealedStore, StoredRecord};
+use engine_adapter_headless::host::{parse_amr_factors, Amr, HeadlessHost};
+use engine_adapter_headless::policy::ConsentPolicy;
+use engine_adapter_headless::store::{Metadata, SealedStore, StoredRecord};
 use engine_adapter_headless::wscd::Wscd;
 use engine_adapter_headless::JweSeal;
+use engine_adapter_server::{config::Config, ports::SystemClock, EngineServer};
+use engine_core::runtime::{FlowContext, FlowHandler as _};
+use engine_oid4vp::{Oid4vpFlow, PdpTrust};
 use engine_ports::{
-    Host as _, SigningKeyParams, VpParams, VpResult, VpSelection, VpVerifiedRequest,
+    Clock, Host, HttpClient, HttpError, HttpRequest, HttpResponse, SigningKeyParams,
 };
-use siros_transaction_data::{Amr, Factor, Inherence, Knowledge, Possession};
+use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
+use siros_testkit::x509::{certificate, header, point, x5c, Leaf};
+use siros_ts12::AmrMethod;
 use siros_wscd_manager::Algorithm;
+use wmp_core::invitation::MemoryInvitationStore;
+use wmp_core::methods::FlowStartParams;
+use wmp_core::session::{MemorySessionStore, Session};
 
-/// The SCA Attestation query the verifier's TS12 deployment arms (EC
-/// TS12 v1.0.1 §1.2: this version covers SD-JWT VC), with a second
-/// credential query for the refusal fixture.
-fn sca_query(with_other: bool) -> Value {
-    let mut credentials = vec![json!({
-        "id": "pay",
-        "format": "dc+sd-jwt",
-        "meta": {"vct_values": ["https://psd2.standard.org/payment_account"]}
-    })];
-    if with_other {
-        credentials.push(json!({
-            "id": "other",
-            "format": "dc+sd-jwt",
-            "meta": {"vct_values": ["https://psd2.standard.org/payment_account"]}
-        }));
+const AMR: &str = "possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits";
+
+/// The issuer's TS12 metadata (CS-12 §7.2). Only an SCA attestation
+/// carries this category. Other payment accounts may answer ordinary DCQL.
+fn sca_metadata() -> Metadata {
+    // At issuance the response provides this account's payment definition
+    // over the configuration's empty defaults (OpenID4VCI §8.3, §12.2.4).
+    let response = json!({
+        "transaction_data_types": {
+            "urn:eudi:sca:payment:1": {
+                "claims": [
+                    {"path": ["payload","amount"], "display":[{"lang":"en","label":"Amount"}]},
+                    {"path": ["payload","payee","name"], "display":[{"lang":"en","label":"Payee"}]}
+                ],
+                "ui_labels": {"affirmative_action_label":[{"lang":"en","value":"Confirm"}]}
+            }
+        }
+    });
+    Metadata {
+        type_metadata: Some(
+            json!({
+                "vct": SCA_VCT,
+                "category":"urn:eu:europa:ec:eudi:sua:sca"
+            })
+            .to_string(),
+        ),
+        configuration: Some(json!({"transaction_data_types":{}}).to_string()),
+        response: Some(response.to_string()),
+        ..Default::default()
     }
-    json!({ "credentials": credentials })
 }
 
 /// The base64url of `value`'s JSON text — a `transaction_data` entry the
@@ -53,11 +68,11 @@ fn entry(value: Value) -> String {
 
 /// The payment entry of EC TS12 v1.0.1 §4.3.1 — the four §4.2 members,
 /// carrying its `transaction_data_hashes_alg`.
-fn ts12_payment_entry(credential_ids: &[&str]) -> String {
+fn payment(query: &str, alg: Value) -> String {
     entry(json!({
         "type": "urn:eudi:sca:payment:1",
-        "credential_ids": credential_ids,
-        "transaction_data_hashes_alg": ["sha-256"],
+        "credential_ids": [query],
+        "transaction_data_hashes_alg": alg,
         "payload": {
             "transaction_id": "tx-0001",
             "payee": {"name": "Example Shop AB", "id": "SE1234567890"},
@@ -83,20 +98,13 @@ fn owf_payment_entry() -> String {
     }))
 }
 
-/// The host over a fresh store and WSCD holding one SCA-shaped SD-JWT
-/// VC, its TS12 presentations claiming `amr` when the policy parses.
-async fn host(dir: &std::path::Path, amr: Option<Amr>) -> (HeadlessHost, String) {
-    let (host, credential_id, _) = host_with_key(dir, amr, Algorithm::ES256).await;
-    (host, credential_id)
-}
-
-/// [`host`] with a binding key of `algorithm`; also answers the key's
-/// `kid` and public JWK.
-async fn host_with_key(
+async fn holder(
     dir: &std::path::Path,
+    policy: Arc<ConsentPolicy>,
     amr: Option<Amr>,
     algorithm: Algorithm,
-) -> (HeadlessHost, String, (String, Value)) {
+    sca: bool,
+) -> (HeadlessHost, String, Value) {
     let wscd = Arc::new(Wscd::softkey(dir.join("wscd.json")).expect("the wscd"));
     let (kid, holder_public) = wscd
         .generate_key(algorithm)
@@ -110,12 +118,17 @@ async fn host_with_key(
     issuer_key.alg = Some("ES256".to_owned());
     let mut header = jose_rs::header::JoseHeader::new("ES256");
     header.typ = Some("dc+sd-jwt".to_owned());
+    // RFC 9901 §4.2.1: only one of these two disclosures is requested.
+    let iban = URL_SAFE_NO_PAD.encode(br#"["Sl4a9HRsF0fJMb5dUYHbsw","iban","NL91ABNA0417164300"]"#);
+    let account = URL_SAFE_NO_PAD.encode(br#"["qxg8gEL4c3PW9Fg6eX8hTg","balance",12345]"#);
+    let digest = |text: &str| URL_SAFE_NO_PAD.encode(Sha256::digest(text.as_bytes()));
     let payload = json!({
         "iss": "https://psd2.issuer.example",
         "iat": 1_000,
-        "vct": "https://psd2.standard.org/payment_account",
+        "vct": SCA_VCT,
         "cnf": {"jwk": holder_public},
         "_sd_alg": "sha-256",
+        "_sd": [digest(&iban), digest(&account)],
     });
     let mut options = jose_rs::jws::compact::SignOptions::default();
     options.allow_key_reference_headers = false;
@@ -129,236 +142,402 @@ async fn host_with_key(
     let seal = JweSeal::open(&dir.join("store.seal")).expect("the seal");
     let store =
         Arc::new(SealedStore::open(&dir.join("store.json"), Arc::new(seal)).expect("the store"));
-    let record = store
+    store
         .put(StoredRecord {
             id: String::new(),
             format: "dc+sd-jwt".to_owned(),
-            credential: format!("{issuer_jwt}~"),
-            credential_type: "https://psd2.standard.org/payment_account".to_owned(),
+            credential: format!("{issuer_jwt}~{iban}~{account}~"),
+            credential_type: SCA_VCT.to_owned(),
+            metadata: sca.then(sca_metadata).unwrap_or_default(),
             display_name: Some("SCA Attestation".to_owned()),
             binding_kid: kid.clone(),
             stored_at: 0,
         })
         .expect("the record stores");
-    let policy = Arc::new(engine_adapter_headless::policy::ConsentPolicy::new("", ""));
-    let host = HeadlessHost::with_amr(store, wscd, policy, amr);
-    (host, record.id, (kid, holder_public))
+
+    (
+        HeadlessHost::with_amr(
+            store,
+            wscd,
+            policy,
+            amr,
+            engine_ports::Wording {
+                locales: vec!["en".into()],
+                // Exercise the same deployment resources as Dockerfile.headless.
+                sources: vec![
+                    include_str!("../../siros-testkit/locales/cldr/en.mf2").to_owned(),
+                    include_str!("../../../deploy/headless/wallet.mf2").to_owned(),
+                ],
+            },
+        ),
+        kid,
+        holder_public,
+    )
 }
 
-/// The presentation ask over `entries`: the SCA credential answering the
-/// `pay` query, the request as the engine verified it.
-fn ask(entries: &[String], query: Value, credential_id: &str) -> VpParams {
-    VpParams {
-        flow_id: "flow-ts12-present".to_owned(),
-        audience: "x509_hash:Kh5otZVorg9029W8m40wPRa0azxV8f-rA7NNI8_HgVY".to_owned(),
-        nonce: "ts12-nonce-1".to_owned(),
-        selections: vec![VpSelection {
-            credential_query_id: "pay".to_owned(),
-            credential_id: credential_id.to_owned(),
-            disclosed_claims: Vec::new(),
-        }],
-        response_uri: "https://verifier.example/response".to_owned(),
-        verifier_jwk_thumbprint: String::new(),
-        verifier_session_id: String::new(),
-        transaction_data: entries.to_vec(),
-        dcql_query: Some(query),
-        origin: String::new(),
-        verified_request: Some(VpVerifiedRequest {
-            client_id: "x509_hash:Kh5otZVorg9029W8m40wPRa0azxV8f-rA7NNI8_HgVY".to_owned(),
-            client_id_scheme: "x509_hash".to_owned(),
-            response_mode: "direct_post".to_owned(),
-            response_uri: "https://verifier.example/response".to_owned(),
-            signed: true,
-            signature_verification: "verified".to_owned(),
-            request_jwt: None,
+/// The policy's signed-in user completed both factors. Its decision
+/// and evidence are separate inputs to the holder.
+fn authenticated() -> Value {
+    json!({
+        "decision": true,
+        "authentication": {
+            "factors": [
+                {"category":"possession","holder":"remote_wscd"},
+                {"category":"knowledge","method":"pin","length":6}
+            ]
+        }
+    })
+}
+
+/// The policy endpoint exercises ConsentPolicy's actual request and reply.
+async fn policy(mut response: Value, sca: bool, raw: Option<&str>) -> String {
+    let transaction_data = raw.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let app = Router::new().route(
+        "/v1/evaluate",
+        post(move |Json(request): Json<Value>| async move {
+            if request["action"]["name"] == "credential-verifier" {
+                assert_eq!(request["subject"]["id"], SAN);
+                return Json(json!({
+                    "decision": true,
+                    "context": {"verifier_ids":["registry-entry-1"]}
+                }));
+            }
+            assert_eq!(request["action"]["name"], "disclose");
+            // Headless design §5.2. The policy must receive the verifier that
+            // passed trust, and the original transaction strings (§8.4) alongside
+            // the selected disclosures, even when the PDP evaluates both roles.
+            for side in ["subject", "resource"] {
+                let verifier = &request[side]["verifier"];
+                assert_eq!(verifier["id"], SAN);
+                assert_eq!(verifier["client_id"], SAN);
+                assert_eq!(verifier["client_id_scheme"], "x509_san_dns");
+                assert_eq!(verifier["trusted"], true);
+                assert_eq!(
+                    verifier["trust_context"]["verifier_ids"][0],
+                    "registry-entry-1"
+                );
+            }
+            assert_eq!(
+                request["resource"]["transaction_data"],
+                json!(transaction_data)
+            );
+            assert_eq!(request["resource"]["purpose"], "");
+            if sca {
+                let transaction = &request["resource"]["disclosures"][0]["transaction"];
+                assert_eq!(transaction["type"], "urn:eudi:sca:payment:1");
+                assert!(transaction["payment"]["counterparty"]
+                    .to_string()
+                    .contains("Example Shop AB"));
+                assert!(transaction["payment"]["amount"]
+                    .to_string()
+                    .contains("49.99"));
+            }
+            assert_eq!(request["resource"]["claims"], json!([r#"["iban"]"#]));
+            assert!(!request.to_string().contains("NL91ABNA0417164300"));
+            assert!(!request.to_string().contains("balance"));
+            if let Some(evidence) = response.get_mut("authentication") {
+                if evidence.get("completed_at").is_none() {
+                    evidence["completed_at"] = json!(SystemClock.now_unix());
+                }
+            }
+            assert_eq!(request["subject"]["id"], "headless-holder:flow-vp-1");
+            assert_eq!(request["resource"]["id"], request["subject"]["id"]);
+            Json(response)
         }),
-        response_encryption: None,
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("policy endpoint");
+    });
+    url
+}
+
+struct Run {
+    verifier: Arc<Verifier>,
+    result: Value,
+    holder_key: Value,
+}
+
+impl Run {
+    /// RFC 9901 §7.3, RFC 7515 §5.2: verify the KB signature using
+    /// the binding key before checking the claims the verifier receives.
+    fn verified_kb(&self, algorithm: &str) -> Value {
+        assert_eq!(self.result["presented"], true, "{}", self.result);
+        let (token, audience) =
+            if let Some(token) = self.result.pointer("/dc_api_response/vp_token") {
+                (token.clone(), format!("origin:{ORIGIN}"))
+            } else {
+                assert_eq!(
+                    self.verifier.requested(),
+                    [format!("GET {REQUEST_URI}"), format!("POST {RESPONSE_URI}")]
+                );
+                let posted = self.verifier.posted();
+                let [form] = posted.as_slice() else {
+                    panic!("§8.2: one POST, got {posted:?}")
+                };
+                let token = &form
+                    .iter()
+                    .find(|(name, _)| name == "vp_token")
+                    .expect("§8.2: vp_token")
+                    .1;
+                (
+                    serde_json::from_str(token).expect("§8.1: JSON"),
+                    SAN.to_owned(),
+                )
+            };
+        let vp = token["pay"][0].as_str().expect("the query's presentation");
+        let (presentation, kb) = vp.rsplit_once('~').expect("the KB-JWT last");
+        let decode = |part: &str| -> Value {
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).expect("base64url")).expect("JSON")
+        };
+        let (issuer, disclosure) = presentation
+            .split_once('~')
+            .expect("one requested disclosure");
+        assert_eq!(decode(disclosure)[1], "iban");
+        let jwt = decode(issuer.split('.').nth(1).expect("issuer payload"));
+        assert_eq!(jwt["cnf"]["jwk"], self.holder_key);
+        let jwk: jose_rs::jwk::Jwk =
+            serde_json::from_value(self.holder_key.clone()).expect("the holder JWK");
+        jose_rs::jws::compact::verify_with_jwk(&jwk, kb).expect("valid KB signature");
+        assert_eq!(
+            decode(kb.split('.').next().expect("header"))["alg"],
+            algorithm
+        );
+        let claims = decode(kb.split('.').nth(1).expect("claims"));
+        assert_eq!(
+            claims["sd_hash"],
+            URL_SAFE_NO_PAD.encode(Sha256::digest(format!("{presentation}~").as_bytes()))
+        );
+        assert_eq!(claims["aud"], audience);
+        assert_eq!(claims["nonce"], NONCE);
+        claims
     }
 }
 
-/// The KB-JWT claims of the presented token: the segment after the last
-/// `~`, decoded — the verifier's `split` reads the same segment
-/// (siros-verifier-core src/sdjwt.rs).
-fn kb_claims(vp: &VpResult) -> Value {
-    let kb = vp.vp_token.rsplit('~').next().unwrap_or_default();
-    let payload = kb.split('.').nth(1).unwrap_or_default();
-    let decoded = jose_rs::base64url::decode(payload).expect("the KB payload decodes");
-    serde_json::from_slice(&decoded).expect("the KB claims are JSON")
-}
-
-/// The digest the verifier expects for a served entry (siros-verifier-core
-/// src/sdjwt.rs, `td_hash`: sha2 over the raw ASCII bytes, base64url
-/// without padding) — the verifier's own hash crate, not the wallet's.
-fn verifier_digest(raw: &str) -> String {
-    use sha2::Digest as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(raw.as_bytes()))
-}
-
-/// The KB of a TS12 presentation carries the served entry's digest — the
-/// digest the verifier computes by its own crate — and §3.6's claims:
-/// the alg the entry carried (B.3.3.1), a fresh string `jti`
-/// (the Authentication Code), the request's `response_mode`, and the
-/// standing policy's `amr` factors, one `{category: method}` object per
-/// factor (EC TS12 v1.0.1 §3.6; wmp-openid4x §3.2.5 requirement 1).
-#[tokio::test]
-async fn a_ts12_entry_binds_its_digest_and_the_section_3_6_claims() {
+async fn run(
+    raw: Option<&str>,
+    sca: bool,
+    amr: &str,
+    response: Value,
+    algorithm: Algorithm,
+) -> Run {
+    let verifier = Arc::new(Verifier {
+        object: request_object(raw),
+        requests: Mutex::default(),
+    });
     let dir = tempfile::tempdir().expect("a temp dir");
-    let amr = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
-        .expect("the standing policy parses");
-    let (host, credential_id) = host(dir.path(), amr).await;
-    let entries = vec![ts12_payment_entry(&["pay"])];
-    let vp = host
-        .request_vp(ask(&entries, sca_query(false), &credential_id))
-        .await
-        .expect("the TS12 presentation signs");
-    assert_eq!(vp.refusal, None, "the binding succeeds");
+    let pdp_url = policy(response, sca, raw).await;
+    let (host, _, holder_key) = holder(
+        dir.path(),
+        Arc::new(ConsentPolicy::new(&pdp_url, "")),
+        parse_amr_factors(amr).expect("valid policy"),
+        algorithm,
+        sca,
+    )
+    .await;
+    let server = EngineServer::with_stores_and_host(
+        Config {
+            pdp_url,
+            ..Default::default()
+        },
+        Arc::new(MemorySessionStore::new()),
+        Arc::new(MemoryInvitationStore::new()),
+        Arc::new(host),
+    );
+    let session = Session {
+        id: "session".to_owned(),
+        capabilities: serde_json::from_str(r#"{"flows":{}}"#).expect("flow capability"),
+        ..Default::default()
+    };
+    let request_context = wmp_core::context::RequestContext {
+        session: Some(session.clone()),
+        ..Default::default()
+    };
 
-    let kb = kb_claims(&vp);
-    assert_eq!(
-        kb["transaction_data_hashes"],
-        json!([verifier_digest(&entries[0])]),
-        "the digest of the raw entry, the verifier's own computation"
-    );
-    assert_eq!(
-        kb["transaction_data_hashes_alg"], "sha-256",
-        "the entry carried its hashes_alg (EC TS12 §4.2; B.3.3.1 repeats it)"
-    );
-    let jti = kb["jti"].as_str().unwrap_or_default();
-    assert!(!jti.is_empty(), "a fresh jti — the Authentication Code");
-    assert_eq!(kb["response_mode"], "direct_post", "the request's own mode");
-    let amr = kb["amr"].as_array().expect("the amr factors");
-    assert!(amr.len() >= 2, "two factors (EC TS12 §3.6)");
-    let categories: Vec<&str> = amr
-        .iter()
-        .filter_map(|factor| {
-            let object = factor.as_object()?;
-            if object.len() != 1 {
-                return None;
-            }
-            object.keys().next().map(String::as_str)
-        })
-        .collect();
-    assert_eq!(
-        categories.len(),
-        amr.len(),
-        "each amr entry is one {{category: method}} object: {amr:?}"
-    );
-    assert!(
-        categories[0] != categories[1],
-        "two different authentication categories (PSD2)"
-    );
+    let invocation = if raw.is_none() {
+        json!({"origin":ORIGIN,"protocol":"openid4vp-v1-signed","data":{"request":verifier.object}})
+    } else {
+        json!({"client_id": SAN, "request_uri": REQUEST_URI})
+    };
+    let start = FlowStartParams {
+        wmp: wmp_core::types::Metadata {
+            session_id: session.id.clone(),
+            ..Default::default()
+        },
+        flow_id: "flow-vp-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        params: Some(serde_json::value::to_raw_value(&invocation).expect("start params")),
+        timeout: None,
+    };
+
+    if raw.is_none() {
+        // The signed Digital Credentials API path uses exactly the handler
+        // registered by the deployed holder, including its policy and runtime.
+        server
+            .runtime
+            .start_flow(&request_context, &start)
+            .await
+            .expect("server flow");
+    } else {
+        // For direct_post by URI, substitute only the verifier's HTTP port.
+        let ctx = FlowContext {
+            flow_id: start.flow_id.clone(),
+            flow_type: start.flow_type.clone(),
+            session: Some(session.clone()),
+            request_context,
+            events: server.peer.clone(),
+            ports: Arc::new(engine_core::Ports {
+                http: verifier.clone(),
+                ..server.runtime.ports().as_ref().clone()
+            }),
+        };
+        Oid4vpFlow::new(Some(Arc::new(PdpTrust)))
+            .start_flow(&ctx, &start)
+            .await
+            .expect("flow runs");
+    }
+    let result = server
+        .outbox
+        .replay(&session.id, 0)
+        .expect("outbox")
+        .into_iter()
+        .map(|event| serde_json::from_slice::<Value>(&event.data).expect("event"))
+        .find(|message| message["method"] == "wmp.flow.complete")
+        .expect("flow completion")["params"]["result"]
+        .clone();
+    Run {
+        verifier,
+        result,
+        holder_key,
+    }
 }
 
-/// The generic rulebook binds the digest and nothing else: an
-/// `owf_payment_initiation` entry — not a TS12 type — puts its hash in
-/// the KB, names no alg (the entry carried none: B.3.3.1's default
-/// governs), and claims none of §3.6's TS12 members.
+/// EC TS12 §3.6 and CS-12 §8.1. Compare both algorithm spellings and
+/// digest sizes against an independent hash of the exact request bytes.
+#[tokio::test]
+async fn the_headless_server_binds_the_original_payment_and_authenticated_factors() {
+    for alg in ["sha-256", "sha-384"] {
+        let raw = payment(
+            "pay",
+            if alg == "sha-384" {
+                json!(alg)
+            } else {
+                json!([alg])
+            },
+        );
+        let result = run(Some(&raw), true, AMR, authenticated(), Algorithm::ES256).await;
+        let kb = result.verified_kb("ES256");
+        let expected = if alg == "sha-384" {
+            URL_SAFE_NO_PAD.encode(Sha384::digest(raw.as_bytes()))
+        } else {
+            URL_SAFE_NO_PAD.encode(Sha256::digest(raw.as_bytes()))
+        };
+        assert_eq!(kb["transaction_data_hashes"], json!([expected]));
+        assert_eq!(kb["transaction_data_hashes_alg"], alg);
+        assert!(!kb["jti"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(kb["response_mode"], "direct_post");
+        assert_eq!(
+            kb["amr"],
+            json!([{"possession":"key_in_remote_wscd"},{"knowledge":"pin_6_or_more_digits"}])
+        );
+    }
+}
+
+/// OpenID4VP §8.4 and B.3.3.1. With no per-entry algorithm the default
+/// SHA-256 governs. Only a TS12 transaction adds its §3.6 claims.
 #[tokio::test]
 async fn a_generic_entry_binds_its_digest_only() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let amr = parse_amr_factors("inherence:face_device,possession:other")
-        .expect("the standing policy parses");
-    let (host, credential_id) = host(dir.path(), amr).await;
-    let entries = vec![owf_payment_entry()];
-    let vp = host
-        .request_vp(ask(&entries, sca_query(false), &credential_id))
-        .await
-        .expect("the presentation signs");
-
-    let kb = kb_claims(&vp);
+    let raw = owf_payment_entry();
+    let result = run(
+        Some(&raw),
+        false,
+        "",
+        json!({"decision":true}),
+        Algorithm::ES256,
+    )
+    .await;
+    let kb = result.verified_kb("ES256");
     assert_eq!(
         kb["transaction_data_hashes"],
-        json!([verifier_digest(&entries[0])]),
-        "the digest of the raw entry"
+        json!([URL_SAFE_NO_PAD.encode(Sha256::digest(raw.as_bytes()))])
     );
-    assert!(
-        kb.get("transaction_data_hashes_alg").is_none(),
-        "no per-entry alg, no claim (B.3.3.1)"
-    );
-    assert!(
-        kb.get("jti").is_none(),
-        "the generic rulebook claims no jti"
-    );
-    assert!(
-        kb.get("response_mode").is_none(),
-        "the generic rulebook claims no response_mode"
-    );
-    assert!(
-        kb.get("amr").is_none(),
-        "the generic rulebook claims no amr"
-    );
+    for claim in ["transaction_data_hashes_alg", "jti", "response_mode", "amr"] {
+        assert!(kb.get(claim).is_none(), "{claim}");
+    }
 }
 
-/// An ask without transaction data produces the standard KB, unchanged:
-/// the four RFC 9901 §4.3 claims and nothing else — the composition
-/// holds both ways of §3.2.5's premise (a request that served nothing is
-/// answered without the hashes, which the verifier's own check demands).
+/// RFC 9901 §4.3. An ordinary presentation keeps the standard KB claims,
+/// including for a key other than ES256.
 #[tokio::test]
-async fn a_present_without_transaction_data_keeps_the_standard_kb() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let amr = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
-        .expect("the standing policy parses");
-    let (host, credential_id) = host(dir.path(), amr).await;
-    let vp = host
-        .request_vp(ask(&[], sca_query(false), &credential_id))
-        .await
-        .expect("the presentation signs");
-    assert_eq!(vp.refusal, None);
-
-    let kb = kb_claims(&vp);
-    let object = kb.as_object().expect("the KB claims are an object");
-    let mut names: Vec<&str> = object.keys().map(String::as_str).collect();
+async fn an_es384_binding_key_signs_the_standard_kb_without_transaction_data() {
+    let result = run(None, false, "", json!({"decision":true}), Algorithm::ES384).await;
+    let kb = result.verified_kb("ES384");
+    let mut names: Vec<_> = kb
+        .as_object()
+        .expect("claims")
+        .keys()
+        .map(String::as_str)
+        .collect();
     names.sort_unstable();
-    assert_eq!(
-        names,
-        ["aud", "iat", "nonce", "sd_hash"],
-        "exactly the standard claims (RFC 9901 §4.3)"
-    );
+    assert_eq!(names, ["aud", "iat", "nonce", "sd_hash"]);
 }
 
-/// A TS12 presentation without a standing amr policy refuses
-/// (fail-closed): the holder claims no factor it cannot back, the
-/// refusal is the allowlisted `UNSUPPORTED_TRANSACTION_DATA` — the
-/// verifier is answered `invalid_transaction_data` — and no presentation
-/// that binds nothing crosses (wmp-openid4x §2.3, requirement 3).
+/// Neither a standing configuration nor a permit by itself demonstrates
+/// two applied factors (EC TS12 §3.6).
 #[tokio::test]
-async fn a_ts12_present_without_a_configured_amr_refuses() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let (host, credential_id) = host(dir.path(), None).await;
-    let entries = vec![ts12_payment_entry(&["pay"])];
-    let vp = host
-        .request_vp(ask(&entries, sca_query(false), &credential_id))
-        .await
-        .expect("the refusal answers, not a transport fault");
-    assert_eq!(
-        vp.refusal,
-        Some(engine_ports::SignRefusal::unsupported_transaction_data()),
-        "the transaction refusal, never a partial presentation"
-    );
-    assert!(vp.vp_token.is_empty(), "nothing is presented");
+async fn a_ts12_present_requires_consent_and_the_configured_authentication() {
+    let raw = payment("pay", json!(["sha-256"]));
+    let mut stale = authenticated();
+    stale["authentication"]["completed_at"] = json!(1);
+    for (amr, response) in [
+        (AMR, stale),
+        ("", authenticated()),
+        (AMR, json!({"decision":true})),
+        (AMR, json!({"decision":false})),
+        ("inherence:face_device,possession:other", authenticated()),
+    ] {
+        let result = run(Some(&raw), true, amr, response, Algorithm::ES256).await;
+        assert_eq!(
+            result.result["reason"], "access_denied",
+            "{}",
+            result.result
+        );
+        assert!(result
+            .verifier
+            .posted()
+            .iter()
+            .flatten()
+            .all(|(name, _)| name != "vp_token"));
+    }
 }
 
-/// An entry the presented credential does not take refuses: the served
-/// entry names another query, so the presented credential would bind
-/// nothing — a KB the verifier's own check refuses (it demands the
-/// hashes of what it served) — and the presenter never builds it.
+/// The WMP hash_alg_string fixture is a hash vector. It omits the
+/// payee that PaSO Payment §1 requires. A digest match must never
+/// authorize a missing counterparty or an entry naming another query.
 #[tokio::test]
-async fn an_entry_the_presented_credential_does_not_take_refuses() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let amr = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
-        .expect("the standing policy parses");
-    let (host, credential_id) = host(dir.path(), amr).await;
-    let entries = vec![ts12_payment_entry(&["other"])];
-    let vp = host
-        .request_vp(ask(&entries, sca_query(true), &credential_id))
-        .await
-        .expect("the refusal answers, not a transport fault");
+async fn the_payment_requires_a_payee_a_matching_query_and_an_sca_attestation() {
+    use siros_openid4vp::hash::{HashAlgorithm as _, Sha2};
+    let case = wmp_case("hash_alg_string");
+    let raw = case["raw"].as_str().expect("the case's raw entry");
     assert_eq!(
-        vp.refusal,
-        Some(engine_ports::SignRefusal::unsupported_transaction_data()),
-        "no KB without the binding crosses"
+        URL_SAFE_NO_PAD.encode(Sha2::Sha384.digest(raw.as_bytes())),
+        case["hashes"]["sha-384"]
     );
-    assert!(vp.vp_token.is_empty(), "nothing is presented");
+    for (entry, sca) in [
+        (raw.to_owned(), true),
+        (payment("other", json!(["sha-256"])), true),
+        (payment("pay", json!(["sha-256"])), false),
+    ] {
+        let result = run(Some(&entry), sca, AMR, authenticated(), Algorithm::ES256).await;
+        assert_eq!(result.result["refused"], true, "{}", result.result);
+        assert!(
+            result.verifier.posted().is_empty(),
+            "no End-User act to release a reply"
+        );
+    }
 }
 
 /// The standing amr policy's configuration text (EC TS12 v1.0.1 §3.6)
@@ -366,15 +545,12 @@ async fn an_entry_the_presented_credential_does_not_take_refuses() {
 /// the unconfigured empty text, and every refusal.
 #[test]
 fn the_standing_amr_policy_parses_at_load() {
-    let policy = parse_amr_factors("possession:key_in_remote_wscd,knowledge:pin_6_or_more_digits")
+    let policy = parse_amr_factors(AMR)
         .expect("the policy parses")
         .expect("configured");
     assert_eq!(
         policy.factors(),
-        &[
-            Factor::Possession(Possession::KeyInRemoteWscd),
-            Factor::Knowledge(Knowledge::Pin6OrMoreDigits),
-        ],
+        &[AmrMethod::KeyInRemoteWscd, AmrMethod::Pin6OrMoreDigits],
         "the factors in the text's order"
     );
     assert_eq!(
@@ -407,33 +583,8 @@ fn the_standing_amr_policy_parses_at_load() {
         .expect("configured");
     assert_eq!(
         inherence.factors(),
-        &[
-            Factor::Inherence(Inherence::FaceDevice),
-            Factor::Knowledge(Knowledge::Other),
-        ],
+        &[AmrMethod::FaceDevice, AmrMethod::OtherKnowledge],
     );
-}
-
-/// The KB-JWT is signed in the binding key's own algorithm: an ES384 key
-/// gives an `ES384` header and a signature that verifies under its P-384
-/// JWK.
-#[tokio::test]
-async fn an_es384_binding_key_signs_an_es384_kb_jwt() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let (host, credential_id, (_, holder_public)) =
-        host_with_key(dir.path(), None, Algorithm::ES384).await;
-    let vp = host
-        .request_vp(ask(&[], sca_query(false), &credential_id))
-        .await
-        .expect("the presentation signs");
-    assert_eq!(vp.refusal, None);
-    let kb = vp.vp_token.rsplit('~').next().unwrap_or_default();
-    let header = jose_rs::base64url::decode(kb.split('.').next().unwrap_or_default())
-        .expect("the KB header decodes");
-    let header: Value = serde_json::from_slice(&header).expect("the KB header is JSON");
-    assert_eq!(header["alg"], "ES384");
-    let jwk: jose_rs::jwk::Jwk = serde_json::from_value(holder_public).expect("the holder JWK");
-    jose_rs::jws::compact::verify_with_jwk(&jwk, kb).expect("the KB verifies under the P-384 key");
 }
 
 fn signing_key_ask(kid: &str, algorithm: &str) -> SigningKeyParams {
@@ -452,7 +603,14 @@ fn signing_key_ask(kid: &str, algorithm: &str) -> SigningKeyParams {
 #[tokio::test]
 async fn the_signing_key_answers_only_its_own_algorithm() {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let (host, _, (kid, holder_public)) = host_with_key(dir.path(), None, Algorithm::ES384).await;
+    let (host, kid, holder_public) = holder(
+        dir.path(),
+        Arc::new(ConsentPolicy::new("", "")),
+        None,
+        Algorithm::ES384,
+        false,
+    )
+    .await;
     let answer = host
         .request_signing_key(signing_key_ask(&kid, "ES384"))
         .await
@@ -467,4 +625,127 @@ async fn the_signing_key_answers_only_its_own_algorithm() {
             "an {refused} ask for an ES384 key is refused"
         );
     }
+}
+
+/// The type of the SCA attestation that the `pay` query names.
+const SCA_VCT: &str = "https://psd2.standard.org/payment_account";
+/// The test Verifier: its DNS name, its Client Identifier (B.3.6), its endpoints, `state` and
+/// `nonce`.
+const ORIGIN: &str = "https://client.example.org";
+const DNS: &str = "client.example.org";
+const SAN: &str = "x509_san_dns:client.example.org";
+const REQUEST_URI: &str = "https://client.example.org/request/1";
+const RESPONSE_URI: &str = "https://client.example.org/post";
+const STATE: &str = "eyJhb-6-sVA";
+const NONCE: &str = "n-0S6_WzA2Mj";
+
+/// The case `name` of the WMP repository's `openid4x/transaction-data-hashes.json`, read under
+/// `WMP_VECTORS_DIR`, else under the sibling checkout.
+fn wmp_case(name: &str) -> Value {
+    let dir = match std::env::var_os("WMP_VECTORS_DIR") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../wmp/vectors"),
+    };
+    let path = dir.join("openid4x/transaction-data-hashes.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "{}: {err}: checkout the wmp repository as a sibling, or set WMP_VECTORS_DIR",
+            path.display()
+        )
+    });
+    let file: Value =
+        serde_json::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let named: Vec<&Value> = file["vectors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}: no vectors array", path.display()))
+        .iter()
+        .filter(|case| case["name"] == name)
+        .collect();
+    let [case] = named.as_slice() else {
+        panic!("{}: {} cases named {name}", path.display(), named.len());
+    };
+    (*case).clone()
+}
+
+/// The test Verifier's HTTP: each answer by URL, each request kept.
+struct Verifier {
+    object: String,
+    requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl Verifier {
+    /// Each request's method and URL, in order.
+    fn requested(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url))
+            .collect()
+    }
+
+    /// The forms posted to the Response URI.
+    fn posted(&self) -> Vec<Vec<(String, String)>> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .filter(|request| request.method == "POST" && request.url == RESPONSE_URI)
+            .map(|request| serde_urlencoded::from_bytes(&request.body).expect("a form"))
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpClient for Verifier {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let (media, body) = match (request.method.as_str(), request.url.as_str()) {
+            ("GET", REQUEST_URI) => (
+                "application/oauth-authz-req+jwt",
+                self.object.as_bytes().to_vec(),
+            ),
+            ("POST", RESPONSE_URI) => ("application/json", b"{}".to_vec()),
+            _ => panic!("unexpected fetch to {}", request.url),
+        };
+        self.requests.lock().expect("requests").push(request);
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_owned(), media.to_owned())],
+            body,
+        })
+    }
+}
+
+/// Signed Request Object (OpenID4VP §5.10 and Appendix A.3).
+fn request_object(raw: Option<&str>) -> String {
+    let leaf = certificate(&Leaf {
+        subject: DNS,
+        point: point(VERIFIER_SECRET.octets()).expect("a point"),
+        dns: &[DNS],
+        uris: &[],
+    })
+    .expect("the root signs");
+
+    let mut payload = json!({
+        "client_id":SAN, "response_type":"vp_token", "nonce":NONCE,
+        "dcql_query":{"credentials":[{
+            "id":"pay", "format":"dc+sd-jwt", "meta":{"vct_values":[SCA_VCT]},
+            "claims":[{"path":["iban"]}]
+        }]}
+    });
+    if let Some(raw) = raw {
+        payload["transaction_data"] = json!([raw]);
+        payload["response_uri"] = json!(RESPONSE_URI);
+        payload["response_mode"] = json!("direct_post");
+        payload["state"] = json!(STATE);
+    } else {
+        payload["response_mode"] = json!("dc_api");
+        payload["expected_origins"] = json!([ORIGIN]);
+    }
+    compact_jws(
+        &VERIFIER_SECRET,
+        &header(&x5c(&leaf).expect("the chain")),
+        &payload.to_string(),
+    )
+    .expect("signs")
 }

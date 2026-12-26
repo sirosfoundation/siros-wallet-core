@@ -5,6 +5,7 @@ use engine_ports::{FetchPurpose, Host, HttpClient, HttpError, HttpRequest, Redir
 use serde::{Deserialize, Serialize};
 
 use super::types::AsMetadata;
+use super::wire::{url_encode, ErrorCode, SigningInput};
 
 /// The maximum size of a token endpoint response: 1 MiB.
 const MAX_TOKEN_BYTES: usize = 1 << 20;
@@ -45,6 +46,9 @@ pub struct TokenResponse {
 /// Why the token exchange refused.
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
+    /// The authorization server and wallet cannot agree on a DPoP algorithm.
+    #[error(transparent)]
+    Algorithm(#[from] super::key_algorithm::KeyAlgorithmError),
     /// No token endpoint was resolvable (the AS metadata had none and the
     /// guess was not attempted).
     #[error("oid4vci: no token endpoint")]
@@ -52,6 +56,9 @@ pub enum TokenError {
     /// The host declined to provide the tx_code.
     #[error("oid4vci: tx_code declined")]
     TxCodeDeclined,
+    /// The required code was unavailable or did not match the reviewed prompt.
+    #[error("oid4vci: transaction code unavailable or malformed")]
+    InvalidTxCode,
     /// The token endpoint answered a non-200.
     #[error("oid4vci: token endpoint answered {0}: {1}")]
     Status(u16, String),
@@ -76,7 +83,7 @@ pub enum TokenError {
 /// DPoP binding, and the entropy and time the proofs carry.
 #[derive(Clone)]
 pub struct TokenExchangeContext<'a> {
-    /// The flow the exchange belongs to (the attestation ask).
+    /// The flow the exchange belongs to, which the attestation and transaction-code asks name.
     pub flow_id: &'a str,
     /// The device DPoP key to sign with, when the flow names one — a
     /// renewal reuses the key its refresh_token was bound to at
@@ -124,17 +131,30 @@ pub async fn exchange_pre_authorized_code(
     host: &dyn Host,
     as_metadata: &AsMetadata,
     pre_authorized_code: &str,
-    tx_code_required: bool,
+    prompt: Option<&engine_ports::TxCodePrompt>,
     exchange: &TokenExchangeContext<'_>,
 ) -> Result<TokenResponse, TokenError> {
     // Ask the host for the tx_code when the grant requires it — once,
     // not per attempt.
-    let tx_code = if tx_code_required {
-        host.request_tx_code("oid4vci-token")
+    let tx_code = if let Some(prompt) = prompt {
+        let answer = host
+            .request_tx_code(exchange.flow_id)
             .await
-            .map_err(|_| TokenError::TxCodeDeclined)?
+            .map_err(|error| match error {
+                engine_ports::HostError::Declined => TokenError::TxCodeDeclined,
+                _ => TokenError::InvalidTxCode,
+            })?;
+        if answer.is_empty()
+            || prompt
+                .length
+                .is_some_and(|n| answer.chars().count() != n as usize)
+            || (prompt.input_mode == "numeric" && !answer.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(TokenError::InvalidTxCode);
+        }
+        Some(answer)
     } else {
-        String::new()
+        None
     };
 
     if as_metadata.token_endpoint.is_empty() {
@@ -148,7 +168,7 @@ pub async fn exchange_pre_authorized_code(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code&pre-authorized_code={}",
         url_encode(pre_authorized_code),
     );
-    if !tx_code.is_empty() {
+    if let Some(tx_code) = tx_code {
         form.push_str(&format!("&tx_code={}", url_encode(&tx_code)));
     }
     if !exchange.client_id.is_empty() {
@@ -205,7 +225,7 @@ async fn token_exchange_loop(
     // whole loop: the DPoP algorithms the client-held proof may use
     // (RFC 9449 §5.1) and the client-attestation PoP algorithms
     // (`client_attestation_pop_signing_alg_values_supported`).
-    let dpop_algorithms = exchange.key_preference.dpop_algorithms(as_metadata);
+    let dpop_algorithms = exchange.key_preference.dpop_algorithms(as_metadata)?;
     let attestation_algorithms = exchange
         .key_preference
         .attestation_pop_algorithms(as_metadata);
@@ -215,7 +235,7 @@ async fn token_exchange_loop(
         &as_metadata.issuer,
         exchange.client_id,
         "",
-        &attestation_algorithms,
+        attestation_algorithms.as_deref(),
     )
     .await;
     let mut dpop_nonce: Option<String> = None;
@@ -318,8 +338,11 @@ async fn token_exchange_loop(
 
         // The attestation challenge demand: resolve the fresh
         // challenge and re-ask the host for a PoP bound to it.
-        if super::attestation::is_attestation_challenge_error(response.status, &response.body)
-            && attempt < 2
+        let error = ErrorCode::from_body(&response.body);
+        if attempt < 2
+            && error
+                .as_ref()
+                .is_some_and(|code| code.attestation_challenge(response.status))
         {
             if let Some(challenge) =
                 super::attestation::resolve_challenge(http, as_metadata, &response.headers).await
@@ -330,48 +353,24 @@ async fn token_exchange_loop(
                     &as_metadata.issuer,
                     exchange.client_id,
                     &challenge,
-                    &attestation_algorithms,
+                    attestation_algorithms.as_deref(),
                 )
                 .await;
                 continue;
             }
         }
 
-        // The safe error code only: no raw body in the error.
-        let error_code = response
-            .body
-            .split(|&b| b == b'"')
-            .nth(3)
-            .map(|s| String::from_utf8_lossy(s).to_string())
-            .unwrap_or_default();
         return Err(TokenError::Status(
             response.status,
-            if error_code.is_empty() {
-                "unknown".to_owned()
-            } else {
-                error_code
-            },
+            error
+                .map(ErrorCode::into_string)
+                .unwrap_or_else(|| "unknown".to_owned()),
         ));
     }
 
     Err(TokenError::Fetch(
         "token exchange attempts exhausted".to_owned(),
     ))
-}
-
-/// Minimal URL form-encoding for the grant params.
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// The conventional key id the client assertion asks the host to sign
@@ -414,7 +413,7 @@ pub(super) async fn build_client_assertion(
         "exp": now + 300,
         "jti": jti,
     });
-    let tbs = format!("{}.{}", base64url_json(&header), base64url_json(&payload),);
+    let input = SigningInput::new(&header, &payload).ok()?;
     let kid = exchange
         .client_key_kid
         .unwrap_or(CLIENT_AUTH_KEY_ID)
@@ -426,7 +425,8 @@ pub(super) async fn build_client_assertion(
             // Option member).
             credential_configuration_id: None,
             flow_id: exchange.flow_id.to_owned(),
-            to_sign: tbs.as_bytes().to_vec(),
+            purpose: engine_ports::SignPurpose::ClientAssertion,
+            to_sign: input.to_sign(),
             key_id: Some(kid),
             algorithm: algorithm.to_owned(),
         })
@@ -434,48 +434,5 @@ pub(super) async fn build_client_assertion(
     else {
         return None;
     };
-    // The signature as base64url — the JOSE wire form (the shared
-    // helper; a hand-rolled tail-chunk loop once emitted three chars
-    // for a one-byte tail, and the 64-byte ES256 signature arrived as
-    // a bogus 65-byte value the suite rightly refused).
-    Some(format!("{tbs}.{}", base64url(&sign.signature)))
-}
-
-/// Minimal base64url encoding of a JSON value — the JOSE wire form.
-fn base64url_json(value: &serde_json::Value) -> String {
-    base64url(value.to_string().as_bytes())
-}
-
-/// Minimal base64url encoding of bytes.
-fn base64url(bytes: &[u8]) -> String {
-    fn six_to_char(v: u8) -> char {
-        // The base64url character for a 6-bit value: A-Z, a-z, 0-9, -, _.
-        if v < 26 {
-            (b'A' + v) as char
-        } else if v < 52 {
-            (b'a' + (v - 26)) as char
-        } else if v < 62 {
-            (b'0' + (v - 52)) as char
-        } else if v == 62 {
-            '-'
-        } else {
-            '_'
-        }
-    }
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk.first().copied().unwrap_or_default();
-        let b1 = chunk.get(1).copied().unwrap_or_default();
-        let b2 = chunk.get(2).copied().unwrap_or_default();
-        let n = ((u32::from(b0)) << 16) | ((u32::from(b1)) << 8) | u32::from(b2);
-        out.push(six_to_char(((n >> 18) & 0x3f) as u8));
-        out.push(six_to_char(((n >> 12) & 0x3f) as u8));
-        if chunk.len() > 1 {
-            out.push(six_to_char(((n >> 6) & 0x3f) as u8));
-        }
-        if chunk.len() > 2 {
-            out.push(six_to_char((n & 0x3f) as u8));
-        }
-    }
-    out
+    Some(input.finish(sign))
 }

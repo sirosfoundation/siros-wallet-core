@@ -242,14 +242,13 @@ impl TokenValidator {
                 ..ValidatedToken::default()
             });
         }
-        // Peek at the header for the algorithm without verifying.
-        let header: serde_json::Value = peek_header(raw_token).ok_or(TokenError::Parse)?;
-        let alg = header
-            .get("alg")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-
-        if !matches!(alg, "ES256" | "ES384" | "EdDSA") {
+        // RFC 8725 §3.1. Reject unsupported algorithms before any network
+        // access. The same allowlist governs signature verification.
+        use jose_rs::JwsAlgorithm::{EdDSA, ES256, ES384};
+        let allowed = [ES256, ES384, EdDSA];
+        let header =
+            jose_rs::jws::compact::decode_header(raw_token).map_err(|_| TokenError::Parse)?;
+        if !allowed.iter().any(|alg| alg.as_str() == header.alg) {
             return Err(TokenError::UnsupportedAlgorithm);
         }
 
@@ -262,11 +261,7 @@ impl TokenValidator {
         // algorithms and pins the issuer.
         let mut validation = jose_rs::jwt::Validation::new()
             .with_issuer(&self.issuer)
-            .with_allowed_algorithms(vec![
-                jose_rs::JwsAlgorithm::ES256,
-                jose_rs::JwsAlgorithm::ES384,
-                jose_rs::JwsAlgorithm::EdDSA,
-            ]);
+            .with_allowed_algorithms(allowed.to_vec());
         // The accepted audiences, when any are configured: jose-rs's
         // `audience` is one required value, so the first configured
         // audience pins it (the engine's own single-audience default);
@@ -342,45 +337,6 @@ impl TokenValidator {
             cnf_jkt,
         })
     }
-}
-
-/// Peeks at a JWT's header without verifying: the first segment,
-/// base64url-decoded.
-fn peek_header(raw_token: &str) -> Option<serde_json::Value> {
-    let header_b64 = raw_token.split('.').next()?;
-    let header_bytes = base64url_decode(header_b64)?;
-    serde_json::from_slice(&header_bytes).ok()
-}
-
-/// Minimal base64url decoding (RFC 4648 §5, without padding).
-fn base64url_decode(encoded: &str) -> Option<Vec<u8>> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = encoded.as_bytes();
-    if bytes.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in bytes {
-        let v = value(b)?;
-        buffer = (buffer << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
 }
 
 // ─── The #319 lifecycle gate ──────────────────────────────────────────────────

@@ -9,6 +9,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -32,6 +34,16 @@ type ApiError = (axum::http::StatusCode, String);
 
 fn internal(text: String) -> ApiError {
     (axum::http::StatusCode::INTERNAL_SERVER_ERROR, text)
+}
+
+/// The system clock in unix seconds. A clock that reads before the epoch, or beyond `i64`,
+/// answers the internal error.
+fn unix_now() -> Result<i64, ApiError> {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| internal(format!("the system clock reads before the epoch: {e}")))?;
+    i64::try_from(since.as_secs())
+        .map_err(|e| internal(format!("the system clock reads beyond i64 seconds: {e}")))
 }
 
 /// The shared state the routes see.
@@ -155,7 +167,7 @@ async fn sign(
     State(api): State<Api>,
     Json(body): Json<Sign>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let data = siros_codec::base64url::decode(&body.data).map_err(|e| {
+    let data = URL_SAFE_NO_PAD.decode(&body.data).map_err(|e| {
         (
             axum::http::StatusCode::BAD_REQUEST,
             format!("the data does not decode as base64url: {e}"),
@@ -174,7 +186,7 @@ async fn sign(
     Ok(Json(json!({
         "kid": body.kid,
         "alg": algorithm.as_str(),
-        "signature": siros_codec::base64url::encode(&signature).into_string(),
+        "signature": URL_SAFE_NO_PAD.encode(&signature),
     })))
 }
 
@@ -195,6 +207,8 @@ struct PutCredential {
     credential_type: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(flatten)]
+    metadata: crate::store::Metadata,
     binding_kid: String,
 }
 
@@ -210,6 +224,7 @@ async fn put_credential(
             credential: body.credential,
             credential_type: body.credential_type,
             display_name: body.display_name,
+            metadata: body.metadata,
             binding_kid: body.binding_kid,
             stored_at: 0,
         })
@@ -416,13 +431,16 @@ async fn join(
     Ok(Json(answer))
 }
 
-/// The present surface: start the engine's oid4vp flow against the
-/// armed authorization request — the holder presents autonomously (the
-/// match, the policy consent, the KB-JWT from the WSCD), and the
-/// vp_token lands at the verifier's direct_post endpoint.
-#[derive(Deserialize)]
+/// The full Authorization Request URI from a QR/link, or the decoded client_id and
+/// request_uri pair from it (OpenID4VP §5.10, RFC 9101 §5.2). Only the core reads the
+/// request. A bare reference without the verifier's client_id cannot identify the client.
+#[derive(Deserialize, serde::Serialize)]
 struct Present {
     request_uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_uri_method: Option<String>,
 }
 
 impl Api {
@@ -437,11 +455,7 @@ impl Api {
         // same store answers loudly.
         if let Some(id) = self.session_id.lock().await.clone() {
             if let Ok(Some(session)) = SessionStore::get(&*self.server.store, &id) {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or_default();
-                if !session.is_expired(now) {
+                if !session.is_expired(unix_now()?) {
                     return Ok(session);
                 }
             }
@@ -510,16 +524,16 @@ async fn present(
     Json(body): Json<Present>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let flow_id = format!("headless-{}", crate::store::uuid_v4());
+    let start = if body.client_id.is_some() || body.request_uri_method.is_some() {
+        serde_json::value::to_raw_value(&body)
+    } else {
+        serde_json::value::to_raw_value(&body.request_uri)
+    };
     let params = FlowStartParams {
         wmp: Metadata::default(),
         flow_type: "oid4vp".to_owned(),
         flow_id: flow_id.clone(),
-        params: Some(
-            serde_json::value::RawValue::from_string(
-                json!({ "request_uri": body.request_uri }).to_string(),
-            )
-            .map_err(|e| internal(e.to_string()))?,
-        ),
+        params: Some(start.map_err(|e| internal(e.to_string()))?),
         timeout: None,
     };
     // WMP core §10.3: the flow type's capability must be negotiated on
@@ -538,10 +552,11 @@ async fn present(
         sender: api.participant_id.clone(),
         ..RequestContext::default()
     };
-    let result = api
+    // The start runs without the peer's dispatch, so it passes the peer's flow-start gate here.
+    let started = api
         .server
         .runtime
-        .start_flow(&ctx, &params)
+        .start_flow_gated(&ctx, &params, unix_now()?)
         .await
         .map_err(|e| {
             internal(format!(
@@ -550,7 +565,7 @@ async fn present(
         })?;
     Ok(Json(json!({
         "flow_id": flow_id,
-        "started": serde_json::to_value(&result).unwrap_or(json!({})),
+        "started": started,
     })))
 }
 

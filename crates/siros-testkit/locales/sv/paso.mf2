@@ -1,0 +1,69 @@
+# The test app's Swedish wording of siros-paso's statements.
+@locale sv
+@dir ltr
+---
+
+[paso.mandate]
+mandate_id = Fullmaktsreferens
+mandatee = Behörig part
+action = Tillåten åtgärd
+conditions = Villkor
+max_amount = Högsta belopp per tillfälle
+max_count = Högsta antal användningar
+period = Per period
+valid_from = Giltig från
+valid_until = Giltig till
+amount = Belopp
+payee = Betalningsmottagare
+payee_logo = Betalningsmottagarens logotyp
+
+[paso.title]
+transaction = Bekräfta transaktionen
+payment = Betalningsbekräftelse
+data_sharing = Godkänn delning av uppgifter
+generic_payment = Bekräfta betalningen
+account_delegate = Ge fullmakt för kontot
+recurring_payment = Godkänn återkommande betalning
+agent_purchase = Godkänn agentens köp
+mandate = Ge fullmakt
+
+[paso.confirm]
+confirm = Bekräfta
+allow_sharing = Godkänn
+pay = Betala
+delegate = Ge ombudet behörighet
+mandate = Ge fullmakt
+agent = Ge agenten behörighet
+authorize = Godkänn
+
+[paso.section]
+payment_details = Betalningsuppgifter
+first_collection = Första dragningen
+payment = Betalning
+
+[paso.frequency]
+inda = flera gånger per dag
+dail = varje dag
+week = varje vecka
+towk = varannan vecka
+twmn = två gånger i månaden
+mnth = varje månad
+tomn = varannan månad
+qutr = varje kvartal
+fomn = var fjärde månad
+semi = två gånger om året
+year = varje år
+tyea = vartannat år
+
+[paso.value]
+time = {$value :time}
+currency = {$code}
+amount = {$value :currency}
+
+[paso.array_at]
+claim = etiketterna för attributet {$path}
+ui = etiketterna för {$key}
+
+[paso.rendered_at]
+claim = etiketten för attributet {$claim}
+ui = etiketten {$key}

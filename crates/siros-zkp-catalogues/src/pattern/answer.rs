@@ -45,8 +45,11 @@ impl<'q, R: Rulebook + ?Sized> Answer<'q, R> {
         secret_seed: &SecretSeed,
     ) -> Result<Self, Unanswerable> {
         let option = pair.option();
-        let query = option.query().query().credential_query();
-        if !attestation.issuer().authorities().are_those_of(query) {
+        let query = option.query().query();
+        if !attestation
+            .issuer()
+            .is_for(query.id(), query.trusted_authorities())
+        {
             return Err(Unanswerable::OtherQuery);
         }
         if attestation.tested().proof_time().date() != pair.date() {
@@ -114,7 +117,7 @@ fn opened_seed<R: Rulebook + ?Sized>(
 /// it fails closed.
 fn failed_assertions<R: Rulebook + ?Sized>(
     pair: &Pair<'_, R>,
-    birth_date: Option<siros_codec::date::Date>,
+    birth_date: Option<crate::date::Date>,
 ) -> Vec<ZkpError> {
     let option = pair.option();
     option

@@ -2,9 +2,10 @@
 //! ephemeral DPoP key, bound to the HTTP method and URI, with the `ath`
 //! (the access-token hash) and the server-provided nonce retry.
 
-use engine_ports::{Host, SignParams};
+use engine_ports::{Host, SignParams, SignPurpose};
 
 use super::key_algorithm::KeyAlgorithm;
+use super::wire::SigningInput;
 
 /// The DPoP proof's claims, per RFC 9449 §4.2.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -87,12 +88,7 @@ pub async fn create_dpop_proof(
         jwk: jwk.clone(),
     };
 
-    // The to-be-signed input: base64url(header) + "." + base64url(payload).
-    let header_b64 = base64url(&serde_json::to_vec(&header).map_err(|_| DpopError::Build)?);
-    let payload_b64 = base64url(&serde_json::to_vec(&claims).map_err(|_| DpopError::Build)?);
-    let tbs = format!("{header_b64}.{payload_b64}");
-
-    // Ask the host to sign.
+    let input = SigningInput::new(&header, &claims).map_err(|_| DpopError::Build)?;
     let sign_result = host
         .request_sign(SignParams {
             // Not one configuration's ask (the DPoP / client-auth proof):
@@ -100,15 +96,15 @@ pub async fn create_dpop_proof(
             // Option member).
             credential_configuration_id: None,
             flow_id: "dpop-proof".to_owned(),
-            to_sign: tbs.as_bytes().to_vec(),
+            purpose: SignPurpose::DpopProof,
+            to_sign: input.to_sign(),
             key_id: None,
             algorithm: algorithm.jose_name().to_owned(),
         })
         .await
         .map_err(|err| DpopError::Sign(err.to_string()))?;
 
-    // Assemble the JWT.
-    Ok(format!("{tbs}.{}", base64url(&sign_result.signature)))
+    Ok(input.finish(sign_result))
 }
 
 /// Extracts the DPoP-Nonce header from a response, for the next proof.
@@ -254,7 +250,7 @@ impl DpopKey {
         }
 
         let claims = DpopClaims {
-            jti: base64url(&entropy),
+            jti: jose_rs::base64url::encode(&entropy),
             htm: htm.to_owned(),
             htu: htu.to_owned(),
             iat: now_unix,
@@ -284,10 +280,7 @@ impl DpopKey {
 
 /// The `ath` claim: base64url(SHA-256(access_token)), per RFC 9449 §4.2.
 pub fn ath_of(access_token: &str) -> String {
-    let digest =
-        kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, access_token.as_bytes())
-            .unwrap_or_default();
-    base64url(&digest)
+    super::wire::sha256_url(access_token)
 }
 
 /// One DPoP proof request: everything the resolvers need.
@@ -309,7 +302,7 @@ pub struct ProofRequest<'a> {
     /// the AS's `dpop_signing_alg_values_supported` and the wallet's
     /// preference, most preferred first. **Empty: unconstrained** — the
     /// legacy ask, an AS that publishes no list: the host's proof passes
-    /// as signed. [`KeyPreference::dpop_algorithms`] builds it (#404).
+    /// as signed. [`super::key_algorithm::KeyPreference::dpop_algorithms`] builds it (#404).
     pub algorithms: &'a [KeyAlgorithm],
     /// The Rng port (the engine-held proof's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
@@ -494,7 +487,7 @@ pub(super) fn check_proof(
     let Some(segment) = proof.split('.').next() else {
         return mismatch(String::new(), String::new());
     };
-    let Some(bytes) = decode_base64url(segment) else {
+    let Ok(bytes) = jose_rs::base64url::decode(segment) else {
         return mismatch(String::new(), String::new());
     };
     let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -527,73 +520,9 @@ pub(super) fn check_proof(
     }
 }
 
-/// Minimal base64url decoding, padding tolerated (RFC 7515 §2:
-/// base64url, without padding).
-pub(super) fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = encoded.bytes().filter(|byte| *byte != b'=').collect();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        let b0 = value(*chunk.first()?)?;
-        let b1 = value(*chunk.get(1)?)?;
-        out.push((b0 << 2) | (b1 >> 4));
-        if let Some(byte) = chunk.get(2) {
-            let b2 = value(*byte)?;
-            out.push((b1 << 4) | (b2 >> 2));
-            if let Some(byte) = chunk.get(3) {
-                let b3 = value(*byte)?;
-                out.push((b2 << 6) | b3);
-            }
-        }
-    }
-    Some(out)
-}
-
 /// A monotonically increasing counter for the JTI.
 fn next_counter() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     COUNTER.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Minimal base64url encoding (unpadded).
-fn base64url(bytes: &[u8]) -> String {
-    fn six_to_char(v: u8) -> char {
-        if v < 26 {
-            (b'A' + v) as char
-        } else if v < 52 {
-            (b'a' + (v - 26)) as char
-        } else if v < 62 {
-            (b'0' + (v - 52)) as char
-        } else if v == 62 {
-            '-'
-        } else {
-            '_'
-        }
-    }
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk.first().copied().unwrap_or_default();
-        let b1 = chunk.get(1).copied().unwrap_or_default();
-        let b2 = chunk.get(2).copied().unwrap_or_default();
-        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | b2 as u32;
-        out.push(six_to_char(((n >> 18) & 0x3f) as u8));
-        out.push(six_to_char(((n >> 12) & 0x3f) as u8));
-        if chunk.len() > 1 {
-            out.push(six_to_char(((n >> 6) & 0x3f) as u8));
-        }
-        if chunk.len() > 2 {
-            out.push(six_to_char((n & 0x3f) as u8));
-        }
-    }
-    out
 }

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use engine_adapter_headless::store::{SealedStore, StoredRecord};
+use engine_adapter_headless::store::{Metadata, SealedStore, StoredRecord};
 use engine_adapter_headless::JweSeal;
 
 #[test]
@@ -38,10 +38,18 @@ fn the_seal_round_trips_and_survives_the_reboot() {
             credential: "eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJ0aGUgc2VhbCJ9.c2ln".to_owned(),
             credential_type: "urn:ewb:ebw-oid".to_owned(),
             display_name: Some("The EBW-OID".to_owned()),
+            metadata: Metadata {
+                type_metadata: Some(r#"{"vct":"urn:ewb:ebw-oid"}"#.into()),
+                configuration: Some(r#"{"name":"configuration"}"#.into()),
+                response: Some(r#"{"name":"issued"}"#.into()),
+                ..Metadata::default()
+            },
             binding_kid: "key-1".to_owned(),
             stored_at: 0,
         })
         .expect("the record seals");
+    let disk = std::fs::read_to_string(&store_path).expect("sealed bytes");
+    assert!(!disk.contains("configuration") && !disk.contains("issued"));
     let id = record.id.clone();
     assert!(!id.is_empty(), "the store assigned the record's id");
 
@@ -56,6 +64,15 @@ fn the_seal_round_trips_and_survives_the_reboot() {
         .expect("the sealed record survived the reboot");
     assert_eq!(reopened.credential_type, "urn:ewb:ebw-oid");
     assert_eq!(reopened.binding_kid, "key-1");
+    assert_eq!(
+        reopened.metadata.type_metadata,
+        record.metadata.type_metadata
+    );
+    assert_eq!(
+        reopened.metadata.configuration,
+        record.metadata.configuration
+    );
+    assert_eq!(reopened.metadata.response, record.metadata.response);
     assert_eq!(
         reopened.credential,
         "eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJ0aGUgc2VhbCJ9.c2ln"

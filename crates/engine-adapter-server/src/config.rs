@@ -2,7 +2,29 @@
 //! never read from the environment inside the core. Mirrors the Go
 //! engine's `--mode=engine` configuration shape where the names overlap.
 
+use std::sync::Arc;
+
+use engine_ports::HttpClient;
 use serde::{Deserialize, Serialize};
+
+/// Runtime dependencies stay separate from the settings read from disk or the environment.
+/// Passing settings alone selects the native HTTPS client.
+#[derive(Clone)]
+pub struct RuntimeConfig<S = Config> {
+    /// Deployment settings.
+    pub settings: S,
+    /// The issuer and verifier transport. The host enforces the request's network policy.
+    pub http: Option<Arc<dyn HttpClient>>,
+}
+
+impl<S> From<S> for RuntimeConfig<S> {
+    fn from(settings: S) -> Self {
+        Self {
+            settings,
+            http: None,
+        }
+    }
+}
 
 /// The default per-principal invitation mint cap per 60-second window
 /// (#283): ten — a principal bootstrapping sessions mints a handful;
@@ -15,6 +37,9 @@ pub struct Config {
     /// The address the HTTP server listens on (`ENGINE_ADDR`, default
     /// `0.0.0.0:8780`).
     pub listen_addr: String,
+    /// Exact browser wallet origins for WMP HTTP and SSE. Empty keeps same-origin only.
+    #[serde(default)]
+    pub wallet_origins: Vec<String>,
     /// The maximum incoming WMP message size in bytes (default 1 MiB, the
     /// transport spec's minimum is 64 KiB).
     pub max_message_size: usize,
@@ -56,9 +81,10 @@ pub struct Config {
     /// Whether plain `http` fetches are allowed (never in production; the
     /// Go engine's `http_client.allow_plaintext`).
     pub allow_plaintext: bool,
-    /// The `metadata_type` policy: `prefer-signed` (default),
-    /// `require-signed`, `prefer-unsigned`, `require-unsigned`, `any`.
-    pub metadata_type: String,
+    /// The `metadata_type` policy (`ENGINE_METADATA_TYPE`): `prefer-signed`
+    /// (default), `require-signed`, `prefer-unsigned`, `require-unsigned`,
+    /// `any`. Another name refuses the start.
+    pub metadata_type: engine_core::oid4vci::types::MetadataType,
     /// Whether the RFC 9207 `iss` is REQUIRED on every authorization
     /// response (`ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER`, the Go
     /// `WALLET_SECURITY_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER`): FAPI
@@ -179,6 +205,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8780".to_owned(),
+            wallet_origins: Vec::new(),
             max_message_size: 1 << 20,
             default_session_ttl_secs: 3600,
             as_external_url: String::new(),
@@ -188,7 +215,7 @@ impl Default for Config {
             pdp_url: String::new(),
             pdp_token: String::new(),
             allow_plaintext: false,
-            metadata_type: "prefer-signed".to_owned(),
+            metadata_type: engine_core::oid4vci::types::MetadataType::PreferSigned,
             require_authorization_response_issuer: false,
             max_concurrent_flows: 16,
             principal_mode: wmp_core::principal::PrincipalMode::User,
@@ -213,24 +240,51 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Route wallet requests through this client, including status and metadata lookups.
+    /// The client owns TLS, address checks, redirects, timeouts and size limits.
+    #[must_use]
+    pub fn with_http(self, http: Arc<dyn HttpClient>) -> RuntimeConfig {
+        RuntimeConfig {
+            settings: self,
+            http: Some(http),
+        }
+    }
+
     /// The configuration from the environment (`ENGINE_*`), over the
-    /// defaults — the container's form: `ENGINE_ADDR`,
-    /// `ENGINE_MAX_MESSAGE_SIZE`, `ENGINE_DEFAULT_SESSION_TTL_SECS`,
-    /// `ENGINE_AS_EXTERNAL_URL`, `ENGINE_PDP_URL`,
-    /// `ENGINE_ALLOW_PLAINTEXT`, `ENGINE_METADATA_TYPE`,
-    /// `ENGINE_MAX_CONCURRENT_FLOWS`. An unset variable is the
-    /// default; an empty `ENGINE_ADDR`-style string is the default
-    /// too (the container's `ENV ENGINE_LISTEN_ADDR=` form), and an
-    /// unparseable one is the default rather than a refusal — a
-    /// misconfigured scaler's pod still starts and serves its
-    /// probes, exactly as the Go engine's config treats its
-    /// environment.
+    /// defaults — the container's form. An unset variable is the default,
+    /// and so is an empty one (the container's `ENV ENGINE_LISTEN_ADDR=`
+    /// form).
+    ///
+    /// The engine's own settings refuse a value they do not define, as the
+    /// Go engine refuses an unknown policy value at startup, and name the
+    /// accepted values:
+    /// - `ENGINE_METADATA_TYPE`: a misspelt name would run a weaker issuer
+    ///   metadata policy;
+    /// - `ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER` and
+    ///   `ENGINE_ALLOW_PLAINTEXT`: `true`, `yes`, `on`, `1`, `false`, `no`,
+    ///   `off` or `0`, in any case. A misspelt `true` would run without the
+    ///   RFC 9207 check, or a misspelt `false` would fetch over plain http.
+    ///
+    /// Each of the three reads its value without the surrounding whitespace.
+    ///
+    /// The WMP variables keep `main`'s rule, an unparseable value being the
+    /// default, so a misconfigured scaler's pod still starts and serves its
+    /// probes: `ENGINE_MAX_MESSAGE_SIZE`, `ENGINE_DEFAULT_SESSION_TTL_SECS`,
+    /// `ENGINE_MAX_CONCURRENT_FLOWS`, `ENGINE_PRINCIPAL_MODE`,
+    /// `ENGINE_PKCS11_SLOT`, `ENGINE_INVITATION_TTL_SECS`,
+    /// `ENGINE_INVITATION_MINT_LIMIT`, `ENGINE_RELAY_MODE`,
+    /// `ENGINE_DEV_NO_AS_TRUST_RAW_BEARER` and `ENGINE_MCP_TOOLS`. The
+    /// other variables are texts, which every value parses as.
+    ///
+    /// # Errors
+    ///
+    /// [`engine_core::setting::UnknownSetting`] for a value of an engine
+    /// setting that names none of its values.
     ///
     /// A `ENGINE_CONFIG`-named JSON file remains the full-fidelity
     /// form (`main_entry` reads it); the variables are the container
     /// platform's deployment shape.
-    #[must_use]
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, engine_core::setting::UnknownSetting> {
         let mut config = Self::default();
         let text = |name: &str| {
             std::env::var(name)
@@ -239,6 +293,9 @@ impl Config {
         };
         if let Some(value) = text("ENGINE_LISTEN_ADDR").or_else(|| text("ENGINE_ADDR")) {
             config.listen_addr = value;
+        }
+        if let Some(value) = text("ENGINE_WALLET_ORIGINS") {
+            config.wallet_origins = value.split(',').map(|s| s.trim().to_owned()).collect();
         }
         if let Some(value) = text("ENGINE_MAX_MESSAGE_SIZE") {
             if let Ok(parsed) = value.trim().parse() {
@@ -272,13 +329,12 @@ impl Config {
                 .map(str::to_owned)
                 .collect();
         }
-        // bool: any of true/yes/on/1 (case-insensitive) is true; the Go
-        // viper form's rule.
         if let Some(value) = text("ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER") {
-            config.require_authorization_response_issuer = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "yes" | "on" | "1"
-            );
+            config.require_authorization_response_issuer =
+                engine_core::setting::UnknownSetting::flag(
+                    "ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER",
+                    &value,
+                )?;
         }
         if let Some(value) = text("ENGINE_PDP_URL") {
             config.pdp_url = value;
@@ -363,14 +419,17 @@ impl Config {
             config.pdp_token = value;
         }
         if let Some(value) = text("ENGINE_ALLOW_PLAINTEXT") {
-            // The truthy forms a compose file or a chart writes.
-            config.allow_plaintext = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            );
+            config.allow_plaintext =
+                engine_core::setting::UnknownSetting::flag("ENGINE_ALLOW_PLAINTEXT", &value)?;
         }
         if let Some(value) = text("ENGINE_METADATA_TYPE") {
-            config.metadata_type = value;
+            let named = engine_core::oid4vci::types::MetadataType::parse(value.trim());
+            config.metadata_type =
+                named.map_err(|unknown| engine_core::setting::UnknownSetting {
+                    setting: "ENGINE_METADATA_TYPE",
+                    value: value.clone(),
+                    ..unknown
+                })?;
         }
         if let Some(value) = text("ENGINE_MAX_CONCURRENT_FLOWS") {
             if let Ok(parsed) = value.trim().parse() {
@@ -388,6 +447,6 @@ impl Config {
                 _ => wmp_core::principal::PrincipalMode::User,
             };
         }
-        config
+        Ok(config)
     }
 }

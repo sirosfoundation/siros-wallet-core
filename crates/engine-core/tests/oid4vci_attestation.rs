@@ -82,21 +82,32 @@ async fn an_answering_host_supplies_the_pair() {
     let host = AttestingHost {
         challenges: std::sync::Mutex::new(Vec::new()),
     };
-    let attestation =
-        request_client_attestation(&host, "flow-1", "https://as.example", "client-1", "", &[])
-            .await
-            .expect("attestation");
+    let attestation = request_client_attestation(
+        &host,
+        "flow-1",
+        "https://as.example",
+        "client-1",
+        "",
+        Some(&[]),
+    )
+    .await
+    .expect("attestation");
     assert_eq!(attestation.wia, "wia-jwt");
     assert_eq!(attestation.pop, "pop-jwt-for-");
 }
 
 #[tokio::test]
 async fn a_refusing_host_proceeds_without_attestation() {
-    assert!(
-        request_client_attestation(&RefusingHost, "f", "https://as.example", "c", "", &[])
-            .await
-            .is_none()
-    );
+    assert!(request_client_attestation(
+        &RefusingHost,
+        "f",
+        "https://as.example",
+        "c",
+        "",
+        Some(&[])
+    )
+    .await
+    .is_none());
     // The default implementation refuses too — an old host keeps
     // working, the flow proceeds unattested.
     struct OldHost;
@@ -126,7 +137,7 @@ async fn a_refusing_host_proceeds_without_attestation() {
         fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
     }
     assert!(
-        request_client_attestation(&OldHost, "f", "https://as.example", "c", "", &[])
+        request_client_attestation(&OldHost, "f", "https://as.example", "c", "", Some(&[]))
             .await
             .is_none()
     );
@@ -181,7 +192,7 @@ async fn the_headers_come_as_a_pair_or_not_at_all() {
         }
     }
     assert!(
-        request_client_attestation(&HalfHost, "f", "https://as.example", "c", "", &[])
+        request_client_attestation(&HalfHost, "f", "https://as.example", "c", "", Some(&[]))
             .await
             .is_none()
     );
@@ -236,30 +247,10 @@ impl engine_ports::Host for PopHost {
 /// WIA's `cnf` names the key, draft-ietf-oauth-attestation-based-client-
 /// auth §3.1, so the PoP check reads the `alg` alone).
 fn pop_with_alg(alg: &str) -> String {
-    let header = base64_url(
+    let header = jose_rs::base64url::encode(
         format!("{{\"alg\":\"{alg}\",\"typ\":\"oauth-client-attestation-pop+jwt\"}}").as_bytes(),
     );
     format!("{header}.e30.e30")
-}
-
-fn base64_url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(n >> 18 & 0x3f) as usize] as char);
-        out.push(ALPHABET[(n >> 12 & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[(n >> 6 & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(n & 0x3f) as usize] as char);
-        }
-    }
-    out
 }
 
 /// The negotiated PoP algorithms ride the ask
@@ -280,7 +271,7 @@ async fn the_negotiated_pop_algorithms_ride_the_attestation_ask() {
         "https://as.example",
         "client-1",
         "",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .expect("the PoP matches");
@@ -307,7 +298,7 @@ async fn a_pop_of_another_algorithm_drops_the_attestation() {
         "https://as.example",
         "client-1",
         "challenge-1",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .is_none());
@@ -320,7 +311,7 @@ async fn a_pop_of_another_algorithm_drops_the_attestation() {
         "https://as.example",
         "client-1",
         "challenge-1",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .expect("the pair passes unconstrained");
@@ -348,7 +339,7 @@ async fn a_matching_pop_keeps_the_attestation() {
         "https://as.example",
         "client-1",
         "challenge-1",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .expect("the pair passes");
@@ -359,7 +350,7 @@ async fn a_matching_pop_keeps_the_attestation() {
     // §6.2.1.1 — P-256 is ES256's curve.
     let pop = format!(
         "{}.e30.e30",
-        base64_url(
+        jose_rs::base64url::encode(
             br#"{"alg":"ES256","typ":"oauth-client-attestation-pop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}"#
         )
     );
@@ -373,7 +364,7 @@ async fn a_matching_pop_keeps_the_attestation() {
         "https://as.example",
         "client-1",
         "challenge-1",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .expect("the pair passes");
@@ -383,7 +374,7 @@ async fn a_matching_pop_keeps_the_attestation() {
     // header would misname the key.
     let pop = format!(
         "{}.e30.e30",
-        base64_url(
+        jose_rs::base64url::encode(
             br#"{"alg":"ES384","typ":"oauth-client-attestation-pop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}"#
         )
     );
@@ -397,7 +388,7 @@ async fn a_matching_pop_keeps_the_attestation() {
         "https://as.example",
         "client-1",
         "challenge-1",
-        &algorithms,
+        Some(&algorithms),
     )
     .await
     .is_none());

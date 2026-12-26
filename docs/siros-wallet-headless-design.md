@@ -118,9 +118,9 @@ which is where ebw-oid presentations to other business wallets go.
 │        ports (engine-ports traits)      WMP endpoint surface      │
 │  ┌───────────────┴──────────┐   ┌───────────┴──────────────────┐  │
 │  │ Host (the headless host)  │   │ WMP transports:              │  │
-│  │  request_match ──────────┼───▶ HTTP+SSE, WebSocket          │  │
-│  │  request_consent ────────┤   │ identity: x509:san:dns /      │  │
-│  │  request_vp              │   │   ebcore:iso6523              │  │
+│  │  request_wallet ─────────┼───▶ HTTP+SSE, WebSocket          │  │
+│  │  disclosure_policy ──────┤   │ identity: x509:san:dns /      │  │
+│  │  request_authentication  │   │   ebcore:iso6523              │  │
 │  │  request_sign            │   │ auth: mTLS / x5c             │  │
 │  │  request_signing_key      │   └──────────────────────────────┘  │
 │  │  request_dpop_proof       │                                     │
@@ -155,7 +155,7 @@ which is where ebw-oid presentations to other business wallets go.
 | Session/invitation persistence | wallet-core `ValkeySessionStore`/`ValkeyInvitationStore` (`valkey` feature, `EngineServer::with_stores()`) | Shipped v0.6.0; the headless service rides them instead of building stores — the vault remains for credential/record state only |
 | Flow runtime (OID4VCI grants, OID4VP §5/§8, DPoP, deferred, notification) | `engine-core` | Unmodified library use |
 | Port traits | `engine-ports` | The entire environmental surface; see §4 |
-| DCQL/matching/presentation planning, formats, wallet state | `siros-dcql`, `siros-presentation`, `siros-sdjwt`, `siros-mdoc`, `siros-oid4vp`, `siros-wallet-state`, … | The Rust implementation is the *only* one used here (see §4.3) |
+| DCQL/matching/presentation planning, formats, wallet state | `siros-openid4vp`, `siros-sdjwt`, `siros-ts12` | The Rust implementation is the *only* one used here (see §4.3). The presenter reads claims paths, the DCQL query and each `transaction_data` entry through the core, and builds the SD-JWT+KB through siros-sdjwt |
 | Key custody | `siros-wscd-manager` + new `pkcs11` plugin (§6) | Per-key → per-operation → global plugin resolution already supports it with zero changes |
 | Authorization | `go-spocp` (§5) | Go service, consumed over the decision boundary; not ported |
 | Trust | go-trust via the `Pdp` port | AuthZEN, fail-closed, as in every engine deployment |
@@ -171,8 +171,10 @@ single-organization per process in v1 (open question 11.7); a multi-tenant
 variant is a later decision, not a refactor.
 
 The public WMP listener and the administrative listener are separate routers.
-The admin listener defaults to `127.0.0.1:8781` and holder startup requires a
-base64url `HOLDER_ADMIN_AUTH_KEY` of at least 32 bytes. Every admin operation
+The admin listener defaults to `127.0.0.1:8781`. A missing or invalid
+`HOLDER_ADMIN_AUTH_KEY` disables administrative operations while the public WMP
+listener and the health probes remain available. Enable administration with at
+least 32 bytes encoded as unpadded base64url. Every admin operation
 requires an HS256 bearer token with the configured `HOLDER_ADMIN_AUDIENCE`, an
 expiry no more than five minutes ahead, and the appropriate `read`, `write`,
 `sign`, `join`, or `present` scope. Relay joins accept only HTTPS public
@@ -189,10 +191,10 @@ headless drivers:
 
 | Engine ask (`Host`) | Human wallet (SDK event) | Headless driver |
 |---|---|---|
-| `request_consent` (yes/no; SDK default **declines**) | `onConsentRequested` | **The SPOCP permit check** — same fail-closed semantics: no rule match = `HostError::Declined` |
-| `request_match` (match + select against DCQL) | `onCredentialSelectionRequired` | Rust matcher over the sealed wallet state; selection constrained by the `disclose` rule-head; **deterministic tie-breaking** (§4.3) |
+| `request_core_consent` or `disclosure_policy` | Review a plan | A local policy receives the verified peer, scope and transaction entries and permits one unambiguous set of required choices (§4.3) |
+| `request_wallet` | Current registrations | Read and register the sealed store before consent and again after authentication |
 | `request_credential_selection` (offer names >1 config) | (issuance-side picker) | SPOCP `issue-receive` rule-head; exactly-one-config offers auto-select (engine rule) |
-| `request_vp` (construct + sign the VP token) | facade's blind-presentation machinery | Presentation crates + wscd-manager sign; formats live in the host, keys never reach the engine (port contract unchanged) |
+| `request_authentication` | User presence or strong authentication | Check custody or fresh, matching policy evidence before signing |
 | `request_sign` / `request_signing_key` | keystore module | wscd-manager → pkcs11 plugin; `SigningKeyParams::fresh` maps to on-token key generation (OID4VCI batch rule) |
 | `request_dpop_proof` | keystore (client-held DPoP) | HSM key DPoP proofs — the *preferred* mode; engine-ephemeral fallback disabled by config |
 | `request_attestation` (WIA + PoP) | `retryInstanceKeyAttestation` | Instance key in HSM; WIA fetched from the provider with a machine session (§9.4) |
@@ -209,7 +211,7 @@ extended one step):
 - **Trust** ("is this verifier accredited, is this issuer admitted?") — the
   `Pdp` port → go-trust. Unchanged from every engine deployment.
 - **Authorization** ("may this wallet disclose that, to this peer, for this
-  purpose?") — `request_consent`/`request_match` → SPOCP rulebook (§5).
+  purpose?") — `DisclosurePolicy::review_disclosure` → SPOCP rulebook (§5).
 
 An unconfigured or unreachable policy engine denies everything: the
 `onConsentRequested` default-decline discipline, promoted to a deployment
@@ -248,31 +250,18 @@ Records follow the flow-core discipline: clear/sealed split at rest, sealed
 bytes bound to the record id, no PII in logs/errors (refusals name codes and
 paths, never values), no standing subject index.
 
-### 4.3 Selection resolution is core code, not headless code
+### 4.3 Selection and consent
 
-The `credential_sets` machinery — exclusive choice groups, satisfiable-option
-rechecking, union-not-exclusion — lives today in the Kotlin `PresentationRequest`
-(with a Swift twin), where review caught two real selection bugs. The
-headless wallet must **not** become a third copy: the resolved alternatives
-must cross the `MatchParams`/`request_match` boundary from the Rust
-presentation core. If the engine's ask does not yet carry them, that is a
-**siros-wallet-core change** (move the resolution into `siros-presentation`),
-prerequisite to this repo's Host implementation. Determinism is then a
-property of the rulebook: a rule-head either names the credential to select
-or the selection is refused as ambiguous — a headless wallet never "picks the
-first" silently.
+The shared core evaluates DCQL and `credential_sets` and offers complete plans to the
+host. The unattended holder needs a single plan with exactly one option per required
+slot. It leaves out optional slots. Its policy endpoint can permit or decline this
+proposal. An ambiguous choice requires a policy capable of naming a credential or a
+human reviewer, so the current unattended holder declines it.
 
-**v0.3 status — the principle is now load-bearing, not theoretical.** The
-landed adapter's `request_match` is an explicit placeholder: a format +
-`vct_values` filter over the sealed store, a first-match pick, and an empty
-`disclosed_claims` ("the vp step reads the query itself" — workable only
-for the round's single-credential store, and 11.10 is the named follow-up
-in the code's own comment). This is exactly the third-copy risk §4.3
-exists to prevent, acknowledged as scaffolding: the full DCQL matcher and
-the `credential_sets` resolution must move into `siros-presentation` and
-cross the ask boundary before the adapter carries more than one
-credential. The refusal-on-ambiguity rule stays: when the matcher lands,
-ambiguity asks or refuses per policy — it never picks silently.
+An approval belongs to one flow and one selection round. The core rechecks registrations
+after authentication. Each authorized key use consumes a permit. The interactive CLI
+uses the same operations and presents the proposed selection to a person. See the
+[deployment guide](../crates/engine-adapter-headless/README.md).
 
 ### 4.4 The grant surface is pinned, and refusal is a config-load error
 

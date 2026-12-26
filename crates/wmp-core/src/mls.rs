@@ -6,8 +6,6 @@
 //! MLS cryptographic operations are delegated to an [`MlsProvider`]
 //! implementation backed by an MLS library.
 
-use std::collections::BTreeMap;
-
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +19,7 @@ use crate::error::{
 };
 use crate::handler::HandlerError;
 use crate::profile::{DispatchResult, Profile};
-use crate::types::Metadata;
+use crate::types::{Metadata, OrderedMap};
 
 // --- Method names ---
 
@@ -71,7 +69,7 @@ pub struct GroupCreateParams {
     /// The group's GroupInfo.
     pub group_info: String,
     /// The Welcome messages, base64url-encoded, keyed by participant.
-    pub welcomes: BTreeMap<String, String>,
+    pub welcomes: OrderedMap<String, String>,
 }
 
 /// The result of [`METHOD_GROUP_CREATE`].
@@ -256,13 +254,14 @@ pub fn new_key_package(encoded: &[u8]) -> Result<KeyPackage, HandlerError> {
 /// resolve or the body of the well-known document invalid, which is
 /// invalid params' business (wmp-core §3.8).
 pub fn validate_key_packages(key_packages: &[KeyPackage]) -> Result<(), HandlerError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT, Engine as _};
     for (index, entry) in key_packages.iter().enumerate() {
         if entry.key_package.is_empty() {
             return Err(key_package_refusal(format!(
                 "key_packages entry {index} has no key_package"
             )));
         }
-        let Ok(raw) = decode_base64url(&entry.key_package) else {
+        let Ok(raw) = URL_SAFE_NO_PAD_INDIFFERENT.decode(&entry.key_package) else {
             return Err(key_package_refusal(format!(
                 "key_packages entry {index} has an undecodable key_package"
             )));
@@ -364,40 +363,6 @@ fn tls_vector(value: &[u8]) -> Vec<u8> {
     };
     out.extend_from_slice(value);
     out
-}
-
-/// Decodes base64url (RFC 4648 §5, padded or not) — the `key_package`
-/// member's wire form (wmp-mls §2.3).
-fn decode_base64url(encoded: &str) -> Result<Vec<u8>, ()> {
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = encoded.bytes().filter(|&b| b != b'=').collect();
-    if bytes.len() % 4 == 1 {
-        return Err(());
-    }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &b in &bytes {
-        let Some(v) = value(b) else {
-            return Err(());
-        };
-        buffer = (buffer << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
-        }
-    }
-    Ok(out)
 }
 
 /// The `-32602` a published KeyPackage list's consumer answers for an
@@ -566,7 +531,7 @@ pub trait MlsProvider: Send + Sync {
         cipher_suite: i64,
         group_id: &str,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError>;
+    ) -> Result<(String, OrderedMap<String, String>), HandlerError>;
 
     /// The group's current epoch, read-only (wmp-mls §3.2: the Welcome
     /// was processed before the join announces, so the epoch is the
@@ -957,10 +922,10 @@ impl MlsProvider for NoopMlsProvider {
         _cipher_suite: i64,
         group_id: &str,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
+    ) -> Result<(String, OrderedMap<String, String>), HandlerError> {
         // Empty group info and empty welcomes, as in go-wmp. The
         // registry shape: the noop answers the name it was given.
-        let welcomes: BTreeMap<String, String> = participants
+        let welcomes: OrderedMap<String, String> = participants
             .iter()
             .map(|p| (p.clone(), String::new()))
             .collect();

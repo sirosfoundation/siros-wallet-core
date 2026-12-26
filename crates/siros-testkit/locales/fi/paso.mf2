@@ -1,0 +1,69 @@
+# The test app's Finnish wording of siros-paso's statements.
+@locale fi
+@dir ltr
+---
+
+[paso.mandate]
+mandate_id = Valtuutuksen viite
+mandatee = Valtuutettu osapuoli
+action = Sallittu toimi
+conditions = Ehdot
+max_amount = Enimmäissumma käyttökertaa kohti
+max_count = Käyttökertojen enimmäismäärä
+period = Ajanjakso
+valid_from = Voimassaolon alku
+valid_until = Voimassaolon loppu
+amount = Summa
+payee = Maksunsaaja
+payee_logo = Maksunsaajan logo
+
+[paso.title]
+transaction = Vahvista tapahtuma
+payment = Maksun vahvistus
+data_sharing = Salli tietojen jakaminen
+generic_payment = Vahvista maksu
+account_delegate = Anna tilinkäyttöoikeus
+recurring_payment = Salli toistuva maksu
+agent_purchase = Valtuuta agentti tekemään ostos
+mandate = Anna valtuutus
+
+[paso.confirm]
+confirm = Vahvista
+allow_sharing = Salli
+pay = Maksa
+delegate = Anna käyttöoikeus
+mandate = Anna valtuutus
+agent = Valtuuta agentti
+authorize = Valtuuta
+
+[paso.section]
+payment_details = Maksun tiedot
+first_collection = Ensimmäinen veloitus
+payment = Maksu
+
+[paso.frequency]
+inda = useita kertoja päivässä
+dail = päivittäin
+week = viikoittain
+towk = kahden viikon välein
+twmn = kahdesti kuukaudessa
+mnth = kuukausittain
+tomn = kahden kuukauden välein
+qutr = neljännesvuosittain
+fomn = neljän kuukauden välein
+semi = kahdesti vuodessa
+year = vuosittain
+tyea = kahden vuoden välein
+
+[paso.value]
+time = {$value :time}
+currency = {$code}
+amount = {$value :currency}
+
+[paso.array_at]
+claim = attribuutin {$path} nimikkeet
+ui = avaimen {$key} nimikkeet
+
+[paso.rendered_at]
+claim = attribuutin {$claim} nimike
+ui = nimike {$key}

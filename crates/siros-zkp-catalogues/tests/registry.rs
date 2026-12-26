@@ -1,14 +1,5 @@
-//! The rulebook registry's proof (#198): the dispatch — the entry IDs resolve to their
-//! shapes, an unknown id refuses — and the selection, per system, composes byte-identical
-//! presentations through both entries (`config nym_auth`, the default, and
-//! `native nym_auth`, the native plugin), each accepted by both verifiers.
-//!
-//! `tests/config_equivalence.rs` pins the chains the two entries compose (the pattern
-//! driven by the config against the hand-written reference); this file pins the registry:
-//! the selection surface and the dispatch that composes either shape. The composition
-//! points are the wasm presenter's (`registry::present` — the first option with a usable
-//! pair) and the native respond flow's (`registry::prepare` — the chosen option), which
-//! the presentation crate's `rulebook` test drives end to end.
+//! The default, configured and native registry entries must produce identical bytes and
+//! accept each other's presentations through both public entry points.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,23 +8,24 @@
     clippy::indexing_slicing
 )]
 
+#[path = "support/proofs.rs"]
+mod proofs;
+
+use proofs::{admission, verify_input};
 use serde_json::{json, Value};
-use siros_codec::date::DateTime;
-use siros_dcql::CredentialQuery;
-use siros_mdoc::Mdoc;
-use siros_trust::{
-    AdmittedIssuer, Certificate, ChainRefusal, IssuerChain, QueryAuthorities, TrustStore,
-    Unadmitted,
-};
+use siros_mdoc::stored::StoredMdoc as Mdoc;
+use siros_trust::Certificate;
 use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::pattern::verify as config_verify;
-use siros_zkp_catalogues::registry::{self, entry, Shape};
+use siros_zkp_catalogues::registry::{self, Shape};
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
     client_metadata, device_signature, expected_pseudonym, issue, query, session, Issuer, Spec,
     TestProver, TestVerifier, CLIENT_ID, NONCE, NOW, SEED,
 };
-use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
+use siros_zkp_catalogues::verify::verify;
 use siros_zkp_req::ZkpReqQuery;
 use zeroize::Zeroizing;
 
@@ -41,15 +33,15 @@ use zeroize::Zeroizing;
 /// chain, and an id the registry does not carry refuses.
 #[test]
 fn the_entries_resolve_and_an_unknown_id_refuses() {
-    assert_eq!(Shape::of(entry::CONFIG_NYM_AUTH), Some(Shape::Config));
-    assert_eq!(Shape::of(entry::NATIVE_NYM_AUTH), Some(Shape::Native));
-    // The ids round-trip.
-    assert_eq!(Shape::Config.id(), entry::CONFIG_NYM_AUTH);
-    assert_eq!(Shape::Native.id(), entry::NATIVE_NYM_AUTH);
-    // The default: the config-composed chain (#198's cutover, validated live as the
-    // default — v0.12.0), not the native plugin.
+    // Public entry IDs in docs/zkp-new-credential-guide.md.
+    for (name, shape) in [
+        ("config nym_auth", Shape::Config),
+        ("native nym_auth", Shape::Native),
+    ] {
+        assert_eq!(Shape::of(name), Some(shape));
+        assert_eq!(shape.id(), name);
+    }
     assert_eq!(Shape::DEFAULT, Shape::Config);
-    // An unknown id refuses: no guessing a shape.
     for unknown in [
         "",
         "nym_auth",
@@ -60,23 +52,6 @@ fn the_entries_resolve_and_an_unknown_id_refuses() {
     ] {
         assert_eq!(Shape::of(unknown), None, "{unknown:?}");
     }
-}
-
-/// The admission of the fixture credential's issuer chain for the query, against an empty
-/// trust store, at `now` — the same glue the wasm presenter and the e2e chains run.
-fn admission(
-    query: &Value,
-    mdoc: &Mdoc,
-    now: DateTime,
-) -> Result<AdmittedIssuer, Unadmitted<ChainRefusal>> {
-    let authorities = QueryAuthorities::of(&CredentialQuery::parse(query).unwrap()).unwrap();
-    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    AdmittedIssuer::resolve(
-        &authorities,
-        Some(&chain),
-        &TrustStore::parse("[]").unwrap(),
-        now,
-    )
 }
 
 /// The presentation of `query` and `data` with `system`, in the session of [`NONCE`],
@@ -90,8 +65,9 @@ fn present(
     seed: &[u8; 16],
 ) -> registry::Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let formats = siros_zkp_req::ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
     let mdoc = Mdoc::parse(data).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
@@ -119,8 +95,9 @@ fn prepare(
     seed: &[u8; 16],
 ) -> registry::Prepared {
     let now = DateTime::from_unix(NOW).unwrap();
-    let credential_query = CredentialQuery::parse(query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let zkp_query = siros_zkp_catalogues::testing::read_query(query, ZkpReqQuery::parse)
+        .unwrap()
+        .unwrap();
     let formats = siros_zkp_req::ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
     let mdoc = Mdoc::parse(data).unwrap();
     let issuer = admission(query, &mdoc, now).unwrap();
@@ -137,25 +114,6 @@ fn prepare(
         now,
     )
     .unwrap()
-}
-
-/// The verifier's input for a presentation, at the flow test's clock and tolerance.
-fn verify_input<'a>(
-    query: &'a Value,
-    metadata: &'a Value,
-    trust_anchors: &'a [Certificate],
-    presentation: &'a [u8],
-    session: &'a siros_zkp_catalogues::presenter::Session,
-) -> VerifyInput<'a> {
-    VerifyInput {
-        query,
-        client_metadata: metadata,
-        session,
-        presentation,
-        now: DateTime::from_unix(NOW + 5).unwrap(),
-        tolerance: Tolerance::seconds(60, 600),
-        trust_anchors,
-    }
 }
 
 /// Both registry entries compose the same presentation, per system, per composition: the
@@ -175,7 +133,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
     let metadata = client_metadata();
     let session = session(&query, NONCE);
 
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         for composition in [
             present as fn(Shape, NymAuthSystem, &Value, &str, &[u8; 16]) -> _,
             prepare,
@@ -192,7 +150,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
                 "{system:?}"
             );
             assert_eq!(
-                config.pseudonym().as_bytes(),
+                config.pseudonym().unwrap().as_bytes(),
                 &expected_pseudonym(&SEED, CLIENT_ID),
                 "{system:?}"
             );
@@ -204,15 +162,18 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
             let config_bytes = config
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             let native_bytes = native
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             let default_bytes = default
                 .prove(&signature, &TestProver { fail: None })
                 .unwrap()
-                .encode();
+                .encode()
+                .unwrap();
             assert_eq!(config_bytes, native_bytes, "{system:?}: the entries differ");
             assert_eq!(
                 default_bytes, config_bytes,
@@ -226,7 +187,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
                     &TestVerifier,
                 )
                 .unwrap();
-                assert_eq!(reference.system, system);
+                assert_eq!(reference.statement().system(), system);
                 let composed =
                     config_verify::verify::<siros_zkp_catalogues::rulebook::NymAuthRulebook>(
                         &verify_input(&query, &metadata, &trust_anchors, bytes, &session),

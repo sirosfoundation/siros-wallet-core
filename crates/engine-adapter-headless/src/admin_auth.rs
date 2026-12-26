@@ -4,6 +4,8 @@
 //! this router or credential.
 
 use axum::http::{HeaderMap, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 
 /// The default token audience for this holder's administrative API.
 pub const DEFAULT_ADMIN_AUDIENCE: &str = "siros-headless-holder-admin";
@@ -31,7 +33,7 @@ impl AdminScope {
 }
 
 /// The verifier for the admin API's HS256 bearer tokens. The symmetric key is
-/// provisioned out of band; a missing or short key refuses holder startup.
+/// provisioned out of band; a missing or short key disables the admin API.
 pub struct AdminAuth {
     keys: jose_rs::jwk::JwkSet,
     audience: String,
@@ -39,7 +41,8 @@ pub struct AdminAuth {
 
 impl AdminAuth {
     pub fn new(encoded_key: &str, audience: &str) -> Result<Self, String> {
-        let key = siros_codec::base64url::decode(encoded_key)
+        let key = URL_SAFE_NO_PAD
+            .decode(encoded_key)
             .map_err(|error| format!("HOLDER_ADMIN_AUTH_KEY is not base64url: {error}"))?;
         if key.len() < 32 {
             return Err("HOLDER_ADMIN_AUTH_KEY must contain at least 32 bytes".to_owned());
@@ -50,7 +53,7 @@ impl AdminAuth {
         let keys = serde_json::json!({
             "keys": [{
                 "kty": "oct",
-                "k": siros_codec::base64url::encode(&key).into_string(),
+                "k": URL_SAFE_NO_PAD.encode(&key),
                 "alg": "HS256",
                 "use": "sig",
                 "kid": "headless-holder-admin",

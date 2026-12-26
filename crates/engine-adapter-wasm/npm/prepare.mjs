@@ -62,6 +62,30 @@ if (!wasm || !fs.existsSync(path.join(pkgDir, wasm))) {
   process.exit(1);
 }
 
+// Keep presentation wording in a separate module so a standalone matcher never loads it.
+const directory = path.join(pkgDir, 'locales');
+const sources = Object.fromEntries(fs.readdirSync(directory).sort().map(language => [
+  language, ['formats', 'openid4vp', 'paso', 'qes', 'zkp'].map(name =>
+    fs.readFileSync(path.join(directory, language, name + '.mf2'), 'utf8')),
+]));
+fs.writeFileSync(path.join(pkgDir, 'wording.js'),
+  `const sources = ${JSON.stringify(sources)};
+export function wording(locales = []) {
+  const preferred = [...new Set([...locales, 'en'])];
+  const languages = new Set(preferred.map(tag => tag.split('-')[0].toLowerCase()));
+  return { locales: preferred, sources: [...languages].flatMap(lang => Object.hasOwn(sources, lang) ? sources[lang] : []) };
+}
+`);
+fs.writeFileSync(path.join(pkgDir, 'wording.d.ts'),
+  "export function wording(locales?: readonly string[]): import('./engine_adapter_wasm.js').Wording;\n");
+
+// Publish the optional high-level SDK beside the generated Wasm bindings.
+const sdk = path.join(here, 'sdk');
+const modules = fs.readdirSync(sdk).filter(name => /\.(?:js|d\.ts)$/.test(name));
+for (const name of modules) {
+  fs.copyFileSync(path.join(sdk, name), path.join(pkgDir, name));
+}
+
 // The merge: the template's identity, the generated's build facts.
 const pkg = {
   ...template,
@@ -69,7 +93,7 @@ const pkg = {
   collaborators: generated.collaborators,
   main: generated.main,
   types: generated.types,
-  files: generated.files,
+  files: [...new Set([...generated.files, 'wording.js', 'wording.d.ts', ...modules])],
   sideEffects: generated.sideEffects,
   version: version || generated.version,
 };

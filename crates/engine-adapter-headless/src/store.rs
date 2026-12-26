@@ -14,8 +14,30 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+/// Resolved documents kept in the same seal as their credential. JSON documents are
+/// passed through as text. The shared registrar owns their precedence and parsing.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Metadata {
+    /// Effective SD-JWT VC Type Metadata (SD-JWT VC §6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_metadata: Option<String>,
+    /// Extended types, nearest first (SD-JWT VC §6.4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<String>,
+    /// Issuer display array (OpenID4VCI §12.2.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_display: Option<String>,
+    /// Configuration's credential_metadata (OpenID4VCI §12.2.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<String>,
+    /// Credential Response's credential_metadata (OpenID4VCI §8.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+}
+
 /// One stored credential record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StoredRecord {
     /// The record's stable id (a uuid the store assigns).
     pub id: String,
@@ -28,6 +50,9 @@ pub struct StoredRecord {
     /// The display name, when the issuance metadata carried one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Resolved documents collected at issuance.
+    #[serde(flatten)]
+    pub metadata: Metadata,
     /// The `kid` of the WSCD-held binding key — the credential's `cnf.jkt`
     /// names the same key's thumbprint. The bytes of the key never reach
     /// the store.
@@ -228,6 +253,7 @@ mod tests {
                 credential: "x.y.z".into(),
                 credential_type: "uri:eu.ebw.oid.1".into(),
                 display_name: Some("EBW-OID".into()),
+                metadata: Metadata::default(),
                 binding_kid: "kid-1".into(),
                 stored_at: 0,
             })
@@ -261,6 +287,7 @@ mod tests {
                 credential: "SECRET-CREDENTIAL".into(),
                 credential_type: "t".into(),
                 display_name: None,
+                metadata: Metadata::default(),
                 binding_kid: "k".into(),
                 stored_at: 0,
             })

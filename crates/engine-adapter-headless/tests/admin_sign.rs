@@ -9,6 +9,9 @@
 
 mod support;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+
 #[tokio::test]
 async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
     let base = support::serve_admin_api().await;
@@ -33,8 +36,8 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
     let payload = b"the proof's to-be-signed bytes".as_slice();
     let tbs = format!(
         "{}.{}",
-        siros_codec::base64url::encode(header.as_bytes()),
-        siros_codec::base64url::encode(payload),
+        URL_SAFE_NO_PAD.encode(header.as_bytes()),
+        URL_SAFE_NO_PAD.encode(payload),
     );
 
     let signed: serde_json::Value = client
@@ -42,7 +45,7 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
         .bearer_auth(support::admin_token("sign"))
         .json(&serde_json::json!({
             "kid": kid,
-            "data": siros_codec::base64url::encode(tbs.as_bytes()).into_string(),
+            "data": URL_SAFE_NO_PAD.encode(tbs.as_bytes()),
         }))
         .send()
         .await
@@ -71,7 +74,7 @@ async fn the_sign_route_answers_a_signature_verifying_against_the_public_jwk() {
         .bearer_auth(support::admin_token("sign"))
         .json(&serde_json::json!({
             "kid": "a-key-the-wscd-does-not-hold",
-            "data": siros_codec::base64url::encode(b"anything").into_string(),
+            "data": URL_SAFE_NO_PAD.encode(b"anything"),
         }))
         .send()
         .await

@@ -1,0 +1,21 @@
+# The test app's Swedish wording of siros-openid4vp's statements.
+@locale sv
+@dir ltr
+---
+
+[openid4vp.wallet]
+deny = Avbryt
+share = Dela
+none = Inget
+credential = Intyg
+request_title = Dela dina uppgifter
+yes = Ja
+no = Nej
+claim = attribut
+null = Inget värde
+text = {$value}
+number = {$value :number}
+date = {$value :date}
+date_time = {$value :datetime}
+bytes = {$length} byte
+label = {$label}

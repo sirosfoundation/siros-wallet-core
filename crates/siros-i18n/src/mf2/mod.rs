@@ -1,7 +1,7 @@
 //! MessageFormat 2: its syntax, its data model, and the data model's rules.
 
 pub(crate) mod ast;
-#[cfg(any(feature = "number", feature = "currency"))]
-pub(crate) mod number;
+#[cfg(feature = "check")]
+pub(crate) mod nfc;
 pub(crate) mod parse;
 pub(crate) mod valid;

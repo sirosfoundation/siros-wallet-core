@@ -29,6 +29,10 @@ pub struct GateInputs {
 /// input is absent — carried by neither the credential nor the vouching
 /// anchor's configuration (§8.2.2: a gate MUST NOT pass because its input
 /// is absent).
+#[expect(
+    clippy::disallowed_types,
+    reason = "main's WMP API holds the allow-list and the tenants as ordered sets"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PrincipalGate {
     /// Admits exactly these participant identifiers. When

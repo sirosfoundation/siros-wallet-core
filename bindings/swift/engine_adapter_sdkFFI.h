@@ -251,6 +251,34 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureStr
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD_METHOD0
+typedef void (*UniffiCallbackInterfaceCircuitDownloadMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD0
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD1
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod1)(uint64_t, RustBuffer, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD2
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD0
 typedef void (*UniffiCallbackInterfaceHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
@@ -336,6 +364,30 @@ typedef void (*UniffiCallbackInterfaceHttpClientMethod0)(uint64_t, RustBuffer, U
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD0
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteVoid _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD1
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod1)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD2
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod2)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD3
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD3
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod3)(uint64_t, RustBuffer, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PDP_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PDP_METHOD0
 typedef void (*UniffiCallbackInterfacePdpMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
@@ -352,6 +404,60 @@ typedef void (*UniffiCallbackInterfacePdpMethod1)(uint64_t, RustBuffer, UniffiFo
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PDP_METHOD2
 typedef void (*UniffiCallbackInterfacePdpMethod2)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
     );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD0
+typedef void (*UniffiCallbackInterfacePresentationHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD1
+typedef void (*UniffiCallbackInterfacePresentationHostMethod1)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD2
+typedef void (*UniffiCallbackInterfacePresentationHostMethod2)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD3
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD3
+typedef void (*UniffiCallbackInterfacePresentationHostMethod3)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD0
+typedef void (*UniffiCallbackInterfaceProofHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD1
+typedef void (*UniffiCallbackInterfaceProofHostMethod1)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
+typedef struct UniffiVTableCallbackInterfaceCircuitDownload {
+    UniffiCallbackInterfaceCircuitDownloadMethod0 _Nonnull download;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceCircuitDownload;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_FILES
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_FILES
+typedef struct UniffiVTableCallbackInterfaceCircuitFiles {
+    UniffiCallbackInterfaceCircuitFilesMethod0 _Nonnull read;
+    UniffiCallbackInterfaceCircuitFilesMethod1 _Nonnull keep;
+    UniffiCallbackInterfaceCircuitFilesMethod2 _Nonnull evict;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceCircuitFiles;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_HOST
@@ -382,6 +488,17 @@ typedef struct UniffiVTableCallbackInterfaceHttpClient {
 } UniffiVTableCallbackInterfaceHttpClient;
 
 #endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ISSUANCE_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ISSUANCE_HOST
+typedef struct UniffiVTableCallbackInterfaceIssuanceHost {
+    UniffiCallbackInterfaceIssuanceHostMethod0 _Nonnull receiveIssuance;
+    UniffiCallbackInterfaceIssuanceHostMethod1 _Nonnull requestKeyAttestation;
+    UniffiCallbackInterfaceIssuanceHostMethod2 _Nonnull requestHolderCommitment;
+    UniffiCallbackInterfaceIssuanceHostMethod3 _Nonnull requestAuxiliaryData;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceIssuanceHost;
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PDP
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PDP
 typedef struct UniffiVTableCallbackInterfacePdp {
@@ -391,6 +508,107 @@ typedef struct UniffiVTableCallbackInterfacePdp {
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
 } UniffiVTableCallbackInterfacePdp;
 
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PRESENTATION_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PRESENTATION_HOST
+typedef struct UniffiVTableCallbackInterfacePresentationHost {
+    UniffiCallbackInterfacePresentationHostMethod0 _Nonnull requestWallet;
+    UniffiCallbackInterfacePresentationHostMethod1 _Nonnull review;
+    UniffiCallbackInterfacePresentationHostMethod2 _Nonnull authenticate;
+    UniffiCallbackInterfacePresentationHostMethod3 _Nonnull onHeldError;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfacePresentationHost;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PROOF_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PROOF_HOST
+typedef struct UniffiVTableCallbackInterfaceProofHost {
+    UniffiCallbackInterfaceProofHostMethod0 _Nonnull seed;
+    UniffiCallbackInterfaceProofHostMethod1 _Nonnull prove;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceProofHost;
+
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WALLET
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WALLET
+void*_Nonnull uniffi_engine_adapter_sdk_fn_clone_wallet(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FREE_WALLET
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FREE_WALLET
+void uniffi_engine_adapter_sdk_fn_free_wallet(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_CANCEL
+uint64_t uniffi_engine_adapter_sdk_fn_method_wallet_cancel(void*_Nonnull ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_ISSUE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_ISSUE
+uint64_t uniffi_engine_adapter_sdk_fn_method_wallet_issue(void*_Nonnull ptr, RustBuffer offer
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_PRESENT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_PRESENT
+uint64_t uniffi_engine_adapter_sdk_fn_method_wallet_present(void*_Nonnull ptr, RustBuffer request
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_RESUME
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLET_RESUME
+uint64_t uniffi_engine_adapter_sdk_fn_method_wallet_resume(void*_Nonnull ptr, RustBuffer redirect
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WALLETMATCHER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WALLETMATCHER
+void*_Nonnull uniffi_engine_adapter_sdk_fn_clone_walletmatcher(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FREE_WALLETMATCHER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FREE_WALLETMATCHER
+void uniffi_engine_adapter_sdk_fn_free_walletmatcher(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CONSTRUCTOR_WALLETMATCHER_NEW
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CONSTRUCTOR_WALLETMATCHER_NEW
+void*_Nonnull uniffi_engine_adapter_sdk_fn_constructor_walletmatcher_new(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+RustBuffer uniffi_engine_adapter_sdk_fn_method_walletmatcher_document_types(void*_Nonnull ptr, RustBuffer current, int8_t transactions, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DC_API
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DC_API
+RustBuffer uniffi_engine_adapter_sdk_fn_method_walletmatcher_match_dc_api(void*_Nonnull ptr, RustBuffer protocol, RustBuffer data, RustBuffer origin, RustBuffer current, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DCQL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_MATCH_DCQL
+RustBuffer uniffi_engine_adapter_sdk_fn_method_walletmatcher_match_dcql(void*_Nonnull ptr, RustBuffer query, RustBuffer current, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_REGISTER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_REGISTER
+void uniffi_engine_adapter_sdk_fn_method_walletmatcher_register(void*_Nonnull ptr, RustBuffer credentials, RustBuffer types, RustBuffer transactions, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_REMOVE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_REMOVE
+int8_t uniffi_engine_adapter_sdk_fn_method_walletmatcher_remove(void*_Nonnull ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_RESOLVE_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_RESOLVE_STATUS
+uint64_t uniffi_engine_adapter_sdk_fn_method_walletmatcher_resolve_status(void*_Nonnull ptr, RustBuffer issuers, uint64_t http, RustBuffer pdp
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_UPDATE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WALLETMATCHER_UPDATE
+int8_t uniffi_engine_adapter_sdk_fn_method_walletmatcher_update(void*_Nonnull ptr, RustBuffer credential, RustBuffer types, RustBuffer transactions, RustCallStatus *_Nonnull out_status
+);
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WMPENGINE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WMPENGINE
@@ -420,6 +638,11 @@ RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpengine_send(void*_Nonnull ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WMPENGINE_TAKE_NOTIFICATIONS
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WMPENGINE_TAKE_NOTIFICATIONS
 RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpengine_take_notifications(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WMPENGINE_WALLET
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_METHOD_WMPENGINE_WALLET
+void*_Nonnull uniffi_engine_adapter_sdk_fn_method_wmpengine_wallet(void*_Nonnull ptr, RustBuffer account, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WMPMLS
@@ -492,6 +715,16 @@ RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpmls_remove_member(void*_Nonnul
 RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpmls_self_update(void*_Nonnull ptr, RustBuffer group_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITDOWNLOAD
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITDOWNLOAD
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitdownload(UniffiVTableCallbackInterfaceCircuitDownload* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITFILES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITFILES
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitfiles(UniffiVTableCallbackInterfaceCircuitFiles* _Nonnull vtable
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_HOST
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_HOST
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_host(UniffiVTableCallbackInterfaceHost* _Nonnull vtable
@@ -502,14 +735,79 @@ void uniffi_engine_adapter_sdk_fn_init_callback_vtable_host(UniffiVTableCallback
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_httpclient(UniffiVTableCallbackInterfaceHttpClient* _Nonnull vtable
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_ISSUANCEHOST
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_ISSUANCEHOST
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_issuancehost(UniffiVTableCallbackInterfaceIssuanceHost* _Nonnull vtable
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PDP
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PDP
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(UniffiVTableCallbackInterfacePdp* _Nonnull vtable
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PRESENTATIONHOST
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PRESENTATIONHOST
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(UniffiVTableCallbackInterfacePresentationHost* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PROOFHOST
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PROOFHOST
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_proofhost(UniffiVTableCallbackInterfaceProofHost* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_DECISION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_DECISION
+RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_decision(RustBuffer reply, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_EVALUATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_EVALUATION
+RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_evaluation(RustBuffer request, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_RESOLUTION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_RESOLUTION
+RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_resolution(RustBuffer request, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_RESOLVED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_AUTHZEN_RESOLVED
+RustBuffer uniffi_engine_adapter_sdk_fn_func_authzen_resolved(RustBuffer reply, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CHECKED_PROOF_OPENINGS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CHECKED_PROOF_OPENINGS
+RustBuffer uniffi_engine_adapter_sdk_fn_func_checked_proof_openings(RustBuffer batch, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
+RustBuffer uniffi_engine_adapter_sdk_fn_func_circuit_artifact(RustBuffer system_id, RustBuffer files, RustBuffer download, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE
-void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, RustCallStatus *_Nonnull out_status
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, RustBuffer issuance, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, RustBuffer issuance, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, uint64_t proofs, RustBuffer issuance, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_DECODE_PROOF_JOB
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_DECODE_PROOF_JOB
+RustBuffer uniffi_engine_adapter_sdk_fn_func_decode_proof_job(RustBuffer job, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_ENCODE_PROOF_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_ENCODE_PROOF_ANSWER
+RustBuffer uniffi_engine_adapter_sdk_fn_func_encode_proof_answer(RustBuffer answer, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PING
@@ -518,9 +816,29 @@ uint64_t uniffi_engine_adapter_sdk_fn_func_ping(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PROOF_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PROOF_SEED
+RustBuffer uniffi_engine_adapter_sdk_fn_func_proof_seed(RustBuffer credential, RustBuffer auxiliary_data, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIAL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIAL
+RustBuffer uniffi_engine_adapter_sdk_fn_func_register_credential(RustBuffer credential, RustBuffer trust_store, int64_t now, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_REGISTER_CREDENTIALS
+RustBuffer uniffi_engine_adapter_sdk_fn_func_register_credentials(RustBuffer credentials, RustBuffer trust_store, int64_t now, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_RUN_PRE_AUTHORIZED_FLOW
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_RUN_PRE_AUTHORIZED_FLOW
 uint64_t uniffi_engine_adapter_sdk_fn_func_run_pre_authorized_flow(uint64_t http, uint64_t host, RustBuffer issuer_url
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_VERIFY_ISSUED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_VERIFY_ISSUED
+uint64_t uniffi_engine_adapter_sdk_fn_func_verify_issued(RustBuffer credential_issuer, RustBuffer configuration, RustBuffer credentials, RustBuffer proof_keys, uint64_t http, uint64_t pdp
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_ENGINE_ADAPTER_SDK_RUSTBUFFER_ALLOC
@@ -803,9 +1121,69 @@ void ffi_engine_adapter_sdk_rust_future_free_void(uint64_t handle
 void ffi_engine_adapter_sdk_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_DECISION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_DECISION
+uint16_t uniffi_engine_adapter_sdk_checksum_func_authzen_decision(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_EVALUATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_EVALUATION
+uint16_t uniffi_engine_adapter_sdk_checksum_func_authzen_evaluation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_RESOLUTION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_RESOLUTION
+uint16_t uniffi_engine_adapter_sdk_checksum_func_authzen_resolution(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_RESOLVED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_AUTHZEN_RESOLVED
+uint16_t uniffi_engine_adapter_sdk_checksum_func_authzen_resolved(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CHECKED_PROOF_OPENINGS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CHECKED_PROOF_OPENINGS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_checked_proof_openings(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
+uint16_t uniffi_engine_adapter_sdk_checksum_func_circuit_artifact(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE
 uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PRESENTATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PRESENTATION
+uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PROOFS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PROOFS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_DECODE_PROOF_JOB
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_DECODE_PROOF_JOB
+uint16_t uniffi_engine_adapter_sdk_checksum_func_decode_proof_job(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_ENCODE_PROOF_ANSWER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_ENCODE_PROOF_ANSWER
+uint16_t uniffi_engine_adapter_sdk_checksum_func_encode_proof_answer(void
     
 );
 #endif
@@ -815,9 +1193,99 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_ping(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PROOF_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PROOF_SEED
+uint16_t uniffi_engine_adapter_sdk_checksum_func_proof_seed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIAL
+uint16_t uniffi_engine_adapter_sdk_checksum_func_register_credential(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_REGISTER_CREDENTIALS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_register_credentials(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_RUN_PRE_AUTHORIZED_FLOW
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_RUN_PRE_AUTHORIZED_FLOW
 uint16_t uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_VERIFY_ISSUED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_VERIFY_ISSUED
+uint16_t uniffi_engine_adapter_sdk_checksum_func_verify_issued(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_CANCEL
+uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_ISSUE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_ISSUE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_issue(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_PRESENT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_PRESENT
+uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_present(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_RESUME
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLET_RESUME
+uint16_t uniffi_engine_adapter_sdk_checksum_method_wallet_resume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_DOCUMENT_TYPES
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_document_types(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_MATCH_DC_API
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_MATCH_DC_API
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dc_api(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_MATCH_DCQL
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_MATCH_DCQL
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_match_dcql(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_REGISTER
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_REGISTER
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_register(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_REMOVE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_REMOVE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_remove(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_RESOLVE_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_RESOLVE_STATUS
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_resolve_status(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_UPDATE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WALLETMATCHER_UPDATE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_walletmatcher_update(void
     
 );
 #endif
@@ -842,6 +1310,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_wmpengine_send(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WMPENGINE_TAKE_NOTIFICATIONS
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WMPENGINE_TAKE_NOTIFICATIONS
 uint16_t uniffi_engine_adapter_sdk_checksum_method_wmpengine_take_notifications(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WMPENGINE_WALLET
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_WMPENGINE_WALLET
+uint16_t uniffi_engine_adapter_sdk_checksum_method_wmpengine_wallet(void
     
 );
 #endif
@@ -911,9 +1385,39 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_wmpmls_self_update(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WALLETMATCHER_NEW
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WALLETMATCHER_NEW
+uint16_t uniffi_engine_adapter_sdk_checksum_constructor_walletmatcher_new(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WMPMLS_NEW
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WMPMLS_NEW
 uint16_t uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITDOWNLOAD_DOWNLOAD
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITDOWNLOAD_DOWNLOAD
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitdownload_download(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_READ
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_READ
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_read(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_KEEP
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_KEEP
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_EVICT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_EVICT
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict(void
     
 );
 #endif
@@ -1001,6 +1505,30 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_httpclient_send(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_RECEIVE_ISSUANCE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_RECEIVE_ISSUANCE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_receive_issuance(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_KEY_ATTESTATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_KEY_ATTESTATION
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_key_attestation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_HOLDER_COMMITMENT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_HOLDER_COMMITMENT
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_holder_commitment(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_AUXILIARY_DATA
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_AUXILIARY_DATA
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_auxiliary_data(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PDP_EVALUATE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PDP_EVALUATE
 uint16_t uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate(void
@@ -1016,6 +1544,42 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_pdp_resolve(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PDP_EVALUATE_ENTITLEMENT
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PDP_EVALUATE_ENTITLEMENT
 uint16_t uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate_entitlement(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REQUEST_WALLET
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REQUEST_WALLET
+uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_wallet(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REVIEW
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REVIEW
+uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_review(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_AUTHENTICATE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_AUTHENTICATE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_authenticate(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_ON_HELD_ERROR
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_ON_HELD_ERROR
+uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_on_held_error(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_SEED
+uint16_t uniffi_engine_adapter_sdk_checksum_method_proofhost_seed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_PROVE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_PROVE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_proofhost_prove(void
     
 );
 #endif

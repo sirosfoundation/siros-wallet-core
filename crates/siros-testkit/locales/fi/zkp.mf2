@@ -1,0 +1,16 @@
+# The test app's Finnish wording of siros-zkp-catalogues' statements.
+@locale fi
+@dir ltr
+---
+
+[zkp.card]
+title = Todistus peitenimellä
+pseudonym = Peitenimi
+pseudonym_value = Vain tämä palvelu saa tämän peitenimen
+age = Ikä
+age_between = {$min}–{$max}-vuotias
+age_at_least = Vähintään {$min}-vuotias
+age_at_most = Enintään {$max}-vuotias
+born_between = Syntynyt aikavälillä {$earliest}–{$cutoff}
+born_from = Syntynyt {$earliest} tai sen jälkeen
+born_until = Syntynyt {$cutoff} tai sitä ennen

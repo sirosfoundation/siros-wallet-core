@@ -1,0 +1,21 @@
+# The test app's Finnish wording of siros-openid4vp's statements.
+@locale fi
+@dir ltr
+---
+
+[openid4vp.wallet]
+deny = Peruuta
+share = Jaa
+none = Ei mitään
+credential = Todistus
+request_title = Jaa tietojasi
+yes = Kyllä
+no = Ei
+claim = attribuutti
+null = Ei arvoa
+text = {$value}
+number = {$value :number}
+date = {$value :date}
+date_time = {$value :datetime}
+bytes = Tavuja yhteensä {$length}
+label = {$label}

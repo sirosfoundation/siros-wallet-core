@@ -130,7 +130,7 @@ impl ParticipantCredential for PemParticipantCredential {
 /// objects.
 ///
 /// #399: the signing algorithm is DERIVED from the key itself
-/// (`CKA_KEY_TYPE` + `CKA_EC_PARAMS`, [`derive_algorithm`]) — the same
+/// (`CKA_KEY_TYPE` + `CKA_EC_PARAMS`, `derive_algorithm`) — the same
 /// set the software home derives from its PEM key's shape — and
 /// `ENGINE_PKCS11_ALG` cross-checks it at startup, never names it.
 #[cfg(feature = "pkcs11")]
@@ -242,7 +242,7 @@ impl Pkcs11ParticipantCredential {
     /// Builds the credential from the token: the module, the slot (the
     /// first slot with a token when unnamed), the login PIN, the private
     /// key object's label, and the chain PEM — with the signing
-    /// algorithm **derived from the key** ([`derive_algorithm`], #399).
+    /// algorithm **derived from the key** (`derive_algorithm`, #399).
     ///
     /// `configured_alg` is `ENGINE_PKCS11_ALG`: the deployment's startup
     /// cross-check, never the algorithm's source. When non-empty and

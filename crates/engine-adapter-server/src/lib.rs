@@ -30,6 +30,7 @@
 // is a std HashMap - the tests' token mint fills one. Allowed here.
 #![allow(clippy::disallowed_types)]
 
+pub mod circuits;
 pub mod config;
 pub mod dev_mode;
 pub mod dpop;
@@ -43,6 +44,7 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+mod presentation;
 pub mod ratelimit;
 pub mod retention;
 pub mod shared_outbox;
@@ -56,6 +58,7 @@ pub mod well_known;
 
 use std::sync::Arc;
 
+use crate::config::RuntimeConfig;
 use crate::outbox::Outbox;
 use wmp_core::peer::Peer;
 
@@ -152,29 +155,53 @@ impl EngineServer {
         Some(serde_json::json!({ "keys": [jwk] }))
     }
 
-    /// Builds the server from `config`: the token validator, the flow
-    /// runtime, the session-backed handler over both, and the peer.
-    ///
-    /// The flow families register on `runtime` after construction; a flow
-    /// type nobody registered answers `-31005` (core §10.3).
-    /// Builds the server from `config`, choosing the store by
-    /// `persistence_path` (the standalone engine's convenience: memory by
-    /// default, file-backed when a path is named).
-    pub fn new(config: config::Config) -> Self {
-        let (store, invitations) = stores_from_config(&config);
+    /// Build a server with the configured persistence and HTTP transport.
+    /// Pass a plain [`config::Config`] for the native client or [`config::Config::with_http`]
+    /// to supply a transport.
+    pub fn new(config: impl Into<RuntimeConfig>) -> Self {
+        let config = config.into();
+        let (store, invitations) = stores_from_config(&config.settings);
         Self::with_stores(config, store, invitations)
     }
 
-    /// Builds the server over caller-provided stores — the pluggable
-    /// injection point for deployments that bring their own persistence
-    /// (the Android SDK's Room-backed store, the iOS SDK's Core Data, the
-    /// Go backend's database). The [`SessionStore`] and
-    /// [`InvitationStore`] traits are the boundary; this constructor
-    /// accepts any implementation.
+    /// Use the caller's session and invitation stores.
     pub fn with_stores(
+        config: impl Into<RuntimeConfig>,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+    ) -> Self {
+        Self::assemble(config.into(), store, invitations, None)
+    }
+
+    /// Build a remote orchestrator over custom persistence and outbound HTTP ports.
+    pub fn with_stores_and_http(
         config: config::Config,
         store: Arc<dyn wmp_core::session::SessionStore>,
         invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        http: Arc<dyn engine_ports::HttpClient>,
+    ) -> Self {
+        Self::with_stores(config.with_http(http), store, invitations)
+    }
+
+    /// The headless holder answers wallet callbacks in process. Its network policy
+    /// and HTTP client are configured in the same way as for a remote wallet.
+    pub fn with_stores_and_host(
+        config: impl Into<RuntimeConfig>,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        host: Arc<dyn engine_ports::Host>,
+    ) -> Self {
+        Self::assemble(config.into(), store, invitations, Some(host))
+    }
+
+    fn assemble(
+        RuntimeConfig {
+            settings: config,
+            http,
+        }: RuntimeConfig,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        local: Option<Arc<dyn engine_ports::Host>>,
     ) -> Self {
         // The per-token revocation list (engine-parity.md §8 G2): the
         // tenant-bound deployment's cheap per-token revocation, consulted
@@ -189,18 +216,18 @@ impl EngineServer {
         // and the host bridge starts the flow's asks under it.
         let flows = crate::host_bridge::FlowSessions::new();
 
-        // The ports the engine core runs on. The server adapter supplies:
-        // the HTTP client (the flow families' fetches; reqwest with rustls
-        // on the server, or the TEE's client), the system clock, the OS
-        // RNG, the remote wallet (the WMP client) as the Host — its asks
-        // ride child flows through the host bridge — the PDP client, the
-        // in-memory KV store, and a no-op telemetry.
-        let remote_host = Arc::new(crate::ports::RemoteHost::new(flows.clone()));
+        let (host, remote) = match local {
+            Some(host) => (host, None),
+            None => {
+                let remote = Arc::new(ports::RemoteHost::new(flows.clone()));
+                (remote.clone() as Arc<dyn engine_ports::Host>, Some(remote))
+            }
+        };
         let ports = Arc::new(engine_core::Ports {
-            http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
+            http: http.unwrap_or_else(|| Arc::new(ports::ServerHttpClient::new(&config))),
             clock: Arc::new(crate::ports::SystemClock),
             rng: Arc::new(crate::ports::OsRng),
-            host: remote_host.clone(),
+            host,
             pdp: Arc::new(crate::ports::BackendProxyPdp::new(&config)),
             kv: Arc::new(crate::ports::InMemoryKv::default()),
             telemetry: Arc::new(crate::ports::NoopTelemetry),
@@ -209,6 +236,11 @@ impl EngineServer {
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -219,10 +251,6 @@ impl EngineServer {
         // runtime). The peer carries the outbox transport: every
         // outbound notification lands in the log, so the SSE route
         // serves what the flows send.
-        let peer_store = store.clone();
-        let peer_config = config.clone();
-        let _peer_validator = validator.clone();
-        let peer_outbox = outbox.clone();
         // The invitation service (issue #77): the caller-provided store,
         // the key when the provider's public URL is configured.
         let invitation_key = (!config.public_url.is_empty())
@@ -237,20 +265,21 @@ impl EngineServer {
             })
             .flatten();
         let (peer, runtime, session_service, retention) = build_peer(
-            &peer_config,
-            &peer_store,
-            ports.clone(),
-            peer_outbox,
-            flows,
+            &config,
+            &store,
+            ports,
+            outbox.clone(),
+            flows.clone(),
             invitations.clone(),
             invitation_key.as_ref(),
         );
 
-        // The host bridge: the engine's asks as child flows over the peer,
-        // their completions routed back through the same registry the
-        // dispatch uses. The remote host carries it from here on.
-        let bridge = crate::host_bridge::WmpHostBridge::new(peer.clone(), store.clone());
-        remote_host.set_bridge(bridge);
+        // A remote wallet answers the host's asks through WMP child flows.
+        let bridge = remote.map(|host| {
+            let bridge = host_bridge::WmpHostBridge::new(peer.clone(), store.clone());
+            host.set_bridge(bridge.clone());
+            bridge
+        });
 
         // The flow families register on THE runtime the handler
         // dispatches to (the drop-in server: a flow type nobody
@@ -268,7 +297,17 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            let presentation: Arc<dyn engine_core::runtime::FlowHandler> = match bridge {
+                Some(bridge) => Arc::new(presentation::Presentation::new(
+                    bridge,
+                    Arc::downgrade(&runtime),
+                    flows,
+                )),
+                None => Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+                    engine_oid4vp::PdpTrust,
+                )))),
+            };
+            if let Err(err) = runtime.register(presentation) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -280,102 +319,6 @@ impl EngineServer {
             }
         }
 
-        Self {
-            peer,
-            store,
-            validator,
-            runtime,
-            outbox,
-            dpop: dpop::DpopVerifier::new(),
-            tickets: Arc::new(events_ticket::TicketBox::new()),
-            revocation,
-            invitations,
-            invitation_key,
-            session_service,
-            retention,
-            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
-                config.invitation_mint_limit,
-            )),
-            participant_credential: crate::participant::from_config(&config),
-            config,
-        }
-    }
-
-    /// Builds the server over caller-provided stores AND a caller-provided
-    /// Host — the headless holder's injection point (the design's "policy
-    /// and an HSM in place of a screen"): the same peer, runtime, outbox
-    /// and invitation machinery as [`Self::with_stores`], but the engine's
-    /// asks (match, consent, the vp construction) answer IN-PROCESS through
-    /// the given host instead of riding child flows to a remote wallet
-    /// client. The host bridge is skipped — it exists to carry a
-    /// [`crate::ports::RemoteHost`]'s asks over the peer, which a local
-    /// host never needs.
-    pub fn with_stores_and_host(
-        config: config::Config,
-        store: Arc<dyn wmp_core::session::SessionStore>,
-        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
-        host: Arc<dyn engine_ports::Host>,
-    ) -> Self {
-        let revocation = Arc::new(token::JtiBlacklist::default());
-        let validator = Arc::new(
-            token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
-        );
-        let outbox = Arc::new(Outbox::new());
-        let flows = crate::host_bridge::FlowSessions::new();
-        let ports = Arc::new(engine_core::Ports {
-            http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
-            clock: Arc::new(crate::ports::SystemClock),
-            rng: Arc::new(crate::ports::OsRng),
-            host: host.clone(),
-            pdp: Arc::new(crate::ports::BackendProxyPdp::new(&config)),
-            kv: Arc::new(crate::ports::InMemoryKv::default()),
-            telemetry: Arc::new(crate::ports::NoopTelemetry),
-            consent_check: engine_ports::ConsentCheckMode::Warn,
-            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
-            require_authorization_response_issuer: config.require_authorization_response_issuer,
-            notifications: std::sync::Arc::new(
-                engine_core::oid4vci::notification::NotificationContexts::default(),
-            ),
-        });
-        let peer_store = store.clone();
-        let peer_config = config.clone();
-        let peer_outbox = outbox.clone();
-        let invitation_key = (!config.public_url.is_empty())
-            .then(|| {
-                crate::invitation::InvitationKey::generate()
-                    .map(Arc::new)
-                    .map_err(|err| {
-                        eprintln!("engine-server: {err}");
-                        err
-                    })
-                    .ok()
-            })
-            .flatten();
-        let (peer, runtime, session_service, retention) = build_peer(
-            &peer_config,
-            &peer_store,
-            ports.clone(),
-            peer_outbox,
-            flows,
-            invitations.clone(),
-            invitation_key.as_ref(),
-        );
-        if !config.relay_mode {
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow)) {
-                eprintln!("engine-server: register the oid4vci family: {err}");
-                std::process::exit(1);
-            }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
-                eprintln!("engine-server: register the oid4vp family: {err}");
-                std::process::exit(1);
-            }
-            if let Err(err) = runtime.register(Arc::new(
-                engine_core::oid4vci::notification::CredentialNotificationFlow,
-            )) {
-                eprintln!("engine-server: register the credential_notification family: {err}");
-                std::process::exit(1);
-            }
-        }
         Self {
             peer,
             store,
@@ -435,6 +378,10 @@ impl EngineServer {
 /// directory, the memory stores otherwise (the default). A deployment
 /// bringing its own persistence calls [`EngineServer::with_stores`]
 /// directly and never runs this.
+///
+/// A directory that cannot be created, or a session store file that does
+/// not load, stops the start: the engine would otherwise overwrite the
+/// file at its first write (#231).
 fn stores_from_config(
     config: &config::Config,
 ) -> (
@@ -448,11 +395,20 @@ fn stores_from_config(
         )
     } else {
         let dir = std::path::PathBuf::from(&config.persistence_path);
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!(
+                "engine-server: create the persistence directory {}: {err}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
+        let sessions = wmp_core::session::FileSessionStore::open(dir.join("sessions.json"))
+            .unwrap_or_else(|err| {
+                eprintln!("engine-server: open the session store: {err}");
+                std::process::exit(1);
+            });
         (
-            Arc::new(wmp_core::session::FileSessionStore::open(
-                dir.join("sessions.json").to_str().unwrap_or_default(),
-            )),
+            Arc::new(sessions),
             Arc::new(wmp_core::invitation::FileInvitationStore::open(
                 dir.join("invitations.json").to_str().unwrap_or_default(),
             )),
@@ -715,7 +671,13 @@ async fn async_main() {
                 }
             }
         }
-        _ => config::Config::from_env(),
+        _ => match config::Config::from_env() {
+            Ok(config) => config,
+            Err(unknown) => {
+                eprintln!("engine-server: {unknown}");
+                std::process::exit(1);
+            }
+        },
     };
 
     let server = Arc::new(EngineServer::new(config.clone()));

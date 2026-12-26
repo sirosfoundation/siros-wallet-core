@@ -78,8 +78,9 @@ pub async fn request_client_attestation(
     audience: &str,
     client_id: &str,
     challenge: &str,
-    algorithms: &[super::key_algorithm::KeyAlgorithm],
+    algorithms: Option<&[super::key_algorithm::KeyAlgorithm]>,
 ) -> Option<ClientAttestation> {
+    let algorithms = algorithms?;
     let result = host
         .request_attestation(AttestationParams {
             flow_id: flow_id.to_owned(),
@@ -142,18 +143,7 @@ pub fn attestation_headers(attestation: Option<&ClientAttestation>) -> Vec<(Stri
 /// challenge in the Client Attestation PoP: a 400/401 whose body's
 /// `error` is `use_attestation_challenge`.
 pub fn is_attestation_challenge_error(status: u16, body: &[u8]) -> bool {
-    if status != 400 && status != 401 {
-        return false;
-    }
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|v| v.as_str())
-                .map(|error| error == "use_attestation_challenge")
-        })
-        .unwrap_or(false)
+    super::wire::ErrorCode::from_body(body).is_some_and(|code| code.attestation_challenge(status))
 }
 
 /// The challenge from a response's `OAuth-Client-Attestation-Challenge`

@@ -1,0 +1,21 @@
+# The test app's Finnish wording of siros-qes's statements.
+@locale fi
+@dir ltr
+---
+
+[qes.approval]
+title_signatures = Vahvista hyväksytyt sähköiset allekirjoitukset
+title_seals = Vahvista hyväksytyt sähköiset leimat
+confirm = Hyväksy
+creates_eidas_signatures = Hyväksynnällä luodaan Euroopan unionin eIDAS-asetuksen mukaisia hyväksyttyjä sähköisiä allekirjoituksia
+creates_eidas_seals = Hyväksynnällä luodaan Euroopan unionin eIDAS-asetuksen mukaisia hyväksyttyjä sähköisiä leimoja
+count = Allekirjoitusten määrä
+name = Nimi
+no_name = Tällä asiakirjalla ei ole nimeä
+one_time_password = Kertakäyttösalasana
+link = Linkki asiakirjaan
+embedded = Sisältyy pyyntöön
+integrity = Eheys
+verified = Tarkistettu automaattisesti
+unverified = Ei tarkistettu
+section = Asiakirja {$document :integer useGrouping=never}

@@ -19,17 +19,31 @@
 
 siros_explain::scope!("syntax");
 
-mod calendar;
 mod checked;
-mod iso4217;
+pub mod code;
+mod expr;
 mod keyed;
 mod list;
-mod malformed;
-mod value;
+mod number;
+mod pattern;
+mod schema;
+#[cfg(feature = "write")]
+mod schemas;
+pub mod source;
+mod table;
 
-pub use calendar::{Date, DateTime, Fraction, Offset, OffsetTime, Second, Time};
-pub use iso4217::Currency;
+/// The schemas of ISO 8601 and RFC 3339 dates and times, ISO 4217 currencies and amounts, counts,
+/// digits and decimals: `count`, `digits`, `decimal`, `currency`, `currency_code`, `amount`,
+/// `date`, `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`, `offset_time`,
+/// `date_time` and `time_zone`.
+pub const ISO: &str = include_str!(concat!(env!("OUT_DIR"), "/iso.schemas"));
+
 pub use keyed::{Entry, Keyed, Repeated};
 pub use list::AllOf;
-pub use malformed::Malformed;
-pub use value::{Amount, Count, Decimal, Digits};
+pub use number::{Digits, Field, Number};
+pub use schema::{Conditions, Fields, Malformed, Refused, Rules, Schema, Value, Words};
+#[cfg(feature = "write")]
+pub use schemas::{RuleSet, SchemaError, Schemas};
+#[cfg(feature = "write")]
+pub use table::HeldTables;
+pub use table::{Index, Tables};

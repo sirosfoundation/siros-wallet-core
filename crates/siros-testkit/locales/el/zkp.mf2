@@ -1,0 +1,16 @@
+# The test app's Greek wording of siros-zkp-catalogues' statements.
+@locale el
+@dir ltr
+---
+
+[zkp.card]
+title = Βεβαίωση με ψευδώνυμο
+pseudonym = Ψευδώνυμο
+pseudonym_value = Ψευδώνυμο που λαμβάνει μόνο αυτή η υπηρεσία
+age = Ηλικία
+age_between = Από {$min} έως {$max} ετών
+age_at_least = {$min} ετών και άνω
+age_at_most = Έως {$max} ετών
+born_between = Ημερομηνία γέννησης από {$earliest} έως {$cutoff}
+born_from = Ημερομηνία γέννησης από {$earliest} και μετά
+born_until = Ημερομηνία γέννησης έως και {$cutoff}

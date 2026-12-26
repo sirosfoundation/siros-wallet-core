@@ -1,0 +1,21 @@
+# The test app's Swedish wording of siros-qes's statements.
+@locale sv
+@dir ltr
+---
+
+[qes.approval]
+title_signatures = Godkänn kvalificerade underskrifter
+title_seals = Godkänn kvalificerade stämplar
+confirm = Godkänn
+creates_eidas_signatures = Skapar kvalificerade elektroniska underskrifter enligt EU-förordningen eIDAS
+creates_eidas_seals = Skapar kvalificerade elektroniska stämplar enligt EU-förordningen eIDAS
+count = Underskrifter
+name = Namn
+no_name = Dokumentet saknar namn
+one_time_password = Engångslösenord
+link = Länk till dokumentet
+embedded = Ingår i begäran
+integrity = Integritet
+verified = Kontrollerad automatiskt
+unverified = Inte kontrollerad
+section = Dokument {$document :integer useGrouping=never}

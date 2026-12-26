@@ -10,19 +10,26 @@ publish = false
 description = "The vector runner: loads the engine-vectors repository's scenarios and runs them against the engine core"
 
 [dependencies]
+time = { workspace = true, features = ["parsing", "macros"] }
 wmp-core = { path = "../wmp-core" }
 engine-ports = { path = "../engine-ports" }
 engine-core = { path = "../engine-core" }
+engine-oid4vp = { path = "../engine-oid4vp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 async-trait = "0.1"
 regex = "1"
+form_urlencoded = "1.2.3"
 # The encrypted-reply vector feature: a world that answers the
 # credential request with a JWE to the key the engine offered.
 jose-rs = { version = "0.13.1", default-features = false }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+siros-testkit = { workspace = true }
+base64 = { workspace = true }
 
 [lints]
 workspace = true

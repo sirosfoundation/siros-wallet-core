@@ -148,6 +148,19 @@ impl RpcError {
             data: None,
         }
     }
+
+    /// The refusal of a `wmp.flow.start` with a `flow_id` already used in the
+    /// session, live or ended (wmp-core §6.2): `-31006` with `data`
+    /// `{"reason": "flow_id_in_use", "retryable": false}`.
+    pub fn flow_id_in_use() -> Self {
+        Self::new(
+            ERR_FLOW_ERROR,
+            Some(serde_json::json!({
+                "reason": "flow_id_in_use",
+                "retryable": false,
+            })),
+        )
+    }
 }
 
 impl std::fmt::Display for RpcError {

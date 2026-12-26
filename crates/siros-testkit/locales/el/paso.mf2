@@ -1,0 +1,69 @@
+# The test app's Greek wording of siros-paso's statements.
+@locale el
+@dir ltr
+---
+
+[paso.mandate]
+mandate_id = Κωδικός αναφοράς εντολής
+mandatee = Εξουσιοδοτημένο μέρος
+action = Επιτρεπόμενη ενέργεια
+conditions = Όροι
+max_amount = Μέγιστο ποσό ανά χρήση
+max_count = Μέγιστος αριθμός χρήσεων
+period = Ανά περίοδο
+valid_from = Ισχύει από
+valid_until = Ισχύει έως
+amount = Ποσό
+payee = Δικαιούχος πληρωμής
+payee_logo = Λογότυπο δικαιούχου
+
+[paso.title]
+transaction = Επιβεβαίωση συναλλαγής
+payment = Επιβεβαίωση πληρωμής
+data_sharing = Έγκριση κοινοποίησης δεδομένων
+generic_payment = Επιβεβαιώστε την πληρωμή
+account_delegate = Εξουσιοδότηση εκπροσώπου για τον λογαριασμό
+recurring_payment = Έγκριση επαναλαμβανόμενης πληρωμής
+agent_purchase = Ανάθεση αγοράς σε ψηφιακό βοηθό
+mandate = Έγκριση εντολής
+
+[paso.confirm]
+confirm = Επιβεβαίωση
+allow_sharing = Έγκριση
+pay = Πληρωμή
+delegate = Εξουσιοδότηση εκπροσώπου
+mandate = Έγκριση εντολής
+agent = Εξουσιοδότηση ψηφιακού βοηθού
+authorize = Εξουσιοδότηση
+
+[paso.section]
+payment_details = Στοιχεία πληρωμής
+first_collection = Πρώτη χρέωση
+payment = Πληρωμή
+
+[paso.frequency]
+inda = εντός της ημέρας
+dail = καθημερινά
+week = κάθε εβδομάδα
+towk = κάθε δύο εβδομάδες
+twmn = δύο φορές τον μήνα
+mnth = κάθε μήνα
+tomn = κάθε δύο μήνες
+qutr = κάθε τρίμηνο
+fomn = κάθε τέσσερις μήνες
+semi = δύο φορές τον χρόνο
+year = κάθε χρόνο
+tyea = κάθε δύο χρόνια
+
+[paso.value]
+time = {$value :time}
+currency = {$code}
+amount = {$value :currency}
+
+[paso.array_at]
+claim = οι ετικέτες του πεδίου {$path}
+ui = οι ετικέτες για το στοιχείο {$key}
+
+[paso.rendered_at]
+claim = η ετικέτα του πεδίου {$claim}
+ui = η ετικέτα {$key}

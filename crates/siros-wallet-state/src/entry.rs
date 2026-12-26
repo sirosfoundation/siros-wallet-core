@@ -1,20 +1,57 @@
 //! An entry of `S.credentials` (privatedata 3.1, Section 6.0).
 
-use rustc_hash::FxHashMap;
-use serde::de::DeserializeOwned;
-use serde_json::value::RawValue;
-use siros_codec::json::JsonTextError;
-use siros_codec::member::MemberFault;
+use std::fmt;
 
-use crate::error::{Member, MetadataFault, TypeFault, WalletStateError};
+use rustc_hash::FxHashMap;
+use serde::de::{DeserializeOwned, Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
+
+use crate::error::{
+    JsonTextError, Member, MemberFault, MetadataFault, TypeFault, WalletStateError,
+};
 use crate::ids::{
     known, BatchId, ConfigurationId, CredentialId, FormatIdentifier, InstanceId, IssuerIdentifier,
     KeyId,
 };
 
-/// The members of a JSON object, each as its text. A repeated name keeps its last value, as
-/// JavaScript's `JSON.parse` in `wallet-frontend` does.
-pub(crate) type Members<'a> = FxHashMap<String, &'a RawValue>;
+/// The members of a JSON object, each name once, each value as its text. A repeated name is a
+/// [`JsonTextFault::Value`](crate::JsonTextFault::Value).
+pub(crate) struct Members<'a>(FxHashMap<String, &'a RawValue>);
+
+impl<'a> Members<'a> {
+    /// The text of the member `name`.
+    pub(crate) fn get(&self, name: &str) -> Option<&'a RawValue> {
+        self.0.get(name).copied()
+    }
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Members<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Names<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> Visitor<'de> for Names<'a> {
+            type Value = Members<'a>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object with unique member names")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut members = FxHashMap::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    let value: &'a RawValue = map.next_value()?;
+                    if members.insert(name, value).is_some() {
+                        return Err(M::Error::custom("a repeated member name"));
+                    }
+                }
+                Ok(Members(members))
+            }
+        }
+
+        deserializer.deserialize_map(Names(std::marker::PhantomData))
+    }
+}
 
 /// The members of the object `raw` holds.
 ///
@@ -37,7 +74,7 @@ pub(crate) fn array(raw: &RawValue) -> Result<Vec<&RawValue>, JsonTextError> {
 /// A credential entry: the eight members of Section 6.0 and its `metadata`.
 pub struct CredentialEntry {
     credential_id: CredentialId,
-    format: FormatIdentifier,
+    format: Option<FormatIdentifier>,
     data: CredentialData,
     key_id: Option<KeyId>,
     instance_id: InstanceId,
@@ -48,7 +85,7 @@ pub struct CredentialEntry {
 }
 
 /// `data`: the stored credential, in the serialization of its format. It holds the claim
-/// values (R-G6).
+/// values.
 pub struct CredentialData(String);
 
 impl CredentialData {
@@ -65,7 +102,7 @@ impl CredentialEntry {
         let text = |name: Member| member::<String>(&members, name);
         Ok(Self {
             credential_id: CredentialId::new(member(&members, Member::CredentialId)?),
-            format: FormatIdentifier::new(text(Member::Format)?),
+            format: FormatIdentifier::known(text(Member::Format)?),
             data: CredentialData(text(Member::Data)?),
             key_id: KeyId::known(text(Member::Kid)?),
             instance_id: InstanceId::new(member(&members, Member::InstanceId)?),
@@ -79,12 +116,10 @@ impl CredentialEntry {
         })
     }
 
-    /// The entry of the given members — the construction `parse` reads
-    /// from the state's JSON, public for the hosts that build entries
-    /// from their own stores (the headless holder's sealed records, the
-    /// CLI wallet's) rather than a parsed wallet state. The ids are the
-    /// caller's to assign; `key_id`, `issuer` and `configuration_id`
-    /// are `None` where the store does not know them.
+    /// An entry a host builds from its own credential store rather than a parsed wallet state.
+    /// The ids are the caller's to assign. `format` is empty for an unknown format, as the
+    /// wallet state writes it (Section 6.0); `key_id`, `issuer` and `configuration_id` are
+    /// `None` where the store does not know them.
     #[must_use]
     #[allow(clippy::too_many_arguments)] // the state's own member set, the explicit context a bundle would hide behind a builder
     pub fn of(
@@ -100,7 +135,7 @@ impl CredentialEntry {
     ) -> Self {
         Self {
             credential_id,
-            format: FormatIdentifier::new(format),
+            format: FormatIdentifier::known(format),
             data: CredentialData(data),
             key_id,
             instance_id,
@@ -116,9 +151,9 @@ impl CredentialEntry {
         self.credential_id
     }
 
-    /// `format`.
-    pub fn format(&self) -> &FormatIdentifier {
-        &self.format
+    /// `format`. `None` when the wallet did not know it.
+    pub fn format(&self) -> Option<&FormatIdentifier> {
+        self.format.as_ref()
     }
 
     /// `data`.

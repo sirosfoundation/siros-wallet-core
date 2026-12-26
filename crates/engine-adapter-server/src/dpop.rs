@@ -222,7 +222,7 @@ impl DpopVerifier {
     /// Verifies a DPoP proof presented with an access token — RFC
     /// 9449 §7.1's form: `Authorization: DPoP <access_token>` with the
     /// proof in the `DPoP` header (#297). The checks are
-    /// [`verify_session_proof`]'s (with RFC 9449's own `dpop+jwt`
+    /// [`DpopVerifier::verify_session_proof`]'s (with RFC 9449's own `dpop+jwt`
     /// `typ`), plus §4.3 step 12:
     ///
     /// * the proof's `ath` claim equals the base64url SHA-256 of the
@@ -347,8 +347,7 @@ impl DpopVerifier {
                 if self.anchors.is_empty() {
                     return Err(ProofError::UntrustedChain);
                 }
-                self.vouching_anchor(&chain, request.now)
-                    .ok_or(ProofError::UntrustedChain)?;
+                self.vouching_anchor(&chain, request.now)?;
                 let leaf = chain.first().ok_or(ProofError::UntrustedChain)?.clone();
                 let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&leaf)
                     .map_err(|_| ProofError::UntrustedChain)?;
@@ -500,73 +499,85 @@ impl DpopVerifier {
     /// CA/basicConstraints, path length, name constraints and critical
     /// extensions. The additional key-usage checks enforce digitalSignature
     /// on the proof leaf and keyCertSign on every issuer (RFC 5280 §4.2.1.3).
-    /// Only then does the matched anchor's identifier scope apply.
-    fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Option<()> {
+    /// The pinned terminal root must cover every leaf identifier (WMP Core
+    /// §8.2.2). The validated path must use the exact links supplied, in
+    /// leaf-first order (RFC 7515 §4.1.6), under WMP Core §5.4a's pairings.
+    fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Result<(), ProofError> {
         use rustls_pki_types::{CertificateDer, UnixTime};
         use x509_cert::der::Decode;
 
         let parsed: Vec<x509_cert::Certificate> = chain
             .iter()
-            .map(|der| x509_cert::Certificate::from_der(der).ok())
-            .collect::<Option<Vec<_>>>()?;
+            .map(|der| {
+                x509_cert::Certificate::from_der(der).map_err(|_| ProofError::UntrustedChain)
+            })
+            .collect::<Result<_, _>>()?;
         if !key_usage_permits_path(&parsed) {
-            return None;
+            return Err(ProofError::UntrustedChain);
         }
-        let terminal = chain.last()?;
-        let leaf = parsed.first()?;
-        let leaf_der_bytes = chain.first()?;
-        let time =
-            UnixTime::since_unix_epoch(std::time::Duration::from_secs(u64::try_from(now).ok()?));
-        let identifiers = identifiers_of(leaf);
-
-        for anchor in &self.anchors {
-            if anchor.identifiers.0.is_empty()
-                || !identifiers
+        for pair in parsed.windows(2) {
+            let [cert, issuer] = pair.first_chunk::<2>().ok_or(ProofError::UntrustedChain)?;
+            check_link_algorithm(cert, issuer)?;
+        }
+        let terminal = chain.last().ok_or(ProofError::UntrustedChain)?;
+        let leaf = parsed.first().ok_or(ProofError::UntrustedChain)?;
+        let identifiers = identifiers_of(leaf).ok_or(ProofError::UntrustedChain)?;
+        if !self.anchors.iter().any(|anchor| {
+            anchor.roots.contains(terminal)
+                && !anchor.identifiers.0.is_empty()
+                && identifiers
                     .iter()
                     .all(|identifier| anchor.identifiers.vouches_for(identifier))
-            {
-                continue;
-            }
-            for root in anchor.roots.iter().filter(|root| *root == terminal) {
-                let validates = (|| {
-                    let root_der = CertificateDer::from(root.as_slice());
-                    let trust_anchor = webpki::anchor_from_trusted_cert(&root_der).ok()?;
-                    let trust_anchors = [trust_anchor];
-                    let leaf_der = CertificateDer::from(leaf_der_bytes.as_slice());
-                    let end_entity = webpki::EndEntityCert::try_from(&leaf_der).ok()?;
-                    // x5c is leaf-first and includes the pinned terminal root;
-                    // webpki receives only the intermediates, never that root.
-                    let intermediates: Vec<CertificateDer<'_>> = chain
-                        .iter()
-                        .skip(1)
-                        .take(chain.len().saturating_sub(2))
-                        .map(|der| CertificateDer::from(der.as_slice()))
-                        .collect();
-                    let algorithms = [
-                        webpki::ring::ECDSA_P256_SHA256,
-                        webpki::ring::ECDSA_P256_SHA384,
-                        webpki::ring::ECDSA_P384_SHA256,
-                        webpki::ring::ECDSA_P384_SHA384,
-                    ];
-                    end_entity
-                        .verify_for_usage(
-                            &algorithms,
-                            &trust_anchors,
-                            &intermediates,
-                            time,
-                            webpki::KeyUsage::client_auth(),
-                            None,
-                            None,
-                        )
-                        .ok()?;
-                    Some(())
-                })();
-                if validates.is_some() {
-                    return Some(());
-                }
-            }
+        }) {
+            return Err(ProofError::UntrustedChain);
         }
-        None
+
+        // webpki treats the pinned root as trust input. Check its window
+        // separately so every supplied certificate must be live.
+        let root = parsed.last().ok_or(ProofError::UntrustedChain)?;
+        if window_encloses(root, now) != Some(true) {
+            return Err(ProofError::UntrustedChain);
+        }
+        let time = UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+            u64::try_from(now).map_err(|_| ProofError::UntrustedChain)?,
+        ));
+        let root_der = CertificateDer::from(terminal.as_slice());
+        let trust_anchors =
+            [webpki::anchor_from_trusted_cert(&root_der)
+                .map_err(|_| ProofError::UntrustedChain)?];
+        let leaf_der =
+            CertificateDer::from(chain.first().ok_or(ProofError::UntrustedChain)?.as_slice());
+        let end_entity =
+            webpki::EndEntityCert::try_from(&leaf_der).map_err(|_| ProofError::UntrustedChain)?;
+        let intermediates: Vec<CertificateDer<'_>> = chain
+            .iter()
+            .skip(1)
+            .take(chain.len().saturating_sub(2))
+            .map(|der| CertificateDer::from(der.as_slice()))
+            .collect();
+        let algorithms = [
+            webpki::ring::ECDSA_P256_SHA256,
+            webpki::ring::ECDSA_P384_SHA384,
+        ];
+        let path = end_entity
+            .verify_for_usage(
+                &algorithms,
+                &trust_anchors,
+                &intermediates,
+                time,
+                webpki::KeyUsage::client_auth(),
+                None,
+                None,
+            )
+            .map_err(|_| ProofError::UntrustedChain)?;
+        if !path
+            .intermediate_certificates()
+            .map(|cert| cert.der())
+            .eq(intermediates.iter().cloned())
+        {
+            return Err(ProofError::UntrustedChain);
+        }
+        Ok(())
     }
 }
 
@@ -587,21 +598,38 @@ fn key_usage_permits_path(path: &[x509_cert::Certificate]) -> bool {
     })
 }
 
+/// Whether a certificate's validity window encloses `now` (RFC 5280
+/// §6.1.3 g), unix seconds. `None` for a `now` before the epoch, which no
+/// window is read against.
+fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> Option<bool> {
+    let not_before = certificate
+        .tbs_certificate
+        .validity
+        .not_before
+        .to_system_time();
+    let not_after = certificate
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_system_time();
+    let now_time = std::time::SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(u64::try_from(now).ok()?))?;
+    Some(now_time >= not_before && now_time <= not_after)
+}
+
 /// The WMP participant identifiers a certificate's subject alternative
 /// names spell (wmp-core §8.2.2 with §7.4's forms): DNS names as
-/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`.
-fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
+/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`. The extension is
+/// found by its OID (RFC 5280 §4.2.1.6), as [`leaf_san_uri`] finds it: an
+/// IssuerAltName (§4.2.1.7) spells the same `GeneralNames`, and names the
+/// issuer. `None` when the extensions do not decode.
+fn identifiers_of(leaf: &x509_cert::Certificate) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let san: Option<x509_cert::ext::pkix::SubjectAltName> = leaf
         .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|extensions| {
-            extensions.iter().find_map(|extension| {
-                use x509_cert::der::Decode;
-                x509_cert::ext::pkix::SubjectAltName::from_der(extension.extn_value.as_bytes()).ok()
-            })
-        });
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .ok()?
+        .map(|(_, san)| san);
     if let Some(san) = san {
         for name in san.0.iter() {
             match name {
@@ -615,7 +643,39 @@ fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
             }
         }
     }
-    out
+    Some(out)
+}
+
+/// Check the declared algorithm on each link (RFC 5280 §§4.1.1.2,
+/// 4.1.2.3). WMP Core §5.4a admits the ES256 and ES384 pairings of
+/// RFC 7518 §3.4 here. webpki verifies the signatures on this same path.
+fn check_link_algorithm(
+    certificate: &x509_cert::Certificate,
+    issuer: &x509_cert::Certificate,
+) -> Result<(), ProofError> {
+    use x509_cert::der::oid::db::rfc5912::{
+        ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_256_R_1, SECP_384_R_1,
+    };
+    let algorithm = &certificate.signature_algorithm;
+    let spki = &issuer.tbs_certificate.subject_public_key_info;
+    if certificate.tbs_certificate.signature != *algorithm || spki.algorithm.oid != ID_EC_PUBLIC_KEY
+    {
+        return Err(ProofError::UntrustedChain);
+    }
+    let curve = spki
+        .algorithm
+        .parameters
+        .as_ref()
+        .ok_or(ProofError::UntrustedChain)?
+        .decode_as::<x509_cert::der::oid::ObjectIdentifier>()
+        .map_err(|_| ProofError::UntrustedChain)?;
+    match (curve, algorithm.oid) {
+        (SECP_256_R_1, ECDSA_WITH_SHA_256) | (SECP_384_R_1, ECDSA_WITH_SHA_384) => Ok(()),
+        (SECP_256_R_1, ECDSA_WITH_SHA_384) | (SECP_384_R_1, ECDSA_WITH_SHA_256) => {
+            Err(ProofError::CrossPairedLink)
+        }
+        _ => Err(ProofError::UntrustedChain),
+    }
 }
 
 /// A proof that passed every check of [`DpopVerifier::verify_proof`]:
@@ -736,21 +796,7 @@ pub fn ath_of(token: &str) -> String {
 fn leaf_san_uri(leaf_der: &[u8], now: i64) -> Option<String> {
     use x509_cert::der::Decode;
     let certificate = x509_cert::Certificate::from_der(leaf_der).ok()?;
-    // RFC 5280 §6.1.3 g: the certificate validity period encloses the
-    // moment of the check.
-    let not_before = certificate
-        .tbs_certificate
-        .validity
-        .not_before
-        .to_system_time();
-    let not_after = certificate
-        .tbs_certificate
-        .validity
-        .not_after
-        .to_system_time();
-    let now_time = std::time::SystemTime::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(u64::try_from(now).ok()?))?;
-    if now_time < not_before || now_time > not_after {
+    if !window_encloses(&certificate, now)? {
         return None;
     }
     let san: Option<x509_cert::ext::pkix::SubjectAltName> = certificate

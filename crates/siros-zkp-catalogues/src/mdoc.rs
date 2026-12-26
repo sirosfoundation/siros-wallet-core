@@ -3,13 +3,14 @@
 
 use std::fmt;
 
-use siros_codec::cbor::Value;
-use siros_codec::date::{Date, DateTime};
-use siros_codec::key::PublicKey;
-use siros_codec::signature::{Signature, SignatureAlgorithm, SignatureLength};
-use siros_mdoc::{
-    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, SigStructure,
+use crate::date::{Date, DateTime};
+use crate::key::{EcCurve, EcKey, PublicKey};
+use crate::signature::{Signature, SignatureAlgorithm, SignatureLength};
+use siros_mdoc::stored::{
+    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, SigStructure, StoredMdoc,
+    UnixTime,
 };
+use siros_openid4vp::cbor::Value;
 
 use crate::catalogue::MDOC_DOCTYPE;
 use crate::curve::{CircuitCurves, Curve};
@@ -61,10 +62,13 @@ pub enum FormError {
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(#[source] SignatureLength),
-    /// The device key signs with this algorithm, where the circuits take ES256 (P-256).
-    DeviceKey(SignatureAlgorithm),
+    /// The device key signs with this algorithm, or with none, where the circuits take ES256
+    /// (P-256).
+    DeviceAlgorithm(Option<siros_mdoc::stored::SignatureAlgorithm>),
     /// `digestAlgorithm` is this algorithm, where the form takes `SHA-256`.
     DigestAlgorithm(DigestAlgorithm),
+    /// The device key is not on P-256.
+    DeviceKey,
     /// The nym_auth namespace is missing.
     NameSpace,
     /// The namespace holds this element, other than `birth_date`, `ssc` and `psc`.
@@ -75,6 +79,8 @@ pub enum FormError {
     BirthDate(#[source] ElementFault<FullDateFault>),
     /// `ssc` is missing or not a 32-byte string.
     Ssc(#[source] ElementFault<CommitmentFault>),
+    /// A validity time of the MSO lies outside the years 0000 to 9999.
+    Validity,
 }
 
 impl FormError {
@@ -84,12 +90,14 @@ impl FormError {
         match self {
             Self::Algorithm(_) => "issuer_algorithm",
             Self::Signature(_) => "issuer_signature_length",
-            Self::DeviceKey(_) => "device_key_algorithm",
+            Self::DeviceAlgorithm(_) => "device_key_algorithm",
             Self::DigestAlgorithm(_) => "nym_auth_digest_algorithm",
+            Self::DeviceKey => "device_key_curve",
             Self::NameSpace => "nym_auth_name_space",
             Self::Element(_) | Self::Psc(_) => "nym_auth_element",
             Self::BirthDate(_) => "birth_date",
             Self::Ssc(_) => "ssc",
+            Self::Validity => "validity",
         }
     }
 }
@@ -273,7 +281,7 @@ pub enum Reading {
 /// # Errors
 ///
 /// [`FormError`]: what puts the mdoc out of the nym_auth form.
-pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
+pub fn read_mdoc(mdoc: &StoredMdoc) -> Result<Reading, FormError> {
     if *mdoc.doc_type() != MDOC_DOCTYPE {
         return Ok(Reading::OtherDocType);
     }
@@ -286,12 +294,13 @@ pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
     if !curves.is_some_and(NymAuthSystem::any_has_circuit) {
         return Err(FormError::Algorithm(auth.algorithm()));
     }
-    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature())
+    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature().as_bytes())
         .map_err(FormError::Signature)?;
     let mso = mdoc.mso();
     // The circuits verify an ES256 device signature: a P-256 device key.
-    if mso.device_key().algorithm() != SignatureAlgorithm::Es256 {
-        return Err(FormError::DeviceKey(mso.device_key().algorithm()));
+    match mso.device_key().algorithm() {
+        Some(siros_mdoc::stored::SignatureAlgorithm::Es256) => {}
+        other => return Err(FormError::DeviceAlgorithm(other)),
     }
     if mso.digest_algorithm() != DigestAlgorithm::Sha256 {
         return Err(FormError::DigestAlgorithm(mso.digest_algorithm()));
@@ -306,9 +315,15 @@ pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
         issuer_signed: mdoc.issuer_signed().to_vec(),
         sig_structure: auth.sig_structure().clone(),
         issuer_signature,
-        device_key: mso.device_key().clone(),
-        valid_from: mso.validity().valid_from(),
-        valid_until: mso.validity().valid_until(),
+        device_key: PublicKey::from(
+            EcKey::from_sec1(
+                EcCurve::P256,
+                &mso.device_key().p256().ok_or(FormError::DeviceKey)?.sec1(),
+            )
+            .map_err(|_| FormError::DeviceKey)?,
+        ),
+        valid_from: instant(mso.validity().valid_from())?,
+        valid_until: instant(mso.validity().valid_until())?,
         birth_date: elements
             .birth_date
             .ok_or(FormError::BirthDate(ElementFault::Absent))?,
@@ -338,11 +353,14 @@ fn read_elements(items: &[IssuerSignedItem]) -> Result<Elements, FormError> {
             }
             "ssc" => {
                 let value = commitment(item.value())
+                    .map(Commitment)
                     .map_err(|fault| FormError::Ssc(ElementFault::Form(fault)))?;
                 elements.ssc = Some(SignedElement { value, bytes });
             }
             "psc" => {
-                let value = commitment(item.value()).map_err(FormError::Psc)?;
+                let value = commitment(item.value())
+                    .map(Commitment)
+                    .map_err(FormError::Psc)?;
                 elements.psc = Some(SignedElement { value, bytes });
             }
             _ => return Err(FormError::Element(item.identifier().clone())),
@@ -352,7 +370,7 @@ fn read_elements(items: &[IssuerSignedItem]) -> Result<Elements, FormError> {
 }
 
 /// `full-date = #6.1004(tstr)` (RFC 8943).
-fn full_date(value: &Value) -> Result<Date, FullDateFault> {
+pub(crate) fn full_date(value: &Value) -> Result<Date, FullDateFault> {
     let Value::Tag(1004, text) = value else {
         return Err(FullDateFault::Tag);
     };
@@ -363,11 +381,14 @@ fn full_date(value: &Value) -> Result<Date, FullDateFault> {
 }
 
 /// A 32-byte string.
-fn commitment(value: &Value) -> Result<Commitment, CommitmentFault> {
+pub(crate) fn commitment(value: &Value) -> Result<[u8; 32], CommitmentFault> {
     let Value::Bytes(value) = value else {
         return Err(CommitmentFault::NotBytes);
     };
-    <[u8; 32]>::try_from(value.as_slice())
-        .map(Commitment)
-        .map_err(|_| CommitmentFault::Length(value.len()))
+    <[u8; 32]>::try_from(value.as_slice()).map_err(|_| CommitmentFault::Length(value.len()))
+}
+
+/// The MSO's validity time `time` as a [`DateTime`].
+fn instant(time: UnixTime) -> Result<DateTime, FormError> {
+    DateTime::from_unix(time.seconds()).ok_or(FormError::Validity)
 }

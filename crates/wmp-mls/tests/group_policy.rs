@@ -7,8 +7,6 @@
 //! epoch. The X.509 fixtures are OpenSSL-generated certificates whose SAN URI
 //! independently encodes the expected WMP DID.
 
-use std::collections::BTreeMap;
-
 use wmp_core::context::{RequestContext, SessionAccess};
 use wmp_core::error::ERR_MLS_ERROR;
 use wmp_core::mls::{
@@ -102,7 +100,7 @@ fn create_params(group: &str) -> GroupCreateParams {
         accepted_credential_types: vec![CREDENTIAL_TYPE_BASIC.to_owned()],
         accepted_identity_schemes: vec!["did".to_owned()],
         group_info: String::new(),
-        welcomes: BTreeMap::new(),
+        welcomes: Default::default(),
     }
 }
 

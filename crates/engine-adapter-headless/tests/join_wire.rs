@@ -6,6 +6,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde_json::json;
 
 #[derive(Default)]
@@ -48,7 +50,7 @@ async fn relay_spy() -> (String, Arc<RelaySpy>) {
 fn invitation(relay: &str) -> String {
     format!(
         "wmp://invite?data={}",
-        siros_codec::base64url::encode(
+        URL_SAFE_NO_PAD.encode(
             json!({
                 "provider": "test-relay",
                 "sender": "x509:san:dns:relay.example",

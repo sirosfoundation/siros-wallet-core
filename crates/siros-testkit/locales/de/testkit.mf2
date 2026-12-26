@@ -1,0 +1,22 @@
+# The test app's German wording of the test doubles.
+@locale de
+@dir ltr
+---
+
+[testkit.format]
+monthly = monatlich
+written = {$text}
+date = {$value :date}
+time = {$value :time}
+date_time = {$value :datetime}
+currency = {$code}
+amount = {$value :currency}
+
+[testkit.profile]
+reference = Referenz
+section = Abschnitt
+logo = Logo
+merchant = Händler
+confirm = Bestätigen
+entries = Einträge {$reference}
+hint = Hinweis {$reference}

@@ -23,6 +23,12 @@
 async function engineConfig() {
   if (window.MINI_WALLET_CONFIG) return window.MINI_WALLET_CONFIG;
   const endpoints = await loadEndpoints();
+  // The mini host uses the same registered wallet and consent plans as the SDK.
+  const sources = await Promise.all(['en.mf2', 'openid4vp.mf2'].map(async name => {
+    const resource = await fetch(name);
+    if (!resource.ok) throw new Error('Cannot load mini-wallet resource ' + name);
+    return resource.text();
+  }));
 
   const fetchImpl = async (request) => {
     const headers = new Headers();
@@ -42,17 +48,8 @@ async function engineConfig() {
     return { status: response.status, headers: flat, body: Array.from(body) };
   };
 
-  // The engine's EvaluationRequest, translated to the trust proxy's
-  // AuthZEN shape (go-trust's POST /evaluation): the subject is the
-  // issuer or verifier's identifier, the resource the key material,
-  // the action the trust role. The answer translates back — tolerantly:
-  // go-trust answers decision: "PERMIT" (AuthZEN), and the internal
-  // shape also carries trusted/reason/trust_framework for the context.
-  // The engine's EvaluationRequest, translated to go-trust's AuthZEN
-  // /evaluation: the subject is the issuer's identifier, the resource
-  // the key material (go-trust requires the resource's id too — the
-  // issuer's identifier), the action the trust role. The answer's
-  // decision is a boolean; the context's reason names the registry.
+  // The suite hosts the SD-JWT and mDL callbacks separately from its certificate DNS name.
+  // The test wallet knows this registration independently of the request.
   const evaluate = (request) =>
     fetch(endpoints.trustProxyUrl, {
       method: 'POST',
@@ -70,8 +67,16 @@ async function engineConfig() {
       .then((r) => r.json())
       .then((answer) => {
         const reason = answer.context && answer.context.reason;
+        const trusted = answer.decision === true || (answer.decision == null && answer.trusted === true);
+        const verifier = endpoints.suiteVerifier;
+        const context = answer.context ?? {};
+        if (trusted && request.resource_type === 'credential-verifier' &&
+            verifier && request.subject === verifier.clientId && !('endpoints' in context)) {
+          context.endpoints = verifier.endpoints;
+        }
         return {
-          trusted: answer.decision === true || answer.trusted === true,
+          trusted,
+          context,
           decision: typeof reason === 'string'
             ? reason
             : ((reason && (reason.registry || reason.type)) || '') + '',
@@ -87,8 +92,8 @@ async function engineConfig() {
   };
 
   window.__mini_debug = { clientKey: endpoints.clientKeyJwk ? 'present' : 'absent' };
-  // The engine's outgoing notifications (wmp.flow.progress, complete,
-  // error) as JSON text — the flow results the resolved start answer
+  // The engine's flow notifications (wmp.flow.progress, complete) as
+  // JSON text — the flow results the resolved start answer
   // alone never carries (the Digital Credentials API response:
   // OpenID4VP 1.0 §8.4) land on window.__last_flow_message.
   const onNotification = (text) => {
@@ -106,6 +111,7 @@ async function engineConfig() {
   return {
     fetch: fetchImpl,
     host: 'mini',
+    wording: { locales: ['en'], sources },
     txCode: endpoints.txCode,
     onNotification,
     // The user-agent navigations: the authorization-code flow's AS
@@ -301,9 +307,17 @@ async function startRequest(requestUrl) {
   // rides the params beside the by-value request — the binding the
   // §8.4 check and the KB-JWT's aud name. Absent on the URL channel.
   const origin = query('origin') || '';
-  const params = looksLikeJwt
-    ? (origin ? { request: requestUrl, origin } : { request: requestUrl })
-    : requestUrl;
+  // Preserve the protocol explicitly. In particular a general JWS is JSON
+  // text, and guessing its protocol from a string would select compact JWS.
+  let params = requestUrl;
+  if (looksLikeJwt) {
+    if (!origin) throw new Error('A Digital Credentials API request requires the caller origin');
+    params = {
+      protocol: isJsonObject ? 'openid4vp-v1-multisigned' : 'openid4vp-v1-signed',
+      data: isJsonObject ? requestUrl : { request: requestUrl },
+      origin,
+    };
+  }
   const result = await wmp('wmp.flow.start', {
     wmp: { session_id: sessionId, version: '0.1' },
     flow_id: flowId,
@@ -311,7 +325,7 @@ async function startRequest(requestUrl) {
     params,
   });
   window.__last_result = result;
-  document.body.setAttribute('data-flow-state', 'presented');
+  document.body.setAttribute('data-flow-state', window.__flow_result?.refused ? 'error' : 'presented');
   return result;
 }
 
@@ -329,9 +343,11 @@ async function startUnsignedRequest(encoded) {
   const sessionId = session.wmp.session_id;
   const flowId = 'flow-' + crypto.randomUUID();
   const decoded = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-  const data = JSON.parse(decoded);
+  const data = new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(decoded, ch => ch.charCodeAt(0)),
+  );
   const origin = query('origin') || '';
-  const params = { ...data, origin };
+  const params = { protocol: 'openid4vp-v1-unsigned', data, origin };
   const result = await wmp('wmp.flow.start', {
     wmp: { session_id: sessionId, version: '0.1' },
     flow_id: flowId,
@@ -339,7 +355,7 @@ async function startUnsignedRequest(encoded) {
     params,
   });
   window.__last_result = result;
-  document.body.setAttribute('data-flow-state', 'presented');
+  document.body.setAttribute('data-flow-state', window.__flow_result?.refused ? 'error' : 'presented');
   return result;
 }
 

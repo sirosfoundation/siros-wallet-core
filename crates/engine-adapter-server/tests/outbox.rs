@@ -133,6 +133,40 @@ fn every_event_recursively_loses_oauth_and_pkce_secrets() {
     }
 }
 
+/// Only the verifier's encrypted-response state is needed by the wallet
+/// (WMP OpenID4x §7.7). A nested OAuth response keeps its replay protection.
+#[test]
+fn only_the_encrypted_presentation_ask_retains_its_state() {
+    for (action, mode, retained) in [
+        ("sign_presentation", "direct_post.jwt", true),
+        ("sign_presentation", "direct_post", false),
+        ("sign_client_auth", "direct_post.jwt", false),
+    ] {
+        let start = serde_json::json!({
+            "jsonrpc": "2.0", "method": "wmp.flow.start",
+            "params": {
+                "wmp": { "session_id": "ses-1", "version": "0.1" },
+                "flow_type": "sign", "params": {
+                    "action": action, "response_mode": mode, "response_encryption": {},
+                    "state": "verifier-state", "access_token": "access-secret",
+                    "authorization_response": {"state": "oauth-secret", "code": "code-secret"}
+                }
+            }
+        });
+        let event = Outbox::new()
+            .write(&serde_json::to_vec(&start).unwrap())
+            .unwrap();
+        let logged: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+        assert_eq!(
+            logged
+                .pointer("/params/params/state")
+                .and_then(serde_json::Value::as_str),
+            retained.then_some("verifier-state"),
+        );
+        assert!(!logged.to_string().contains("-secret"));
+    }
+}
+
 #[test]
 fn replay_returns_the_events_after_the_last_id() {
     let outbox = Outbox::new();

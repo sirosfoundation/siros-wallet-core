@@ -4,6 +4,7 @@
 //! and the submitted proof's signature verifies under the device key's
 //! public JWK, which is what an OIDF plan's issuer checks.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -29,7 +30,7 @@ fn scripted_fetch() -> js_sys::Function {
             return Promise.resolve({ status: 200, headers: [], body: bytes(JSON.stringify({
                 credential_issuer: "https://issuer.example",
                 authorization_servers: ["https://as.example"],
-                credential_configurations_supported: { MiniDegree: { scope: "openid" } }
+                credential_configurations_supported: { MiniDegree: { scope: "openid", format: "dc+sd-jwt" } }
             })) });
         }
         if (request.url === "https://as.example/.well-known/oauth-authorization-server") {
@@ -152,7 +153,7 @@ async fn the_mini_host_signs_the_proof_and_the_issuance_completes() {
 
     // The header names ES256 and an EC key; the signature verifies under
     // the public JWK in the header itself — the wallet's device key.
-    let header_json = engine_adapter_wasm::decode_b64url(parts[0]);
+    let header_json = URL_SAFE_NO_PAD.decode(parts[0]).expect("JOSE header");
     let header: serde_json::Value = serde_json::from_slice(&header_json).expect("the proof header");
     assert_eq!(header["alg"], "ES256");
     assert_eq!(header["typ"], "openid4vci-proof+jwt");

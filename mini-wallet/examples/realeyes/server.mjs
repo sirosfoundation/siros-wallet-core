@@ -256,7 +256,6 @@ const server = createServer(async (req, res) => {
     else if (url.pathname.startsWith("/engine/")) { file = join(engineRoot, url.pathname.slice(8)); fileRoot = engineRoot; }
     else if (url.pathname.startsWith("/engine2/")) { file = join(assetsRoot, "engine", url.pathname.slice(9)); fileRoot = join(assetsRoot, "engine"); }
     else if (url.pathname.startsWith("/presenter/")) { file = join(assetsRoot, "presenter", url.pathname.slice(11)); fileRoot = join(assetsRoot, "presenter"); }
-    else if (url.pathname.startsWith("/circuits/")) { file = join(assetsRoot, "circuits", url.pathname.slice(10)); fileRoot = join(assetsRoot, "circuits"); }
     else if (url.pathname === "/client.js") { file = join(HERE, "client.js"); fileRoot = HERE; }
     else if (url.pathname === "/adopt-modal.mjs") { file = join(HERE, "adopt-modal.mjs"); fileRoot = HERE; }
     else if (url.pathname === "/scan-modal.mjs") { file = join(HERE, "scan-modal.mjs"); fileRoot = HERE; }

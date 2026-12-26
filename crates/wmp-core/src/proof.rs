@@ -139,6 +139,10 @@ pub enum ProofError {
     Replay,
     /// The certificate chain is untrusted.
     UntrustedChain,
+    /// A chain link pairs its issuer's curve with the other curve's digest: P-256 with
+    /// ecdsa-with-SHA384, or P-384 with ecdsa-with-SHA256. The link verifies P-256 with SHA-256
+    /// and P-384 with SHA-384 alone, the pairings of ES256 and ES384 (RFC 7518 §3.4).
+    CrossPairedLink,
     /// The identity does not match.
     IdentityMismatch,
     /// The `ath` claim does not hash the presented access token

@@ -18,6 +18,7 @@
 //! point), Ed25519 (RFC 8410 §7's PKCS#8 seed form), and P-384 (the
 //! refusal case: a valid key of an unsupported algorithm).
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use wmp_core::mls::MlsProvider;
 use wmp_mls::OpenMlsProvider;
 
@@ -177,9 +178,13 @@ fn the_leaf_signs_with_the_certificates_own_key() {
         // its ratchet tree back off the wire — the provider's strings
         // are all the provider exposes.
         use openmls::prelude::tls_codec::Deserialize as _;
-        let message =
-            openmls::framing::MlsMessageIn::tls_deserialize_exact(decode(&info).as_slice())
-                .expect("the GroupInfo parses");
+        let message = openmls::framing::MlsMessageIn::tls_deserialize_exact(
+            URL_SAFE_NO_PAD
+                .decode(&info)
+                .expect("unpadded base64url")
+                .as_slice(),
+        )
+        .expect("the GroupInfo parses");
         let group_info = match message.extract() {
             openmls::framing::MlsMessageBodyIn::GroupInfo(group_info) => group_info,
             _ => panic!("the export carries a GroupInfo"),
@@ -294,29 +299,48 @@ fn an_unsupported_key_algorithm_refuses() {
     assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
 }
 
-// ─── The test-side codec ───────────────────────────────────────────────────
-
-/// base64url decode — the test-side twin of the provider's own codec
-/// (the assertions parse what the provider serialized).
-fn decode(encoded: &str) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = Vec::with_capacity(encoded.len() * 3 / 4);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for byte in encoded.bytes() {
-        if byte == b'=' {
-            break;
-        }
-        let value = ALPHABET.iter().position(|&a| a == byte).expect("base64url") as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
+/// RFC 9420 §5.3: the leaf certificate's key is the LeafNode's
+/// `signature_key`. The provider refuses, with the MLS error, each key
+/// that is not the leaf's: never a fresh key that signs beside the
+/// certificate. A chain without a leaf has no key to match.
+#[test]
+fn the_provider_refuses_a_key_that_is_not_the_leafs() {
+    let chain = || vec![P256_CERT_DER.to_vec()];
+    let refusals = [
+        (
+            "another P-256 key",
+            chain(),
+            Some(P256_KEY_B_PKCS8.to_vec()),
+            wmp_core::binding::BindingError::Mismatch.to_string(),
+        ),
+        (
+            "no key",
+            chain(),
+            None,
+            "a certificate chain needs its leaf's private key (RFC 9420 §5.3)".to_owned(),
+        ),
+        (
+            "an empty chain",
+            Vec::new(),
+            Some(P256_KEY_PKCS8.to_vec()),
+            "an empty certificate chain names no leaf (RFC 9420 §5.3)".to_owned(),
+        ),
+    ];
+    for (case, chain, key, reason) in refusals {
+        let refused =
+            OpenMlsProvider::for_identity_with_certificate_and_key("wallet-a", Some(chain), key)
+                .map(|provider| provider.identity().to_owned())
+                .expect_err(case)
+                .to_rpc();
+        assert_eq!(refused.code, wmp_core::error::ERR_MLS_ERROR, "{case}");
+        let data: serde_json::Value =
+            serde_json::from_str(refused.data.expect("the refusal's data").get())
+                .expect("the data is JSON");
+        assert_eq!(data, serde_json::json!({ "reason": reason }), "{case}");
     }
-    out
 }
+
+// ─── The test-side codec ───────────────────────────────────────────────────
 
 /// The certificate-bound member's PUBLISHED package carries the
 /// configured identity end to end (issue #127, RFC 9420 §5.3.1): the
@@ -343,7 +367,10 @@ fn a_certificate_bound_members_package_carries_the_chain_and_the_signers_key() {
     use openmls_traits::OpenMlsProvider as _;
     let crypto = openmls_rust_crypto::OpenMlsRustCrypto::default();
     let package_in = openmls::key_packages::KeyPackageIn::tls_deserialize_exact(
-        decode(&package.key_package).as_slice(),
+        URL_SAFE_NO_PAD
+            .decode(&package.key_package)
+            .expect("unpadded base64url")
+            .as_slice(),
     )
     .expect("the package parses off the wire");
     let parsed = package_in
@@ -373,22 +400,27 @@ fn a_certificate_bound_members_package_carries_the_chain_and_the_signers_key() {
 // ─── The chain's length prefixes: the RFC 9420 §2.1.2 varint ────────────────
 
 /// The credential content of a member configured with `chain`, read
-/// back through openmls's own wire decoder (the oracle walk above).
+/// back through openmls's own wire decoder (the oracle walk above). The
+/// chain's leaf is the P-256 fixture, whose key the member signs with
+/// (RFC 9420 §5.3); the entries after the leaf are opaque bytes.
 fn credential_content(chain: Vec<Vec<u8>>) -> Vec<u8> {
     let provider = OpenMlsProvider::for_identity_with_certificate_and_key(
         "wallet-a",
         Some(chain),
-        Some(ED_KEY_PKCS8.to_vec()),
+        Some(P256_KEY_PKCS8.to_vec()),
     )
-    .expect("the provider mints from the Ed25519 key");
+    .expect("the provider mints from the leaf's P-256 key");
     let package = provider
-        .generate_key_package(wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM)
-        .expect("the Ed25519 signer serves the 0x0001 suite");
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .expect("the P-256 signer serves the 0x0002 suite");
     use openmls::prelude::tls_codec::Deserialize as _;
     use openmls_traits::OpenMlsProvider as _;
     let crypto = openmls_rust_crypto::OpenMlsRustCrypto::default();
     let package_in = openmls::key_packages::KeyPackageIn::tls_deserialize_exact(
-        decode(&package.key_package).as_slice(),
+        URL_SAFE_NO_PAD
+            .decode(&package.key_package)
+            .expect("unpadded base64url")
+            .as_slice(),
     )
     .expect("the package parses off the wire");
     let parsed = package_in
@@ -431,8 +463,8 @@ fn the_chain_lengths_ride_the_rfc9420_varint() {
     ];
     for &(len, prefix) in cases {
         let cert = vec![0xA5; len];
-        let content = credential_content(vec![cert.clone()]);
-        let expected = [prefix, cert.as_slice()].concat();
+        let content = credential_content(vec![P256_CERT_DER.to_vec(), cert.clone()]);
+        let expected = [&[0x41, 0x4C][..], P256_CERT_DER, prefix, cert.as_slice()].concat();
         assert_eq!(
             content, expected,
             "a {len}-byte certificate takes the RFC 9420 §2.1.2 varint's exact form",

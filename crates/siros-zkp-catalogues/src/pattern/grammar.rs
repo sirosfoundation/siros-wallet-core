@@ -7,15 +7,15 @@
 //! multiplicity. The rulebook owns the vocabulary: the function identifiers, the named
 //! `pseudonym` configurations with their `verifier_context` rules, the PRFs it defines and
 //! for which forms, and the mapping of the pattern's [`GrammarFault`]s to its own rules —
-//! for nym_auth, the very [`CatalogueRule`]s the hand-written reference produces (the
+//! for nym_auth, the very [`CatalogueRule`](crate::catalogue::CatalogueRule)s the hand-written reference produces (the
 //! byte-equivalence bar of #198).
 
-use serde_json::{Map, Value};
-use siros_codec::date::Date;
-use siros_dcql::HolderBinding;
-use siros_zkp_req::{ItemIndex, QueryOption, ReqItem, ReqSetIndex, ReturnHandle, ZkpReqQuery};
+use crate::date::Date;
+use siros_openid4vp::json::{Node, Object};
+use siros_openid4vp::request::HolderBinding;
+use siros_zkp_req::{ItemIndex, QueryOption, ReqItem, ReturnHandle, ZkpReqQuery};
 
-use crate::age::{AgeRange, Bounds, RangeError};
+use crate::age::Bounds;
 use crate::catalogue::{AgeCheck, Config, ContextFault, ParamFault, Prf};
 
 use super::features::Feature;
@@ -136,88 +136,9 @@ pub enum ConfigFault {
     Context(#[from] ContextFault),
 }
 
-/// A rule of the standard grammar that a query breaks. The rulebook maps each fault to its
-/// own rule ([`Rulebook::rule_of`]); for nym_auth, to the [`CatalogueRule`] the reference
-/// gives the same break.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GrammarFault {
-    /// `meta` names a profiled form without a string `schema_id_value`.
-    SchemaIdInvalid(ParamFault),
-    /// `require_cryptographic_holder_binding` is `false`.
-    HolderBindingWaived,
-    /// `fn_id` is not one of the rulebook's functions.
-    FunctionUnknown {
-        /// The item's `_req` index.
-        item: ItemIndex,
-    },
-    /// A parameter the function does not define.
-    ParamUnknown {
-        /// The item's `_req` index.
-        item: ItemIndex,
-    },
-    /// `pseudonym` without `return`.
-    PseudonymReturnMissing {
-        /// The item's `_req` index.
-        item: ItemIndex,
-    },
-    /// `config` is absent, not a string, or none the rulebook defines.
-    ConfigInvalid {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// What breaks the rule.
-        fault: ParamFault,
-    },
-    /// `ver` is absent, not an unsigned integer, or not 1.
-    VerInvalid {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// What breaks the rule.
-        fault: ParamFault,
-    },
-    /// `prf` is absent, not a string, or none the rulebook defines.
-    PrfInvalid {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// What breaks the rule.
-        fault: ParamFault,
-    },
-    /// `prf` is defined, but not for the query's form and configuration.
-    PrfUndefined {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// The PRF.
-        prf: Prf,
-    },
-    /// `verifier_context` breaks its rule for the configuration.
-    VerifierContextInvalid {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// What breaks the rule.
-        fault: ContextFault,
-    },
-    /// `range` is absent or breaks the syntax, or a bound parameter is no full date.
-    RangeSyntax {
-        /// The item's `_req` index.
-        item: ItemIndex,
-        /// What breaks the rule.
-        fault: ParamFault,
-    },
-    /// An `age_check` window with its earliest bound after its cutoff.
-    RangeInverted {
-        /// The item's `_req` index.
-        item: ItemIndex,
-    },
-    /// An option holds more than one `pseudonym`.
-    PseudonymRepeated {
-        /// The option's index in `_req_sets`, `None` without them.
-        option: Option<ReqSetIndex>,
-    },
-    /// An option holds more than one `age_check`.
-    AgeCheckRepeated {
-        /// The option's index in `_req_sets`, `None` without them.
-        option: Option<ReqSetIndex>,
-    },
-}
+/// Rulebooks map the shared catalogue grammar to their own errors with
+/// [`Rulebook::rule_of`].
+pub use crate::catalogue::CatalogueRule as GrammarFault;
 
 impl<R: Rulebook + ?Sized> Query<R> {
     /// Reads `query` against the rulebook's catalogue. A query for another credential type
@@ -226,12 +147,12 @@ impl<R: Rulebook + ?Sized> Query<R> {
     /// # Errors
     ///
     /// [`Rulebook::Rule`]: the first rule the query breaks — for nym_auth, the first
-    /// [`CatalogueRule`].
+    /// [`CatalogueRule`](crate::catalogue::CatalogueRule).
     pub fn read(query: ZkpReqQuery) -> Result<Read<R>, R::Rule> {
         let Some(form) = R::form_of(query.credential_type())? else {
             return Ok(Read::OtherType);
         };
-        if query.holder_binding() == HolderBinding::Optional {
+        if query.holder_binding() == HolderBinding::Waived {
             return Err(R::rule_of(GrammarFault::HolderBindingWaived));
         }
         let mut items = Vec::with_capacity(query.items().len());
@@ -314,7 +235,8 @@ fn read_item<R: Rulebook + ?Sized>(
             Ok(Item::Pseudonym { pseudonym, ret })
         }
         Some(Feature::AgeCheck { .. }) => {
-            let check = read_age_check::<R>(index, item.params())?;
+            let check =
+                crate::catalogue::read_age_check(index, item.params()).map_err(R::rule_of)?;
             Ok(Item::AgeCheck {
                 check,
                 ret: item.ret().cloned(),
@@ -351,7 +273,7 @@ fn check_option<R: Rulebook + ?Sized>(option: &QueryOption, items: &[Item]) -> R
 /// configuration that takes one, `verifier_context`.
 fn read_pseudonym<R: Rulebook + ?Sized>(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     form: R::Form,
 ) -> Result<Pseudonym, R::Rule> {
     const KNOWN: &[&str] = &["config", "ver", "prf", "verifier_context"];
@@ -365,15 +287,17 @@ fn read_pseudonym<R: Rulebook + ?Sized>(
                 R::rule_of(GrammarFault::VerifierContextInvalid { item: index, fault })
             }
         })?;
-    match params.get("ver").map(Value::as_u64) {
-        Some(Some(1)) => {}
-        Some(Some(_)) => {
+    // nym_auth catalogue, "Parameters": `ver` is an integer, and any integer other than 1,
+    // whatever its size, makes the query invalid.
+    match params.get("ver") {
+        Some(Node::Number(ver)) if ver.as_u64() == Some(1) => {}
+        Some(Node::Number(ver)) if ver.is_integer() => {
             return Err(R::rule_of(GrammarFault::VerInvalid {
                 item: index,
                 fault: ParamFault::Value,
             }));
         }
-        Some(None) => {
+        Some(_) => {
             return Err(R::rule_of(GrammarFault::VerInvalid {
                 item: index,
                 fault: ParamFault::WrongType,
@@ -398,86 +322,20 @@ fn read_pseudonym<R: Rulebook + ?Sized>(
 /// A parameter the function does not define.
 fn only_params<R: Rulebook + ?Sized>(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     known: &[&str],
 ) -> Result<(), R::Rule> {
-    if params.keys().any(|k| !known.contains(&k.as_str())) {
+    if params.names().any(|k| !known.contains(&k)) {
         return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
     }
     Ok(())
 }
 
 /// The string parameter `name`.
-fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str, ParamFault> {
+fn text_param<'p>(params: &'p Object<'_>, name: &str) -> Result<&'p str, ParamFault> {
     params
         .get(name)
         .ok_or(ParamFault::Absent)?
         .as_str()
         .ok_or(ParamFault::WrongType)
-}
-
-/// The parameters of the standard `age_check` function: the rulebook's `range` form
-/// (`"18+"`, ages at the proof date) or the bound form (`ge`/`le` full dates, inclusive)
-/// the deployed verifier chains emit. One form per item, never mixed; at least one bound.
-fn read_age_check<R: Rulebook + ?Sized>(
-    index: ItemIndex,
-    params: &Map<String, Value>,
-) -> Result<AgeCheck, R::Rule> {
-    if let Some(range) = params.get("range") {
-        // The `range` form. A bound parameter beside it is a parameter the form
-        // does not define.
-        if params.keys().any(|k| k != "range") {
-            return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
-        }
-        let syntax = |fault: ParamFault| GrammarFault::RangeSyntax { item: index, fault };
-        let text = range
-            .as_str()
-            .ok_or_else(|| R::rule_of(syntax(ParamFault::WrongType)))?;
-        let range = AgeRange::parse(text).map_err(|e| match e {
-            RangeError::Syntax => R::rule_of(syntax(ParamFault::Value)),
-            RangeError::Inverted => R::rule_of(GrammarFault::RangeInverted { item: index }),
-        })?;
-        return Ok(AgeCheck::Range(range));
-    }
-    // The bound form: `ge` and/or `le` as full dates, inclusive.
-    if params.keys().any(|k| k != "ge" && k != "le") {
-        return Err(R::rule_of(GrammarFault::ParamUnknown { item: index }));
-    }
-    let bound = |value: Option<&Value>, name: &'static str| -> Result<Option<Date>, R::Rule> {
-        match value {
-            None => Ok(None),
-            Some(text) => {
-                let fault = || GrammarFault::RangeSyntax {
-                    item: index,
-                    fault: ParamFault::Bound(name),
-                };
-                let text = text.as_str().ok_or_else(|| R::rule_of(fault()))?;
-                // The circuits compare ten ASCII characters: only a four-digit
-                // canonical `full-date` parses (the round-trip check refuses
-                // every other ISO spelling).
-                let date = Date::parse(text).ok_or_else(|| R::rule_of(fault()))?;
-                if date.to_string() != text {
-                    return Err(R::rule_of(fault()));
-                }
-                Ok(Some(date))
-            }
-        }
-    };
-    let earliest = bound(params.get("ge"), "ge")?;
-    let cutoff = bound(params.get("le"), "le")?;
-    if earliest.is_none() && cutoff.is_none() {
-        // No `range`, no bound: the item says nothing.
-        return Err(R::rule_of(GrammarFault::RangeSyntax {
-            item: index,
-            fault: ParamFault::Absent,
-        }));
-    }
-    if let (Some(e), Some(c)) = (earliest, cutoff) {
-        if e > c {
-            // `ge` after `le`: the inverted window — the `range` form's inversion
-            // rule in the bound grammar.
-            return Err(R::rule_of(GrammarFault::RangeInverted { item: index }));
-        }
-    }
-    Ok(AgeCheck::Bounds { earliest, cutoff })
 }
