@@ -142,7 +142,7 @@ jobs:
       # already serves every consumer that can authenticate).
       - name: Publish AAR to Maven Central
         continue-on-error: true
-        uses: sirosfoundation/siros-sdk-kotlin/.github/actions/central-publish@06d5eacc8d75f6e6c2079eb71e812517b563e5b1
+        uses: sirosfoundation/siros-sdk-kotlin/.github/actions/central-publish@c62634e63d21b5359d5d826a2adf7b4c012e3ada
         with:
           artifact-id: siros-wallet-core
           version: ${{ env.PKG_VERSION }}
